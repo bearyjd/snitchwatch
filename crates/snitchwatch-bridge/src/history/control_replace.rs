@@ -34,12 +34,12 @@ pub(in crate::history) enum Replaced {
 }
 
 #[cfg(test)]
-fn injected(fault: Fault) -> bool {
+pub(super) fn injected(fault: Fault) -> bool {
     FAULT.get() == Some(fault)
 }
 
 #[cfg(test)]
-fn injected_error() -> io::Error {
+pub(super) fn injected_error() -> io::Error {
     io::Error::other("an injected failure")
 }
 
@@ -68,7 +68,10 @@ impl StoreDir {
 
     /// The plain file behind `name` and its link count; `None` when there is
     /// no such name.
-    fn file_at(&self, name: &'static str) -> Result<Option<(FileId, u64)>, FilesError> {
+    pub(in crate::history) fn file_at(
+        &self,
+        name: &'static str,
+    ) -> Result<Option<(FileId, u64)>, FilesError> {
         let Some(st) = self.stat(name)? else {
             return Ok(None);
         };
@@ -80,6 +83,21 @@ impl StoreDir {
             ino: st.st_ino,
         };
         Ok(Some((id, st.st_nlink)))
+    }
+
+    /// Whether `history.db` is the plain file `id`.
+    pub(in crate::history) fn is_live(&self, id: FileId) -> bool {
+        matches!(self.file_at(DB_FILE), Ok(Some((found, _))) if found == id)
+    }
+
+    /// Whether something other than the `checked` store has taken the live
+    /// name. What cannot be looked at, or is not a plain file, counts.
+    pub(in crate::history) fn taken_by_another(&self, checked: Option<FileId>) -> bool {
+        match self.file_at(DB_FILE) {
+            Ok(None) => false,
+            Ok(Some((found, _))) => checked != Some(found),
+            Err(_) => true,
+        }
     }
 
     /// Creates the empty staged file, 0600, after removing any leftover one.
@@ -135,13 +153,13 @@ impl StoreDir {
         }
     }
 
-    /// Renames the staged store over `history.db`, or, without `had_store`,
-    /// onto that name only while nothing is there. An error means nothing was
+    /// Renames the staged store over the `checked` store, or, with none,
+    /// onto the name only while nothing is there. An error means nothing was
     /// replaced; anything else is in the returned outcome.
     pub(in crate::history) fn replace_store(
         &self,
         id: FileId,
-        had_store: bool,
+        checked: Option<FileId>,
         observe: &dyn Fn(Step),
     ) -> Result<Replaced, FilesError> {
         // Checked immediately before the rename: a journal left beside either
@@ -154,23 +172,25 @@ impl StoreDir {
         if self.plain(TOMBSTONE)?.is_some() {
             return Err(FilesError::Sidecar(TOMBSTONE));
         }
-        let old = if had_store {
-            Some(self.file_at(DB_FILE)?.ok_or(FilesError::Missing(DB_FILE))?)
-        } else {
-            None
-        };
         self.require_staged(id)?;
-        let linked = old.is_some_and(|(_, links)| links > 1);
-        let old = old.map(|(old, _)| old);
-        if let Err(error) = self.rename_staged(had_store) {
+        // Last before the rename: only the file that was rechecked may go.
+        let linked = match checked {
+            None => false,
+            Some(checked) => match self.file_at(DB_FILE)? {
+                Some((found, links)) if found == checked => links > 1,
+                Some(_) => return Err(FilesError::NotChecked(DB_FILE)),
+                None => return Err(FilesError::Missing(DB_FILE)),
+            },
+        };
+        if let Err(error) = self.rename_staged(checked.is_some()) {
             // The name is taken, and what took it was not touched.
-            if !had_store && error.kind() == io::ErrorKind::AlreadyExists {
+            if checked.is_none() && error.kind() == io::ErrorKind::AlreadyExists {
                 return Err(FilesError::Io(DB_FILE, error));
             }
             // A reported failure does not say what happened: look.
             match self.live_file() {
                 Ok(Some(live)) if live == id => {}
-                Ok(live) if live == old => return Err(FilesError::Io(DB_FILE, error)),
+                Ok(live) if live == checked => return Err(FilesError::Io(DB_FILE, error)),
                 Ok(_) => {
                     return Ok(Replaced::Unknown(format!(
                         "{error}; {DB_FILE} is neither the old store nor the new one"
@@ -250,11 +270,25 @@ pub(in crate::history) enum Fault {
     OutcomeUnknown,
     /// Syncing the directory after the rename fails.
     DirSync,
+    /// Unlinking a staged name fails.
+    StagedUnlink,
+    /// The first try to record on the replaced store fails.
+    FirstResume,
 }
 
 #[cfg(test)]
 thread_local! {
     static FAULT: std::cell::Cell<Option<Fault>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether `fault` is injected, clearing it: it happens once.
+#[cfg(test)]
+pub(in crate::history) fn take_fault(fault: Fault) -> bool {
+    let found = injected(fault);
+    if found {
+        FAULT.set(None);
+    }
+    found
 }
 
 /// Runs `run` on this thread with `fault` injected.

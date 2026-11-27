@@ -32,6 +32,13 @@ Unchanged: preview token and recheck (the staged file holds only rows above `max
 - The staged store's `rules_seen` count must equal the carried rules, as `events` does.
 - Kill tests also cover a clear that is not recording, with and without a carry.
 
+## Review round 2 (adversarial review; overrides round 1 where they differ)
+- The recheck notes the `(dev, ino)` of `history.db` before it opens it and holds that connection open until the replace is over. `replace_store` requires the same file immediately before `renameat`; another file is refused. The window between that check and the rename remains (the class of #445).
+- After any failure before the replace, recording restarts only if the live name still holds the checked file, or nothing. Otherwise the file is left alone and recording stays off (`RollbackFailed` if it was recording, the plain refusal if not). The saved settings stay enabled, so the next start records on whatever is there.
+- `recover` checks for a hot journal whatever the leftover cleanup returned; a cleanup error is logged.
+- `ClearedNotResumed` is returned only while the live file is the staged one and holds exactly the kept events. Otherwise `Unavailable` says the history was cleared and the store changed afterwards.
+- Tests make a real cut-off commit and check that the rows come back.
+
 ## Crash points
 | Kill at | On disk | Next start | Result |
 |---|---|---|---|

@@ -50,6 +50,20 @@ struct Carry {
     rules: Vec<(Vec<u8>, String, i64)>,
 }
 
+/// The store the recheck found under the live name.
+struct Checked {
+    id: FileId,
+    /// What a clear keeps from it.
+    carry: Carry,
+    /// Held open until the replace is over, so that its inode cannot be
+    /// given to another file in the meantime.
+    open: Connection,
+}
+
+/// Why recording is not restarted after a refusal.
+const LEFT_ALONE: &str = "history.db is not the store that was checked; it was left as it was \
+    and recording stays off";
+
 /// A delete that failed past the rename: the rows are still on disk if the
 /// tombstone was not unlinked, otherwise only the settings are left.
 fn incomplete(tombstone_removed: bool, refused: &Refused) -> Refused {
@@ -203,39 +217,48 @@ impl ControlGate {
             Err(refused) => return Err(self.undo(location, None, was_recording, refused)),
         };
         // With no store there is nothing the staged one may replace.
-        let had_store = found.is_some();
-        let carry = found.unwrap_or_default();
+        let (checked, carry, _open) = match found {
+            Some(found) => (Some(found.id), found.carry, Some(found.open)),
+            None => (None, Carry::default(), None),
+        };
         if !was_recording && carry.events.is_empty() {
             return remove_unrecorded(&dir, observe);
         }
         observe(Step::Begin);
         let replaced = staging_settings(location, was_recording).and_then(|settings| {
             let id = stage(&dir, location, &settings, &carry, observe)?;
-            let replaced = dir.replace_store(id, had_store, observe).map_err(files)?;
-            Ok((settings, replaced))
+            let replaced = dir.replace_store(id, checked, observe).map_err(files)?;
+            Ok((settings, id, replaced))
         });
         match replaced {
-            Ok((settings, replaced)) => {
+            Ok((settings, id, replaced)) => {
                 let resume = was_recording.then_some(&settings);
-                self.after_replace(location, replaced, resume, carry.events.len())
+                let new = NewStore {
+                    dir: &dir,
+                    id,
+                    kept: carry.events.len(),
+                };
+                self.after_replace(location, replaced, resume, new)
             }
             // Nothing was replaced.
             Err(refused) => {
                 dir.discard_staged();
+                if dir.taken_by_another(checked) {
+                    return Err(left_alone(was_recording, refused));
+                }
                 Err(self.undo(location, None, was_recording, refused))
             }
         }
     }
 
     /// The rename was attempted and may have happened: nothing is undone.
-    /// `resume` holds the settings to record with, if it was recording;
-    /// `kept` is how many rows the new store holds.
+    /// `resume` holds the settings to record with, if it was recording.
     fn after_replace(
         &self,
         location: &Location,
         replaced: Replaced,
         resume: Option<&Settings>,
-        kept: usize,
+        new: NewStore<'_>,
     ) -> Result<(), Refused> {
         let off = if resume.is_some() {
             "; recording stays off"
@@ -263,7 +286,7 @@ impl ControlGate {
             return Err(linked_clear(resumed, off));
         }
         match resumed {
-            Some(Err(reason)) => Err(Refused::ClearedNotResumed { kept, reason }),
+            Some(Err(reason)) => Err(not_resumed(location, new, reason)),
             _ => Ok(()),
         }
     }
@@ -271,8 +294,15 @@ impl ControlGate {
     /// Records on the replaced store, with one retry: the clear cannot be
     /// undone, so a passing failure is worth a second try.
     fn record_again(&self, location: &Location, settings: &Settings) -> Result<(), String> {
-        let capture = spawn_capture(location, settings, &self.0).or_else(|first| {
-            tracing::warn!(reason = %first, "recording did not resume; trying once more");
+        let first = || {
+            #[cfg(test)]
+            if super::control_files::take_fault(super::control_files::Fault::FirstResume) {
+                return Err("an injected failure".to_owned());
+            }
+            spawn_capture(location, settings, &self.0)
+        };
+        let capture = first().or_else(|reason| {
+            tracing::warn!(%reason, "recording did not resume; trying once more");
             spawn_capture(location, settings, &self.0)
         })?;
         self.0.slot.set(Some(Arc::new(capture)));
@@ -321,6 +351,45 @@ impl ControlGate {
     }
 }
 
+/// The store a clear put under the live name, with `kept` rows.
+struct NewStore<'a> {
+    dir: &'a StoreDir,
+    id: FileId,
+    kept: usize,
+}
+
+/// Recording did not resume on the new store. Its rows are claimed only
+/// while that file still has the name and still holds them.
+fn not_resumed(location: &Location, new: NewStore<'_>, reason: String) -> Refused {
+    let held = crate::sqlite_file::open_owner_only_readonly(&location.db_path())
+        .ok()
+        .and_then(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))
+                .ok()
+        });
+    let kept = new.kept;
+    if new.dir.is_live(new.id) && held.map(usize::try_from) == Some(Ok(kept)) {
+        return Refused::ClearedNotResumed { kept, reason };
+    }
+    Refused::Unavailable(format!(
+        "history was cleared, but {DB_FILE} changed afterwards; recording could not be \
+         resumed: {reason}; recording stays off"
+    ))
+}
+
+/// A refusal beside a file that is not the one checked: recording is not
+/// started on it, since that would write into it.
+fn left_alone(was_recording: bool, refused: Refused) -> Refused {
+    tracing::warn!(%refused, "history.db is not the store that was checked; leaving it");
+    if !was_recording {
+        return refused;
+    }
+    Refused::RollbackFailed {
+        refused: refused.to_string(),
+        reason: LEFT_ALONE.into(),
+    }
+}
+
 /// With the writer stopped, before anything changes: the files can be
 /// removed and the previewed rows still add up to the token. With `carry`,
 /// also what came after them; `None` when there is no store.
@@ -328,11 +397,20 @@ fn previewed(
     location: &Location,
     token: &Token,
     carry: bool,
-) -> Result<(StoreDir, Option<Carry>), Refused> {
+) -> Result<(StoreDir, Option<Checked>), Refused> {
     let dir = StoreDir::open(location.dir(), super::open::effective_uid()).map_err(files)?;
     dir.check_removable().map_err(files)?;
+    // Identified before the scan opens it: a file swapped in from here on
+    // differs from this one.
+    let Some((id, _)) = dir.file_at(DB_FILE).map_err(files)? else {
+        return Ok((dir, None));
+    };
     let found = match crate::sqlite_file::open_owner_only_readonly(&location.db_path()) {
-        Ok(mut conn) => Some(recheck(&mut conn, token, carry, None)?),
+        Ok(mut conn) => Some(Checked {
+            id,
+            carry: recheck(&mut conn, token, carry, None)?,
+            open: conn,
+        }),
         Err(crate::sqlite_file::OpenError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             None
         }

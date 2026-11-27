@@ -1,7 +1,6 @@
 //! PR 10 review: the authoritative recheck at confirm, what a clear carries
 //! into the new store, and a clear or delete while history is off.
 
-use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -177,8 +176,9 @@ fn a_hot_journal_left_while_history_is_off_does_not_block_removal_for_good() {
     } = rig;
     drop(gate);
     // What a kill during a commit left behind, found by the next start.
-    fs::write(location.dir().join("history.db-journal"), [7u8; 1024]).unwrap();
+    super::control_support::cut_off_a_commit(&location);
     let gate = start_after_drop(&state, Limits::default());
+    super::control_support::assert_rolled_back(&location, 1, "at the start");
     let rig = GateRig {
         root,
         state,

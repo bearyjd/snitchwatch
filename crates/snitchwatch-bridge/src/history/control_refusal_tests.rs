@@ -176,8 +176,9 @@ fn a_delete_failing_past_the_rename_is_incomplete_and_not_rolled_back() {
     }
 }
 
-#[test]
-fn a_failure_after_the_new_store_exists_does_not_claim_nothing_changed() {
+/// Clears with one row to keep, letting `spoil` change `history.db` once the
+/// new store has replaced the old one.
+fn clear_then_spoil(spoil: impl Fn(&std::path::Path)) -> (GateRig, Result<(), Refused>) {
     let rig = gate_rig(Limits::default());
     feed_canary(&rig, 1);
     wait_rows(&rig, 1);
@@ -185,15 +186,56 @@ fn a_failure_after_the_new_store_exists_does_not_claim_nothing_changed() {
     feed_canary(&rig, 1);
     wait_rows(&rig, 2);
     let path = rig.location.db_path();
-    // The new store is destroyed once it has replaced the old one.
     let result = rig.gate.clear_observed(token, &|at| {
         if at == Step::Replaced {
-            fs::write(&path, vec![b'x'; 4096]).unwrap();
+            spoil(&path);
         }
     });
-    assert!(
-        matches!(result, Err(Refused::ClearedNotResumed { kept: 1, .. })),
-        "{result:?}"
-    );
-    assert!(rig.gate.slot().get().is_none());
+    (rig, result)
+}
+
+/// The clear happened; what it kept can no longer be vouched for.
+fn assert_changed_afterwards(rig: &GateRig, result: &Result<(), Refused>, case: &str) {
+    let Err(Refused::Unavailable(reason)) = result else {
+        panic!("{case}: {result:?}");
+    };
+    assert!(reason.contains("history was cleared"), "{case}: {reason}");
+    assert!(reason.contains("changed afterwards"), "{case}: {reason}");
+    assert!(reason.contains("recording stays off"), "{case}: {reason}");
+    assert!(!reason.contains("were kept"), "{case}: {reason}");
+    assert!(rig.gate.slot().get().is_none(), "{case}");
+}
+
+#[test]
+fn a_new_store_destroyed_after_the_replace_claims_no_kept_rows() {
+    // In place: the same file, no longer a store.
+    let (rig, result) = clear_then_spoil(|path| {
+        fs::write(path, vec![b'x'; 4096]).unwrap();
+    });
+    assert_changed_afterwards(&rig, &result, "destroyed");
+}
+
+#[test]
+fn another_store_under_the_name_after_the_replace_claims_no_kept_rows() {
+    // Another file that reads the same and cannot be recorded on.
+    let (rig, result) = clear_then_spoil(|path| {
+        let copy = path.with_file_name("copy");
+        fs::copy(path, &copy).unwrap();
+        fs::rename(&copy, path).unwrap();
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o500)).unwrap();
+    });
+    chmod(&rig, 0o700);
+    assert_changed_afterwards(&rig, &result, "another file");
+}
+
+#[test]
+fn a_kept_row_removed_after_the_replace_is_not_claimed() {
+    let (rig, result) = clear_then_spoil(|path| {
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute("DELETE FROM events", []).unwrap();
+        drop(db);
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o500)).unwrap();
+    });
+    chmod(&rig, 0o700);
+    assert_changed_afterwards(&rig, &result, "rows removed");
 }

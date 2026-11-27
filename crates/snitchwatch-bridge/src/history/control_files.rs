@@ -83,6 +83,9 @@ pub(super) enum FilesError {
     /// Not the file that was created for staging, or it gained a link.
     #[error("{0} is not the file that was staged; nothing was replaced")]
     NotStaged(&'static str),
+    /// Another file has taken the name since the recheck.
+    #[error("{0} is not the store that was checked; nothing was replaced")]
+    NotChecked(&'static str),
     /// The tombstone was unlinked, or the store replaced, but another name
     /// for the same file keeps the deleted history on disk.
     #[error("another link to the deleted history remains ({0})")]
@@ -100,7 +103,7 @@ pub(super) enum FilesError {
 #[path = "control_replace.rs"]
 mod replace;
 #[cfg(test)]
-pub(super) use replace::{with_fault, Fault};
+pub(super) use replace::{take_fault, with_fault, Fault};
 pub(super) use replace::{FileId, Replaced};
 
 pub(super) struct StoreDir {
@@ -306,6 +309,10 @@ impl StoreDir {
                 present.push(name);
             }
         }
+        #[cfg(test)]
+        if replace::injected(Fault::StagedUnlink) && !present.is_empty() {
+            return Err(FilesError::Io(STAGED, replace::injected_error()));
+        }
         let mut linked = None;
         for name in &present {
             if self.links(name)? > 1 {
@@ -363,24 +370,16 @@ pub(super) fn recover(location: &super::Location) {
         _ => return,
     }
     let result = StoreDir::open(location.dir(), open::effective_uid()).and_then(|dir| {
-        match dir.finish_leftover() {
-            Ok(()) => {}
-            // The tombstone is gone; the journal check must still run.
-            Err(FilesError::Linked(name)) => {
-                tracing::warn!(name, "another link keeps deleted history");
-            }
-            // A staged name is not the store's: the journal check still runs.
-            Err(e @ (FilesError::StagedNotPlain(_) | FilesError::StagedLinked(_))) => {
-                tracing::warn!(error = %e, "a staged history store was not fully removed");
-            }
-            Err(e) => return Err(e),
+        // Whatever is left over, the live store's journal is still checked.
+        if let Err(error) = dir.finish_leftover() {
+            tracing::warn!(%error, "history could not finish removing an old store");
         }
         dir.journal_present()
     });
     match result {
         Ok(true) => roll_back_journal(location),
         Ok(false) => {}
-        Err(error) => tracing::warn!(%error, "history could not finish removing an old store"),
+        Err(error) => tracing::warn!(%error, "history could not check for a leftover journal"),
     }
 }
 

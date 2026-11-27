@@ -195,11 +195,8 @@ fn recovery_still_rolls_back_a_hot_journal_when_the_tombstone_has_a_second_link(
     let dir = location.dir();
     fs::write(dir.join(TOMBSTONE), b"old").unwrap();
     fs::hard_link(dir.join(TOMBSTONE), dir.join("other-name")).unwrap();
-    fs::write(dir.join("history.db-journal"), [7u8; 1024]).unwrap();
+    super::control_support::cut_off_a_commit(&location);
     super::control_files::recover(&location);
     assert!(!dir.join(TOMBSTONE).exists(), "the leftover was finished");
-    assert!(
-        !dir.join("history.db-journal").exists(),
-        "the journal was rolled back, not skipped"
-    );
+    super::control_support::assert_rolled_back(&location, 1, "linked tombstone");
 }

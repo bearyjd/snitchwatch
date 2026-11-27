@@ -260,6 +260,8 @@ mod control_epoch_tests;
 #[cfg(test)]
 mod control_files_tests;
 #[cfg(test)]
+mod control_foreign_tests;
+#[cfg(test)]
 mod control_incomplete_tests;
 #[cfg(test)]
 mod control_lazy_tests;

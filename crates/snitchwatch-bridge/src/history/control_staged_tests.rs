@@ -20,7 +20,7 @@ fn chmod(rig: &GateRig, mode: u32) {
 }
 
 /// A rig with one previewed row and one more accepted after the preview.
-fn previewed_with_one_to_carry() -> (GateRig, TokenId) {
+pub(super) fn previewed_with_one_to_carry() -> (GateRig, TokenId) {
     let rig = gate_rig(Limits::default());
     feed_canary(&rig, 1);
     wait_rows(&rig, 1);
@@ -30,7 +30,7 @@ fn previewed_with_one_to_carry() -> (GateRig, TokenId) {
     (rig, token)
 }
 
-fn staged_left(rig: &GateRig) -> Vec<String> {
+pub(super) fn staged_left(rig: &GateRig) -> Vec<String> {
     let mut left: Vec<String> = fs::read_dir(rig.location.dir())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -316,6 +316,16 @@ fn recording_that_cannot_resume_after_the_replace_says_the_history_was_cleared()
 }
 
 #[test]
+fn recording_resumes_on_a_second_try_when_the_first_fails() {
+    let (rig, token) = previewed_with_one_to_carry();
+    with_fault(Fault::FirstResume, || rig.gate.clear(token)).unwrap();
+    assert_replaced(&rig);
+    assert!(rig.gate.slot().get().is_some(), "recording");
+    feed(&rig, 1);
+    wait_rows(&rig, 2);
+}
+
+#[test]
 fn a_clear_that_is_not_recording_still_keeps_the_later_rows() {
     let rig = gate_rig(Limits::default());
     feed_canary(&rig, 1);
@@ -336,7 +346,7 @@ fn a_clear_that_is_not_recording_still_keeps_the_later_rows() {
 }
 
 /// A recording rig whose `history.db` was unlinked from outside, previewed.
-fn previewed_without_a_store() -> (GateRig, TokenId) {
+pub(super) fn previewed_without_a_store() -> (GateRig, TokenId) {
     let rig = gate_rig(Limits::default());
     feed_canary(&rig, 1);
     wait_rows(&rig, 1);
@@ -376,11 +386,12 @@ fn what_appears_where_there_was_no_store_is_never_replaced() {
                 }
             }
         });
-        // Recording cannot start on what was planted, and the refusal says so.
-        let Err(Refused::RollbackFailed { refused, .. }) = &result else {
+        // Recording is not started on what was planted, and the refusal says so.
+        let Err(Refused::RollbackFailed { refused, reason }) = &result else {
             panic!("{kind}: {result:?}");
         };
         assert!(refused.contains("File exists"), "{kind}: {refused}");
+        assert!(reason.contains("left as it was"), "{kind}: {reason}");
         match kind {
             "file" => assert_eq!(fs::read_to_string(&live).unwrap(), "planted"),
             "link" => assert_eq!(fs::read_link(&live).unwrap(), target),

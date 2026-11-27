@@ -10,9 +10,9 @@ use std::path::Path;
 
 use super::control::{Limits, Refused};
 use super::control_clear_tests::{feed_canary, rows, wait_rows};
-use super::control_files::{FilesError, Step, StoreDir};
+use super::control_files::{with_fault, Fault, FilesError, Step, StoreDir};
 use super::control_leftover_tests::failed_delete_at;
-use super::control_support::start_after_drop;
+use super::control_support::{assert_rolled_back, cut_off_a_commit, start_after_drop};
 use super::control_tests::{gate_rig, settings_json, GateRig};
 
 const STAGED: [&str; 4] = [
@@ -220,13 +220,10 @@ fn recovery_still_rolls_back_a_hot_journal_when_a_staged_name_is_not_plain() {
             let target = root.path().join("victim");
             fs::write(&target, "keep").unwrap();
             plant(kind, &dir.join(name), &target);
-            fs::write(dir.join("history.db-journal"), [7u8; 1024]).unwrap();
+            cut_off_a_commit(&location);
             super::control_files::recover(&location);
             let case = format!("{name} {kind:?}");
-            assert!(
-                !dir.join("history.db-journal").exists(),
-                "{case}: the journal was rolled back, not skipped"
-            );
+            assert_rolled_back(&location, 1, &case);
             assert!(still_there(kind, &dir.join(name)), "{case}");
             assert_eq!(fs::read_to_string(&target).unwrap(), "keep", "{case}");
         }
@@ -297,9 +294,28 @@ fn recovery_still_rolls_back_a_hot_journal_beside_a_linked_staged_copy() {
     drop(gate);
     let dir = location.dir();
     plant_linked_staged(dir);
-    fs::write(dir.join("history.db-journal"), [7u8; 1024]).unwrap();
+    cut_off_a_commit(&location);
     super::control_files::recover(&location);
-    assert!(!dir.join("history.db-journal").exists());
+    assert_rolled_back(&location, 1, "linked staged copy");
+}
+
+#[test]
+fn recovery_still_rolls_back_a_hot_journal_when_a_staged_name_cannot_be_unlinked() {
+    let GateRig {
+        root: _root,
+        state: _,
+        location,
+        gate,
+    } = disabled_store();
+    drop(gate);
+    let staged = location.dir().join(STAGED[0]);
+    fs::write(&staged, CANARY).unwrap();
+    cut_off_a_commit(&location);
+    with_fault(Fault::StagedUnlink, || {
+        super::control_files::recover(&location)
+    });
+    assert_rolled_back(&location, 1, "unlink failure");
+    assert!(staged.exists(), "positive control: the cleanup did fail");
 }
 
 #[test]
