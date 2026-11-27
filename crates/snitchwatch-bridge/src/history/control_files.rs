@@ -83,6 +83,12 @@ pub(super) enum FilesError {
     /// Not the file that was created for staging, or it gained a link.
     #[error("{0} is not the file that was staged; nothing was replaced")]
     NotStaged(&'static str),
+    /// The path no longer leads to the directory that is held.
+    #[error("the history directory was moved or replaced; nothing was replaced")]
+    Moved,
+    /// The staged file does not hold what the clear wrote.
+    #[error("{0} does not hold the rows to keep ({1}); nothing was replaced")]
+    StagedContent(&'static str, String),
     /// Another file has taken the name since the recheck.
     #[error("{0} is not the store that was checked; nothing was replaced")]
     NotChecked(&'static str),

@@ -3,7 +3,8 @@
 //! store whole; from the rename on, the clear is never reported as undone.
 
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
+use std::path::Path;
 
 use super::control::{Limits, Refused};
 use super::control_clear_tests::{feed_canary, rows, wait_rows};
@@ -416,4 +417,49 @@ fn a_rename_onto_no_store_that_reports_a_failure_but_happened_counts() {
     let (rig, token) = previewed_without_a_store();
     with_fault(Fault::RenameReportedFailed, || rig.gate.clear(token)).unwrap();
     assert!(rig.gate.slot().get().is_some(), "recording");
+}
+
+/// Moves the history directory to `aside` and puts a new one at its path,
+/// holding only the settings.
+fn move_aside(dir: &Path, aside: &Path) {
+    fs::rename(dir, aside).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    fs::copy(aside.join("settings.json"), dir.join("settings.json")).unwrap();
+}
+
+#[test]
+fn a_history_directory_replaced_mid_clear_is_not_reported_as_cleared() {
+    // SQLite opens the staged store by path: in the other directory, which
+    // either stays there or is swapped back once the rows are written.
+    for swapped_back in [false, true] {
+        let (rig, token) = previewed_with_one_to_carry();
+        let dir = rig.location.dir().to_owned();
+        let aside = rig.root.path().join("aside");
+        let other = rig.root.path().join("other");
+        let result = rig.gate.clear_observed(token, &|at| {
+            if at == Step::Begin {
+                move_aside(&dir, &aside);
+            }
+            if at == Step::Carried && swapped_back {
+                fs::rename(&dir, &other).unwrap();
+                fs::rename(&aside, &dir).unwrap();
+            }
+        });
+        let case = format!("swapped_back={swapped_back}: {result:?}");
+        let Err(Refused::Files(reason)) = &result else {
+            panic!("{case}");
+        };
+        assert!(reason.contains("nothing was replaced"), "{case}");
+        if swapped_back {
+            assert_old_store_whole(&rig, &case);
+            continue;
+        }
+        assert!(reason.contains("moved or replaced"), "{case}");
+        let old = rusqlite::Connection::open(aside.join("history.db")).unwrap();
+        let held: i64 = old
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(held, 2, "{case}: the old store is whole");
+        assert!(!aside.join(STAGED).exists(), "{case}");
+    }
 }

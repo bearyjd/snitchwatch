@@ -9,6 +9,7 @@ use std::fs;
 use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
 
 use super::{cname, FilesError, Step, StoreDir, SIDECARS, STAGED, STAGED_SIDECARS, TOMBSTONE};
 use crate::history::DB_FILE;
@@ -124,6 +125,18 @@ impl StoreDir {
         }
     }
 
+    /// `path` still names this directory, not another one put in its place.
+    pub(in crate::history) fn require_at(&self, path: &Path) -> Result<(), FilesError> {
+        let failed = |e| FilesError::Io("the history directory", e);
+        let held = self.handle.metadata().map_err(failed)?;
+        match fs::symlink_metadata(path) {
+            Ok(there) if identity(&there) == identity(&held) => Ok(()),
+            Ok(_) => Err(FilesError::Moved),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(FilesError::Moved),
+            Err(e) => Err(failed(e)),
+        }
+    }
+
     /// Syncs the staged file's data. SQLite must have closed it.
     pub(in crate::history) fn sync_staged(&self, id: FileId) -> Result<(), FilesError> {
         self.require_staged(id)?;
@@ -154,12 +167,14 @@ impl StoreDir {
     }
 
     /// Renames the staged store over the `checked` store, or, with none,
-    /// onto the name only while nothing is there. An error means nothing was
-    /// replaced; anything else is in the returned outcome.
+    /// onto the name only while nothing is there, once `confirm` accepts what
+    /// was staged. An error means nothing was replaced; anything else is in
+    /// the returned outcome.
     pub(in crate::history) fn replace_store(
         &self,
         id: FileId,
         checked: Option<FileId>,
+        confirm: &dyn Fn() -> Result<(), FilesError>,
         observe: &dyn Fn(Step),
     ) -> Result<Replaced, FilesError> {
         // Checked immediately before the rename: a journal left beside either
@@ -173,6 +188,7 @@ impl StoreDir {
             return Err(FilesError::Sidecar(TOMBSTONE));
         }
         self.require_staged(id)?;
+        confirm()?;
         // Last before the rename: only the file that was rechecked may go.
         let linked = match checked {
             None => false,

@@ -11,6 +11,7 @@ use super::control::{Limits, Refused};
 use super::control_clear::EVENT_COLUMNS;
 use super::control_clear_tests::{feed_canary, rows, wait_rows};
 use super::control_preview::{scan_events, Leftover, Token};
+use super::control_staged_file_tests::{assert_no_staged, plant_all};
 use super::control_support::start_after_drop;
 use super::control_tests::{feed, gate_rig, settings_json, GateRig};
 
@@ -176,9 +177,11 @@ fn a_hot_journal_left_while_history_is_off_does_not_block_removal_for_good() {
     } = rig;
     drop(gate);
     // What a kill during a commit left behind, found by the next start.
+    plant_all(location.dir());
     super::control_support::cut_off_a_commit(&location);
     let gate = start_after_drop(&state, Limits::default());
     super::control_support::assert_rolled_back(&location, 1, "at the start");
+    assert_no_staged(location.dir());
     let rig = GateRig {
         root,
         state,

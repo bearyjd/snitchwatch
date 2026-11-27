@@ -227,7 +227,10 @@ impl ControlGate {
         observe(Step::Begin);
         let replaced = staging_settings(location, was_recording).and_then(|settings| {
             let id = stage(&dir, location, &settings, &carry, observe)?;
-            let replaced = dir.replace_store(id, checked, observe).map_err(files)?;
+            let confirm = || confirm_staged(&dir, location, &carry);
+            let replaced = dir
+                .replace_store(id, checked, &confirm, observe)
+                .map_err(files)?;
             Ok((settings, id, replaced))
         });
         match replaced {
@@ -543,6 +546,11 @@ fn read_carry_rows(conn: &Connection, after: i64) -> Result<Carry, CarryError> {
     if many > CARRY_MAX {
         return Err(CarryError::TooMany);
     }
+    // Nothing to read, and a store no writer has migrated since an older
+    // bridge wrote it does not have every column named here.
+    if many == 0 {
+        return Ok(Carry::default());
+    }
     let width = EVENT_COLUMNS.split(',').count();
     let mut stmt = conn.prepare(&format!(
         "SELECT {EVENT_COLUMNS} FROM events WHERE id > ?1 ORDER BY id"
@@ -560,6 +568,16 @@ fn read_carry_rows(conn: &Connection, after: i64) -> Result<Carry, CarryError> {
         .query_map([after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Carry { events, rules })
+}
+
+/// SQLite wrote the staged store by path. That path must still lead to the
+/// directory held, and the file reached there must hold the carry.
+fn confirm_staged(dir: &StoreDir, location: &Location, carry: &Carry) -> Result<(), FilesError> {
+    dir.require_at(location.dir())?;
+    let wrong = |reason: String| FilesError::StagedContent(STAGED, reason);
+    let conn = crate::sqlite_file::open_owner_only_readonly(&location.dir().join(STAGED))
+        .map_err(|e| wrong(e.to_string()))?;
+    check_staged(&conn, carry).map_err(wrong)
 }
 
 /// One durable transaction on the staged store.

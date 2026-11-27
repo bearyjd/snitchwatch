@@ -39,6 +39,11 @@ Unchanged: preview token and recheck (the staged file holds only rows above `max
 - `ClearedNotResumed` is returned only while the live file is the staged one and holds exactly the kept events. Otherwise `Unavailable` says the history was cleared and the store changed afterwards.
 - Tests make a real cut-off commit and check that the rows come back.
 
+## Review round 3 (adversarial review; adds to round 2)
+- A clear with nothing to carry reads no rows, so a disabled v1 or v2 store (never migrated, because no writer has opened it) can be cleared.
+- SQLite builds the staged store by path. Immediately before the replace, that path must lead to the held directory (`dev`, `ino`), and the staged store read there must be at this version with exactly the carried rows; otherwise nothing is replaced. Opening it through `/proc/self/fd` instead is refused by `SQLITE_OPEN_NOFOLLOW`. A swap between this check and the rename remains (the class of #445).
+- The hot-journal recovery tests also assert that plain staged names are removed.
+
 ## Crash points
 | Kill at | On disk | Next start | Result |
 |---|---|---|---|

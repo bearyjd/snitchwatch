@@ -10,6 +10,7 @@ use super::control::{Limits, Refused};
 use super::control_clear_tests::{feed_canary, rows, wait_rows};
 use super::control_files::Step;
 use super::control_leftover_tests::failed_delete_at;
+use super::control_staged_file_tests::{assert_no_staged, plant_all};
 use super::control_tests::{gate_rig, GateRig};
 
 const TOMBSTONE: &str = "history.db.deleting";
@@ -195,8 +196,10 @@ fn recovery_still_rolls_back_a_hot_journal_when_the_tombstone_has_a_second_link(
     let dir = location.dir();
     fs::write(dir.join(TOMBSTONE), b"old").unwrap();
     fs::hard_link(dir.join(TOMBSTONE), dir.join("other-name")).unwrap();
+    plant_all(dir);
     super::control_support::cut_off_a_commit(&location);
     super::control_files::recover(&location);
     assert!(!dir.join(TOMBSTONE).exists(), "the leftover was finished");
+    assert_no_staged(dir);
     super::control_support::assert_rolled_back(&location, 1, "linked tombstone");
 }

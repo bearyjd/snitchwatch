@@ -32,7 +32,7 @@ fn names(dir: &Path) -> Vec<String> {
     all
 }
 
-fn plant_all(dir: &Path) {
+pub(super) fn plant_all(dir: &Path) {
     for name in STAGED {
         fs::write(dir.join(name), CANARY).unwrap();
     }
@@ -40,6 +40,12 @@ fn plant_all(dir: &Path) {
 
 fn open(dir: &Path) -> StoreDir {
     StoreDir::open(dir, super::open::effective_uid()).unwrap()
+}
+
+pub(super) fn assert_no_staged(dir: &Path) {
+    for name in STAGED {
+        assert!(!dir.join(name).exists(), "{name}");
+    }
 }
 
 fn disabled_store() -> GateRig {
@@ -293,10 +299,12 @@ fn recovery_still_rolls_back_a_hot_journal_beside_a_linked_staged_copy() {
     } = disabled_store();
     drop(gate);
     let dir = location.dir();
-    plant_linked_staged(dir);
+    plant_all(dir);
+    fs::hard_link(dir.join(STAGED[0]), dir.join("other-name")).unwrap();
     cut_off_a_commit(&location);
     super::control_files::recover(&location);
     assert_rolled_back(&location, 1, "linked staged copy");
+    assert_no_staged(dir);
 }
 
 #[test]
