@@ -97,6 +97,9 @@ fn main() {
                 "qml/RulesImportSheet.qml",
                 "qml/RuleEditorSheet.qml",
                 "qml/ProfilesPage.qml",
+                "qml/HostFirewallPage.qml",
+                "qml/HostFirewallZone.qml",
+                "qml/HostFirewallEdit.qml",
                 "qml/RecommendedRulesPage.qml",
                 "qml/DnsConsentDialog.qml",
                 "qml/CuratedGroupsStep.qml",
@@ -155,6 +158,7 @@ fn main() {
     .file("src/prompt_slot_status.rs")
     .file("src/geo_model.rs")
     .file("src/scanner_controller.rs")
+    .file("src/firewall_controller.rs")
     .file("src/learning_review_controller.rs")
     .file("src/daemon_health_model.rs")
     .file("src/deny_status_model.rs")
