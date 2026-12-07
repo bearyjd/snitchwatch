@@ -44,11 +44,20 @@ impl Drop for PingTicket {
 }
 
 impl Capture {
-    /// The daemon went away: a `daemon-disconnected` gap opens now. In
-    /// memory only; the watchdog calls it on its down edge.
+    /// The daemon went away: a `daemon-disconnected` gap opens now.
     pub fn daemon_down(&self) {
-        self.shared
-            .with_losses(|l, registry| l.daemon_down(registry));
+        self.daemon_down_if(|| true);
+    }
+
+    /// Recheck the watchdog's down sample under the lock that begins pings.
+    pub(crate) fn daemon_down_if(&self, still_down: impl FnOnce() -> bool) -> bool {
+        self.shared.with_losses(|losses, registry| {
+            if !still_down() {
+                return false;
+            }
+            losses.daemon_down(registry);
+            true
+        })
     }
 
     /// The daemon is back: the gap closes now.
