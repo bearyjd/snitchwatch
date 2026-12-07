@@ -72,8 +72,8 @@ pub(super) struct Losses {
     back_at: Option<i64>,
     /// When the outage that `back_at` closes began.
     down_at: Option<i64>,
-    /// One per ping, keyed by the ping's own time and held until the ping
-    /// that reports its losses after that time has its events queued, so that
+    /// One per ping, kept in begin order and keyed by the ping's own time.
+    /// Held until the ping that reports its losses after that time queues its events, so
     /// a crash's `bridge-down` gap begins no later than that `since_ms` (the
     /// pin of the loss itself arrives later). Normally one; more only while
     /// pings overlap. The third field names the ping that took it while that
@@ -233,7 +233,7 @@ impl Losses {
         if self.back_at.is_some() {
             begun.outage = self.back_at.take().zip(self.down_at.take());
         }
-        begun.previous = self.take_guard_for(loss.since_ms);
+        begun.previous = self.take_guard_for(registry, loss.since_ms);
         let since = loss.since_ms.unwrap_or(i64::MAX);
         self.in_flight.push(since);
         begun.in_flight = Some(since);
@@ -256,33 +256,39 @@ impl Losses {
         begun
     }
 
-    /// The guard of the ping `since_ms` names: the one at exactly that time,
-    /// and no other, since a ping that has not begun yet may need any older
-    /// one. A ping with no `since` takes the latest, unless others are in
-    /// flight. What no ping takes is released by
-    /// [`release_unneeded_guards`](Self::release_unneeded_guards).
-    fn take_guard_for(&mut self, since_ms: Option<i64>) -> Option<PinId> {
-        let position = match since_ms {
-            Some(since) => self
-                .guards
-                .iter()
-                .position(|(key, _, owner)| *key == since && owner.is_none()),
-            None if self.in_flight.is_empty() => self
-                .guards
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, (key, _, _))| *key)
-                .map(|(i, _)| i),
+    /// Take the guard that matches `since_ms` exactly. If its ping is still
+    /// in flight, take a separate pin at its arrival instead. With no
+    /// `since` and no pings in flight, take the most recently added guard.
+    fn take_guard_for(&mut self, registry: &PinRegistry, since_ms: Option<i64>) -> Option<PinId> {
+        match since_ms {
+            Some(since) => {
+                if let Some(position) = self
+                    .guards
+                    .iter()
+                    .position(|(key, _, owner)| *key == since && owner.is_none())
+                {
+                    return Some(self.guards.remove(position).1);
+                }
+                let (_, pin, _) = self.guards.iter().find(|(key, _, _)| *key == since)?;
+                let arrival = registry.arrival_of(pin)?;
+                registry.add(arrival).ok()
+            }
+            None if self.in_flight.is_empty() => self.guards.pop().map(|(_, pin, _)| pin),
             None => None,
-        }?;
-        Some(self.guards.remove(position).1)
+        }
     }
 
-    /// Releases the guards no ping can still take: those below the newest
-    /// one at or under the lowest `since` in flight (every ping begun later
-    /// names a `since` at or above the pings before it).
+    /// While pings overlap, keep their owned guards and any still needed
+    /// around the earliest `since` in flight. Once they settle, keep the
+    /// last guard added even if the wall clock moved backward.
     fn release_unneeded_guards(&mut self, registry: &PinRegistry) {
-        let bound = self.in_flight.iter().copied().min().unwrap_or(i64::MAX);
+        let Some(bound) = self.in_flight.iter().copied().min() else {
+            let obsolete = self.guards.len().saturating_sub(1);
+            for (_, pin, _) in self.guards.drain(..obsolete) {
+                let _ = registry.release(&pin);
+            }
+            return;
+        };
         let Some(anchor) = self
             .guards
             .iter()
@@ -419,7 +425,7 @@ pub(super) struct PingBegun {
     /// Events the ping carried: what a ping cancelled before it finished
     /// has certainly lost.
     events: u64,
-    /// The guard of the ping this one reports its losses after.
+    /// A pin at the arrival of the ping this one reports its losses after.
     previous: Option<PinId>,
     /// `(up, down)` of an outage that ended since the previous ping.
     outage: Option<(i64, i64)>,
