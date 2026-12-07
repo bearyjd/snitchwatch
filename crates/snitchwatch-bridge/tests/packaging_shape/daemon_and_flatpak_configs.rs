@@ -179,6 +179,29 @@ fn flatpak_manifest_grants_no_network() {
     );
 }
 
+#[test]
+fn flatpak_system_bus_permission_is_scoped_to_firewalld() {
+    let body = read("packaging/flatpak/org.snitchwatch.Snitchwatch.system.yml");
+    let finish_args = body
+        .split("finish-args:")
+        .nth(1)
+        .and_then(|rest| rest.split("\nmodules:").next())
+        .expect("manifest must declare Flatpak runtime permissions");
+    let system_bus_args: Vec<_> = finish_args
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- "))
+        .filter(|arg| {
+            *arg == "--socket=system-bus"
+                || arg.starts_with("--system-talk-name=")
+                || arg.starts_with("--system-own-name=")
+        })
+        .collect();
+    assert_eq!(
+        system_bus_args,
+        ["--system-talk-name=org.fedoraproject.FirewallD1"]
+    );
+}
+
 /// App icons need read-only views of host .desktop files and icon themes.
 /// Every such grant must be `:ro`, and the broad `host-os`/`host`/`home`
 /// grants must stay out: system-package apps get the generic icon instead.

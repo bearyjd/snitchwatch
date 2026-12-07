@@ -591,6 +591,14 @@ Kirigami.ApplicationWindow {
         }
     }
     Component {
+        id: hostFirewallPageComponent
+        HostFirewallPage {
+            controller: hostFirewallController
+            Component.onCompleted: controller.start()
+        }
+    }
+    FirewallController { id: hostFirewallController }
+    Component {
         id: trafficPageComponent
         TrafficPage {
             model: trafficModel
@@ -746,6 +754,7 @@ Kirigami.ApplicationWindow {
             connections: connectionsPageComponent,
             geo: geoPageComponent,
             rules: rulesPageComponent,
+            hostFirewall: hostFirewallPageComponent,
             blocklists: blocklistsPageComponent,
             traffic: trafficPageComponent,
             profiles: profilesPageComponent,

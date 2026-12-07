@@ -285,6 +285,18 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/DaemonHealthPage.qml"),
     ),
     (
+        "HostFirewallEdit.qml",
+        include_str!("../../qml/HostFirewallEdit.qml"),
+    ),
+    (
+        "HostFirewallPage.qml",
+        include_str!("../../qml/HostFirewallPage.qml"),
+    ),
+    (
+        "HostFirewallZone.qml",
+        include_str!("../../qml/HostFirewallZone.qml"),
+    ),
+    (
         "DenyStatusSection.qml",
         include_str!("../../qml/DenyStatusSection.qml"),
     ),

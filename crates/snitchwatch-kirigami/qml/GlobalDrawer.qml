@@ -129,6 +129,11 @@ Kirigami.GlobalDrawer {
             onTriggered: drawer.openPage("rules")
         },
         Kirigami.Action {
+            text: "Host Firewall"
+            icon.name: "security-high"
+            onTriggered: drawer.openPage("hostFirewall")
+        },
+        Kirigami.Action {
             text: "Blocklists"
             icon.name: "edit-delete"
             onTriggered: drawer.openPage("blocklists")
