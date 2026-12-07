@@ -2,19 +2,75 @@
 //! is observable afterwards: rows, ledger, settings, generation, readers.
 
 use std::fs;
+use std::ops::Deref;
 use std::time::{Duration, Instant};
 
 use super::control::{ControlGate, Limits, Refused};
+use super::control_files::Step;
+use super::control_preview::{Preview, PreviewSession, PreviewSessionGuard, TokenId};
 use super::control_support::{consent, count, event};
 use super::reader_registry::NotAdmitted;
 use super::test_support::{state_dir, tempdir};
 use super::{enable, locate, Location, Mode};
 
+/// One connection for the gate fixtures that preview and confirm as a client.
+pub(crate) struct TestControlGate {
+    gate: ControlGate,
+    connection: PreviewSessionGuard,
+}
+
+impl TestControlGate {
+    pub(super) fn new(gate: ControlGate) -> Self {
+        let connection = gate.open_preview_session();
+        Self { gate, connection }
+    }
+
+    pub(super) fn session(&self) -> PreviewSession {
+        self.connection.handle()
+    }
+
+    pub(super) fn preview(&self) -> Result<Preview, Refused> {
+        self.session().preview()
+    }
+
+    pub(super) fn clear(&self, token: TokenId) -> Result<(), Refused> {
+        self.session().clear(token)
+    }
+
+    pub(super) fn delete(&self, token: TokenId) -> Result<(), Refused> {
+        self.session().delete(token)
+    }
+
+    pub(super) fn clear_observed(
+        &self,
+        token: TokenId,
+        observe: &dyn Fn(Step),
+    ) -> Result<(), Refused> {
+        self.session().clear_observed(token, observe)
+    }
+
+    pub(super) fn delete_observed(
+        &self,
+        token: TokenId,
+        observe: &dyn Fn(Step),
+    ) -> Result<(), Refused> {
+        self.session().delete_observed(token, observe)
+    }
+}
+
+impl Deref for TestControlGate {
+    type Target = ControlGate;
+
+    fn deref(&self) -> &Self::Target {
+        &self.gate
+    }
+}
+
 pub(super) struct GateRig {
     pub root: tempfile::TempDir,
     pub state: std::path::PathBuf,
     pub location: Location,
-    pub gate: ControlGate,
+    pub gate: TestControlGate,
 }
 
 pub(super) fn gate_rig(limits: Limits) -> GateRig {
@@ -27,7 +83,7 @@ pub(super) fn gate_rig(limits: Limits) -> GateRig {
         root,
         state,
         location,
-        gate,
+        gate: TestControlGate::new(gate),
     }
 }
 

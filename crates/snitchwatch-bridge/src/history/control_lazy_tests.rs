@@ -16,7 +16,7 @@ fn a_lazy_lock_resumes_recording_on_enabled_history() {
     let late = ControlGate::start(Mode::User, Some(&state), Limits::default());
     assert!(late.slot().get().is_none());
     enable(&location, consent()).unwrap();
-    late.preview().unwrap();
+    late.open_preview_session().handle().preview().unwrap();
     assert!(late.slot().get().is_some(), "the lazy owner records");
 }
 
@@ -29,7 +29,7 @@ fn a_preview_in_a_directory_with_no_history_takes_no_lock() {
     let enabling = ControlGate::start(Mode::User, Some(&state), Limits::default());
     // The enabling bridge has made the directory and not yet taken its lock.
     super::open::ensure_dir(location.dir(), super::open::effective_uid()).unwrap();
-    let result = other.preview();
+    let result = other.open_preview_session().handle().preview();
     assert!(matches!(result, Err(Refused::Unavailable(_))), "{result:?}");
     enabling.enable(consent()).unwrap();
     assert!(enabling.slot().get().is_some(), "the enabler records");

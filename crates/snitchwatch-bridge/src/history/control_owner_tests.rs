@@ -42,11 +42,13 @@ fn a_bridge_that_started_before_the_directory_existed_cannot_touch_the_owners_hi
     };
     let files = names(location.dir());
 
+    let connection = two.open_preview_session();
+    let session = connection.handle();
     assert!(
-        matches!(two.preview(), Err(Refused::Unavailable(ref r)) if r.contains("another bridge"))
+        matches!(session.preview(), Err(Refused::Unavailable(ref r)) if r.contains("another bridge"))
     );
-    in_use(two.clear(TokenId(1)), "clear");
-    in_use(two.delete(TokenId(1)), "delete");
+    in_use(session.clear(TokenId(1)), "clear");
+    in_use(session.delete(TokenId(1)), "delete");
     in_use(two.disable(), "disable");
 
     assert_eq!(
@@ -66,10 +68,12 @@ fn history_never_enabled_has_nothing_to_preview_clear_delete_or_disable() {
     let state = state_dir(&root);
     let location = locate(Mode::User, Some(&state)).unwrap();
     let gate = ControlGate::start(Mode::User, Some(&state), Limits::default());
+    let connection = gate.open_preview_session();
+    let session = connection.handle();
     for result in [
-        gate.preview().map(|_| ()),
-        gate.clear(TokenId(1)),
-        gate.delete(TokenId(1)),
+        session.preview().map(|_| ()),
+        session.clear(TokenId(1)),
+        session.delete(TokenId(1)),
         gate.disable(),
     ] {
         assert!(
