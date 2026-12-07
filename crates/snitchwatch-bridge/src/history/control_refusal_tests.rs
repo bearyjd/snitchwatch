@@ -247,3 +247,16 @@ fn a_kept_row_removed_after_the_replace_is_not_claimed() {
     chmod(&rig, 0o700);
     assert_unconfirmed_afterwards(&rig, &result, "rows removed", "changed afterwards");
 }
+
+#[test]
+fn a_kept_row_changed_without_changing_the_count_is_not_claimed() {
+    let (rig, result) = clear_then_spoil(|path| {
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute("UPDATE events SET dst_host = 'changed.example'", [])
+            .unwrap();
+        drop(db);
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o500)).unwrap();
+    });
+    chmod(&rig, 0o700);
+    assert_unconfirmed_afterwards(&rig, &result, "row changed", "changed afterwards");
+}

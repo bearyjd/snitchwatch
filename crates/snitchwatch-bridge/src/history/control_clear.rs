@@ -18,7 +18,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::Connection;
 
 use super::budget::Budget;
@@ -239,7 +239,7 @@ impl ControlGate {
                 let new = NewStore {
                     dir: &dir,
                     id,
-                    kept: carry.events.len(),
+                    carry: &carry,
                 };
                 self.after_replace(location, replaced, resume, new)
             }
@@ -354,30 +354,24 @@ impl ControlGate {
     }
 }
 
-/// The store a clear put under the live name, with `kept` rows.
+/// The store a clear put under the live name and the rows it should hold.
 struct NewStore<'a> {
     dir: &'a StoreDir,
     id: FileId,
-    kept: usize,
+    carry: &'a Carry,
 }
 
 /// Recording did not resume on the new store. Its rows are claimed only
 /// while that file still has the name and still holds them.
 fn not_resumed(location: &Location, new: NewStore<'_>, reason: String) -> Refused {
     let held = crate::sqlite_file::open_owner_only_readonly(&location.db_path())
-        .ok()
-        .and_then(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))
-                .ok()
-        });
-    let kept = new.kept;
+        .and_then(|conn| carry_difference(&conn, new.carry).map_err(Into::into));
+    let kept = new.carry.events.len();
     let changed = match new.dir.file_at(DB_FILE) {
         Ok(Some((id, _))) if id == new.id => match held {
-            Some(rows) if usize::try_from(rows) == Ok(kept) => {
-                return Refused::ClearedNotResumed { kept, reason };
-            }
-            Some(_) => true,
-            None => false,
+            Ok(None) => return Refused::ClearedNotResumed { kept, reason },
+            Ok(Some(_)) => true,
+            Err(_) => false,
         },
         Ok(_) | Err(FilesError::NotPlain(_)) => true,
         Err(_) => false,
@@ -575,7 +569,7 @@ fn read_carry_rows(conn: &Connection, after: i64) -> Result<Carry, CarryError> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut stmt = conn.prepare(
         "SELECT rule_hash, snapshot, first_seen_ms FROM rules_seen WHERE rule_hash IN \
-         (SELECT rule_hash FROM events WHERE id > ?1)",
+         (SELECT rule_hash FROM events WHERE id > ?1) ORDER BY rule_hash",
     )?;
     let rules = stmt
         .query_map([after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -633,22 +627,60 @@ fn pragma(conn: &Connection, name: &str) -> Result<i64, String> {
 
 /// The staged store is at this build's version and holds exactly the carry.
 fn check_staged(conn: &Connection, carry: &Carry) -> Result<(), String> {
-    let version = pragma(conn, "user_version")?;
-    if version != schema::SCHEMA_VERSION {
-        return Err(format!("the staged store is at version {version}"));
+    match carry_difference(conn, carry).map_err(|error| error.to_string())? {
+        None => Ok(()),
+        Some(reason) => Err(reason),
     }
-    for (table, kept) in [
-        ("events", carry.events.len()),
-        ("rules_seen", carry.rules.len()),
-    ] {
-        let held: i64 = conn
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-            .map_err(|e| e.to_string())?;
-        if usize::try_from(held) != Ok(kept) {
-            return Err(format!(
-                "the staged store holds {held} rows in {table}, not the {kept} to keep"
-            ));
+}
+
+/// Compare both tables in one read transaction. A difference is distinct
+/// from a query failure. SQLite assigns fresh row IDs when inserting the carry.
+fn carry_difference(conn: &Connection, carry: &Carry) -> rusqlite::Result<Option<String>> {
+    let tx = conn.unchecked_transaction()?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let difference = if version != schema::SCHEMA_VERSION {
+        Some(format!("the store is at version {version}"))
+    } else if !matches_carried_events(&tx, carry)? {
+        Some("the events differ from the rows to keep".into())
+    } else if !matches_carried_rules(&tx, carry)? {
+        Some("the rule snapshots differ from the rows to keep".into())
+    } else {
+        None
+    };
+    tx.commit()?;
+    Ok(difference)
+}
+
+fn matches_carried_events(conn: &Connection, carry: &Carry) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("SELECT {EVENT_COLUMNS} FROM events ORDER BY id"))?;
+    let mut rows = stmt.query([])?;
+    for expected in &carry.events {
+        let Some(row) = rows.next()? else {
+            return Ok(false);
+        };
+        for (index, expected) in expected.iter().enumerate() {
+            if row.get_ref(index)? != ValueRef::from(expected) {
+                return Ok(false);
+            }
         }
     }
-    Ok(())
+    Ok(rows.next()?.is_none())
+}
+
+fn matches_carried_rules(conn: &Connection, carry: &Carry) -> rusqlite::Result<bool> {
+    let mut stmt = conn
+        .prepare("SELECT rule_hash, snapshot, first_seen_ms FROM rules_seen ORDER BY rule_hash")?;
+    let mut rows = stmt.query([])?;
+    for (hash, snapshot, first_seen) in &carry.rules {
+        let Some(row) = rows.next()? else {
+            return Ok(false);
+        };
+        if row.get_ref(0)? != ValueRef::Blob(hash)
+            || row.get_ref(1)? != ValueRef::Text(snapshot.as_bytes())
+            || row.get_ref(2)? != ValueRef::Integer(*first_seen)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(rows.next()?.is_none())
 }

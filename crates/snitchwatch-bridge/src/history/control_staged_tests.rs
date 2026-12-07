@@ -139,6 +139,26 @@ fn a_staged_store_that_does_not_hold_the_carry_is_refused() {
     }
 }
 
+#[test]
+fn a_staged_store_with_changed_values_and_the_same_row_counts_is_refused() {
+    for sql in [
+        "UPDATE events SET dst_host = 'changed.example';",
+        "UPDATE rules_seen SET snapshot = '{}';",
+    ] {
+        let (rig, token) = previewed_with_one_to_carry();
+        let result = rig.gate.clear_observed(token, &|at| {
+            if at == Step::Staged {
+                on_staged(&rig, sql);
+            }
+        });
+        assert!(
+            matches!(result, Err(Refused::Files(_))),
+            "{sql}: {result:?}"
+        );
+        assert_old_store_whole(&rig, sql);
+    }
+}
+
 /// Positive control for the `rules_seen` cases above: the carry has a rule.
 #[test]
 fn a_clear_carries_the_rule_of_a_kept_row() {
