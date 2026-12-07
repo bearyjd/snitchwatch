@@ -1,9 +1,11 @@
     // `first`: the label of the control that must hold focus after the switch,
     // the page's first control in Tab order (Traffic has none: the page itself).
+    // Host Firewall can initially focus the scroll view while loading Live.
     readonly property var entries: [
         { name: "Connections", title: "Connections", first: "Switch 'Pending only'" },
         { name: "Geography", title: "Geography", first: "QQuickListView 'Countries by connections'" },
         { name: "Rules", title: "Rules", first: "QQuickListView" },
+        { name: "Host Firewall", title: "Host Firewall", first: "GuardedRadioButton 'Live'", loadingFocus: "ScrollView" },
         { name: "Blocklists", title: "Blocklists", first: "FocusOrderListView" },
         { name: "Traffic", title: "Traffic", first: "TrafficPage 'Traffic'" },
         { name: "Profiles", title: "Profiles", first: "FocusOrderListView" },
@@ -166,9 +168,14 @@
             if (entry.name === "Make rules from what I saw")
                 probe.expect(probe.find(page, it => String(it).indexOf("LearningReviewRow") === 0) === null,
                              "the review page has rows; its first control is no longer the length ComboBox");
-            // On the page's expected first control (not a later one, not the page).
-            probe.expect(probe.label(f) === entry.first,
-                         entry.name + ": focus is on " + probe.label(f) + ", expected " + entry.first);
+            // On the page's expected first control once it is available.
+            if (entry.loadingFocus && probe.label(f) === entry.loadingFocus) {
+                probe.waitFor(() => !page.controller.busy, "Live firewall load to finish");
+                probe.tabUntil(item => probe.label(item) === entry.first, 8);
+            }
+            const firstControl = probe.label(probe.focused());
+            probe.expect(firstControl === entry.first,
+                         entry.name + ": focus is on " + firstControl + ", expected " + entry.first);
             // Stray keys on the new page leave it where it is.
             probe.tc.keyClick(Qt.Key_Escape);
             probe.expect(probe.page() === page && !probe.drawer().drawerOpen, entry.name + ": Escape on the page switched or opened something");

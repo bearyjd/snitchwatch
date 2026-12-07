@@ -3,7 +3,7 @@
 //! fresh window:
 //!   * Tab reaches the drawer opener (a named button); Space opens the drawer
 //!     and focus lands on its first entry; Tab stays inside the drawer;
-//!   * the drawer lists exactly the 12 pages, in order, each named;
+//!   * the drawer lists every page in order, each named;
 //!   * every entry fires on a fresh Return, Enter or Space, never on a held
 //!     key (an auto-repeat, then its release);
 //!   * after each switch focus is inside the NEW page (not the drawer, not
@@ -61,6 +61,11 @@ fn the_drawer_works_by_keyboard() {
         std::fs::create_dir_all(&path).expect("create temp dir");
         std::env::set_var(var, &path);
     }
+    // The firewall page must finish loading without contacting the host daemon.
+    std::env::set_var(
+        "DBUS_SYSTEM_BUS_ADDRESS",
+        format!("unix:path={}", home.path().join("no-system-bus").display()),
+    );
 
     let mut app = QGuiApplication::new();
     assert!(
