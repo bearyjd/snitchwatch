@@ -16,7 +16,7 @@ pub(super) const LOCK_FILE: &str = "history.lock";
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum LockError {
-    #[error("history is in use by another bridge")]
+    #[error("history is in use by another bridge. Stop it or wait for it to exit, then restart this bridge to finish any interrupted removal")]
     InUse,
     #[error("{0}")]
     Files(#[from] FilesError),

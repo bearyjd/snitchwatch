@@ -33,11 +33,8 @@ pub(super) const TOMBSTONE: &str = "history.db.deleting";
 const SIDECARS: [&str; 3] = ["history.db-journal", "history.db-wal", "history.db-shm"];
 /// The store a clear is building, until it takes the live name.
 pub(super) const STAGED: &str = "history.db.new";
-const STAGED_SIDECARS: [&str; 3] = [
-    "history.db.new-journal",
-    "history.db.new-wal",
-    "history.db.new-shm",
-];
+const STAGED_JOURNAL: &str = "history.db.new-journal";
+const STAGED_SIDECARS: [&str; 3] = [STAGED_JOURNAL, "history.db.new-wal", "history.db.new-shm"];
 /// Every name a staged store can leave.
 const STAGED_NAMES: [&str; 4] = [
     STAGED,
@@ -54,7 +51,7 @@ pub(super) enum Step {
     Begin,
     /// `history.db` is now the tombstone.
     Renamed,
-    /// The tombstone is gone.
+    /// The tombstone was unlinked or absent. The directory sync may be pending.
     TombstoneRemoved,
     /// A clear created the staged store, with its schema and no rows.
     Created,
@@ -99,11 +96,85 @@ pub(super) enum FilesError {
     /// A staged name held a file with another name: only copies of rows.
     #[error("a leftover staged copy of history ({0}) has another link, which remains")]
     StagedLinked(&'static str),
-    /// The staged part of a leftover, refused after the rest was finished.
-    #[error("{0} is not a plain file; it was left as it was")]
-    StagedNotPlain(&'static str),
+    #[error("{0} is not a plain file. Stop the bridge that owns history before removing the entry by hand, then restart it")]
+    UnsafeLeftover(&'static str),
+    #[error("{reason}")]
+    CleanupReport {
+        tombstone_linked: bool,
+        not_durable: bool,
+        reason: String,
+    },
     #[error("{0}: {1}")]
     Io(&'static str, io::Error),
+}
+
+impl FilesError {
+    pub(super) fn tombstone_linked(&self) -> bool {
+        matches!(
+            self,
+            Self::Linked(TOMBSTONE)
+                | Self::CleanupReport {
+                    tombstone_linked: true,
+                    ..
+                }
+        )
+    }
+
+    pub(super) fn unlink_not_durable(&self) -> bool {
+        matches!(
+            self,
+            Self::CleanupReport {
+                not_durable: true,
+                ..
+            }
+        )
+    }
+}
+
+/// Facts established while cleaning up exact names, even if an unlink fails.
+#[derive(Default)]
+struct Cleanup {
+    removed: bool,
+    tombstone_linked: bool,
+    staged_linked: Option<&'static str>,
+}
+
+impl Cleanup {
+    fn finish(self, dir: &StoreDir, result: Result<(), FilesError>) -> Result<(), FilesError> {
+        let sync = if self.removed {
+            dir.sync_unlinked().err()
+        } else {
+            None
+        };
+        let link = if self.tombstone_linked {
+            Some(FilesError::Linked(TOMBSTONE))
+        } else {
+            self.staged_linked.map(FilesError::StagedLinked)
+        };
+        let failure = result.err();
+        let not_durable = sync.is_some();
+        let mut reasons = [link, failure, sync].into_iter().flatten();
+        let Some(first) = reasons.next() else {
+            return Ok(());
+        };
+        let second = reasons.next();
+        if second.is_none() && !not_durable {
+            return Err(first);
+        }
+        let mut reason = if not_durable {
+            format!("unlinked history files may reappear after a power loss. {first}")
+        } else {
+            first.to_string()
+        };
+        for error in second.into_iter().chain(reasons) {
+            reason.push_str(&format!(". {error}"));
+        }
+        Err(FilesError::CleanupReport {
+            tombstone_linked: self.tombstone_linked,
+            not_durable,
+            reason,
+        })
+    }
 }
 
 #[path = "control_replace.rs"]
@@ -164,11 +235,6 @@ impl StoreDir {
             .map(|st| st.st_mode & libc::S_IFMT == libc::S_IFREG))
     }
 
-    /// How many names the file `name` has (0 when it is absent).
-    fn links(&self, name: &'static str) -> Result<u64, FilesError> {
-        Ok(self.stat(name)?.map_or(0, |st| st.st_nlink))
-    }
-
     fn require_plain(&self, name: &'static str) -> Result<bool, FilesError> {
         match self.plain(name)? {
             None => Ok(false),
@@ -184,6 +250,43 @@ impl StoreDir {
             return Err(FilesError::Io(name, io::Error::last_os_error()));
         }
         Ok(())
+    }
+
+    /// Hold the inode through unlink and check which links remain afterwards.
+    /// O_PATH needs no read permission and never opens the target for I/O.
+    fn unlink_checked(&self, name: &'static str, cleanup: &mut Cleanup) -> Result<(), FilesError> {
+        use std::os::unix::fs::MetadataExt;
+
+        let held = self.open_at(name, libc::O_PATH)?;
+        let meta = held.metadata().map_err(|e| FilesError::Io(name, e))?;
+        if !meta.is_file() {
+            return Err(FilesError::NotPlain(name));
+        }
+        self.unlink(name)?;
+        cleanup.removed = true;
+        let links = held
+            .metadata()
+            .map_err(|e| FilesError::Io("checking remaining history links after unlink", e))?
+            .nlink();
+        if links > 0 {
+            if name == TOMBSTONE {
+                cleanup.tombstone_linked = true;
+            } else {
+                cleanup.staged_linked = Some(name);
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_unlinked(&self) -> Result<(), FilesError> {
+        #[cfg(test)]
+        if replace::injected(Fault::CleanupSync) || replace::injected(Fault::StagedUnlinkAndSync) {
+            return Err(FilesError::Io(
+                "the history directory",
+                replace::injected_error(),
+            ));
+        }
+        self.sync()
     }
 
     fn sync(&self) -> Result<(), FilesError> {
@@ -261,7 +364,9 @@ impl StoreDir {
         observe(Step::Begin);
         // A stale tombstone is ours and already deleted in all but name.
         if self.require_plain(TOMBSTONE)? {
-            self.unlink(TOMBSTONE)?;
+            let mut cleanup = Cleanup::default();
+            let result = self.unlink_checked(TOMBSTONE, &mut cleanup);
+            cleanup.finish(self, result)?;
         }
         if self.require_plain(DB_FILE)? {
             self.rename(DB_FILE, TOMBSTONE)
@@ -272,16 +377,17 @@ impl StoreDir {
         } else {
             observe(Step::Renamed);
         }
+        let mut cleanup = Cleanup::default();
         if self.require_plain(TOMBSTONE)? {
-            let shared = self.links(TOMBSTONE)? > 1;
-            self.unlink(TOMBSTONE)?;
-            self.sync()?;
-            if shared {
-                return Err(FilesError::Linked(TOMBSTONE));
+            let result = self.unlink_checked(TOMBSTONE, &mut cleanup);
+            if cleanup.removed {
+                observe(Step::TombstoneRemoved);
             }
+            cleanup.finish(self, result)
+        } else {
+            observe(Step::TombstoneRemoved);
+            Ok(())
         }
-        observe(Step::TombstoneRemoved);
-        Ok(())
     }
 
     fn rename(&self, from: &'static str, to: &'static str) -> io::Result<()> {
@@ -305,65 +411,55 @@ impl StoreDir {
         Ok(())
     }
 
-    /// Removes whatever of a staged store is there, by its exact names, and
-    /// returns whether anything was, and a name another link still keeps. If
-    /// one of the names is not a plain file nothing is removed.
-    fn unlink_staged(&self) -> Result<(bool, Option<&'static str>), FilesError> {
+    /// Removes the staged store and its sidecars by their exact names.
+    fn remove_staged(&self) -> Result<(), FilesError> {
+        let mut cleanup = Cleanup::default();
+        let result = self.unlink_staged(&mut cleanup);
+        cleanup.finish(self, result)
+    }
+
+    fn unlink_staged(&self, cleanup: &mut Cleanup) -> Result<(), FilesError> {
         let mut present = Vec::new();
         for name in STAGED_NAMES {
             if self.require_plain(name)? {
                 present.push(name);
             }
         }
-        #[cfg(test)]
-        if replace::injected(Fault::StagedUnlink) && !present.is_empty() {
-            return Err(FilesError::Io(STAGED, replace::injected_error()));
-        }
-        let mut linked = None;
-        for name in &present {
-            if self.links(name)? > 1 {
-                linked = Some(*name);
+        for name in present {
+            #[cfg(test)]
+            if replace::injected(Fault::StagedUnlink)
+                || replace::injected(Fault::StagedUnlinkAndSync) && name == STAGED_JOURNAL
+            {
+                return Err(FilesError::Io(name, replace::injected_error()));
             }
-            self.unlink(name)?;
+            self.unlink_checked(name, cleanup)?;
         }
-        Ok((!present.is_empty(), linked))
+        Ok(())
     }
 
-    /// What a crash during [`remove_store`](Self::remove_store) or a clear's
-    /// staging left: the tombstone, when there is no `history.db` the
-    /// sidecars that belong to nothing, and last the staged store. Creates
-    /// nothing; removes only those exact names; a name that is not a plain
-    /// file is left alone, and a staged one keeps only the staged names. A
-    /// linked tombstone is reported before anything about the staged store.
+    /// Removes the tombstone, orphaned live sidecars, and the staged store.
+    /// Syncs any successful unlinks, including on a later error.
     pub(super) fn finish_leftover(&self) -> Result<(), FilesError> {
-        let mut removed = false;
-        let mut shared = None;
-        if self.require_plain(TOMBSTONE)? {
-            shared = (self.links(TOMBSTONE)? > 1).then_some(TOMBSTONE);
-            self.unlink(TOMBSTONE)?;
-            removed = true;
-        }
-        if !self.require_plain(DB_FILE)? {
-            for name in SIDECARS {
-                if self.require_plain(name)? {
-                    self.unlink(name)?;
-                    removed = true;
+        let mut cleanup = Cleanup::default();
+        let result = (|| {
+            if self.require_plain(TOMBSTONE)? {
+                self.unlink_checked(TOMBSTONE, &mut cleanup)?;
+            }
+            if !self.require_plain(DB_FILE)? {
+                for name in SIDECARS {
+                    if self.require_plain(name)? {
+                        self.unlink(name)?;
+                        cleanup.removed = true;
+                    }
                 }
             }
-        }
-        let staged = self.unlink_staged();
-        if removed || matches!(staged, Ok((true, _))) {
-            self.sync()?;
-        }
-        if let Some(name) = shared {
-            return Err(FilesError::Linked(name));
-        }
-        match staged {
-            Ok((_, None)) => Ok(()),
-            Ok((_, Some(name))) => Err(FilesError::StagedLinked(name)),
-            Err(FilesError::NotPlain(name)) => Err(FilesError::StagedNotPlain(name)),
-            Err(e) => Err(e),
-        }
+            self.unlink_staged(&mut cleanup)
+        })();
+        let result = result.map_err(|error| match error {
+            FilesError::NotPlain(name) if name != DB_FILE => FilesError::UnsafeLeftover(name),
+            other => other,
+        });
+        cleanup.finish(self, result)
     }
 }
 
