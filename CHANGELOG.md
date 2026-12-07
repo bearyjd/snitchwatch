@@ -1,0 +1,248 @@
+# Changelog
+
+Snitchwatch publishes bridge tarballs under `v*` tags and system GUI Flatpak bundles under `r*` tags.
+Candidate tags are published prereleases. See each release’s notes for its assets, verification, and install
+steps.
+[Roadmap](ROADMAP.md)
+
+## Unreleased
+
+These changes merged after r16.2. The Tower system-image source pin uses the bridge changes at `b69e0429`,
+including schema v5 and authenticated history control. Host Firewall is part of the Kirigami GUI and needs a
+separately built Flatpak to ship to users.
+[Changes since r16.2](https://github.com/bearyjd/snitchwatch/compare/r16.2...b69e0429) ·
+[Tower pin](https://github.com/bearyjd/bazzite-tower/pull/318)
+
+### Host Firewall
+
+- A Host Firewall page inspects firewalld zones, bindings, services, ports, rich rules, and policies.
+  Compare Live and Saved settings, then preview and apply a single zone-scoped service or port edit.
+  Snitchwatch rechecks the preview before writing and reads the result back from firewalld. Live inspection
+  remains available on its own. Loading Saved settings can prompt for administrator approval.
+  [#452](https://github.com/bearyjd/snitchwatch/pull/452)
+
+### Connection history
+
+- The bridge now has an opt-in local history store with sessions, connection and prompt outcomes, rule
+  snapshots, and records of gaps in coverage. History starts off. The storage budget, time-based expiry,
+  per-process retention, and bounded reads limit the cost of keeping history.
+  [Capture #415](https://github.com/bearyjd/snitchwatch/pull/415) ·
+  [Prompt outcomes #416](https://github.com/bearyjd/snitchwatch/pull/416) ·
+  [Coverage #417](https://github.com/bearyjd/snitchwatch/pull/417) ·
+  [Retention #427](https://github.com/bearyjd/snitchwatch/pull/427) ·
+  [Reader #431](https://github.com/bearyjd/snitchwatch/pull/431)
+- Clear saves events received after the preview before replacing the old store. Recovery reports incomplete
+  removal, surviving copies, or a change that may be lost after a crash. Startup also cleans up recognized
+  files from interrupted operations when it owns the store.
+  [Controls #439](https://github.com/bearyjd/snitchwatch/pull/439) ·
+  [Staged clear #451](https://github.com/bearyjd/snitchwatch/pull/451) ·
+  [Recovery #458](https://github.com/bearyjd/snitchwatch/pull/458)
+- Preview, clear, and delete are available over the authenticated GUI socket when persistent history control
+  is configured. Preview tokens expire and belong to the connection that issued them. Replies are private,
+  and history operations run separately from verdicts. The history browser, enablement controls, and
+  retention settings remain pending in the desktop GUI.
+  [Token ownership #460](https://github.com/bearyjd/snitchwatch/pull/460) ·
+  [WebSocket controls #462](https://github.com/bearyjd/snitchwatch/pull/462)
+- History database schema v5 distinguishes eviction from the start of the history from eviction limited to
+  one process. The transactional upgrade preserves existing rows and coverage markers. Older bridge versions
+  refuse to open the upgraded history database.
+  [#461](https://github.com/bearyjd/snitchwatch/pull/461)
+- The bridge records loss more reliably across daemon and bridge restarts, overlapping updates, outages, and
+  clock changes. Outage loss totals can include duplicate counts, so treat them as estimates. Expiry and
+  per-process eviction now behave more consistently under storage pressure.
+  [Loss accounting #454](https://github.com/bearyjd/snitchwatch/pull/454) ·
+  [Outage #456](https://github.com/bearyjd/snitchwatch/pull/456) ·
+  [Overlap #455](https://github.com/bearyjd/snitchwatch/pull/455) ·
+  [Estimate limitation #450](https://github.com/bearyjd/snitchwatch/pull/450) ·
+  [Retention #457](https://github.com/bearyjd/snitchwatch/pull/457) ·
+  [Expiry #459](https://github.com/bearyjd/snitchwatch/pull/459)
+
+### Monitoring, packaging, and reliability
+
+- The privileged security scan checks changed RPM-managed files against the booted OSTree image. Expected
+  image and mutable-path changes are accounted for, and incomplete checks keep earlier findings visible.
+  [RPM checks #405](https://github.com/bearyjd/snitchwatch/pull/405) ·
+  [Mutable paths #409](https://github.com/bearyjd/snitchwatch/pull/409) ·
+  [OSTree comparison #410](https://github.com/bearyjd/snitchwatch/pull/410) ·
+  [Layered packages #411](https://github.com/bearyjd/snitchwatch/pull/411)
+- Process monitor diagnostics show when OpenSnitch reports a fallback to `/proc`. Without a usable report,
+  the monitor status is unknown. The eBPF build helper takes its kernel version from the target image, and
+  the shipped configs point OpenSnitch at the packaged modules.
+  [Diagnostics #353](https://github.com/bearyjd/snitchwatch/pull/353) ·
+  [Module location #348](https://github.com/bearyjd/snitchwatch/pull/348) ·
+  [Kernel matching #374](https://github.com/bearyjd/snitchwatch/pull/374)
+- The bridge defaults to a Unix socket for daemon connections. Loopback TCP remains available through the
+  explicit developer setting `SNITCHWATCH_DEV_TCP=1`. Per-user Unix connections are tracked separately. The
+  shipped per-user service unit and its Flatpak profile were retired.
+  [Unix transport #371](https://github.com/bearyjd/snitchwatch/pull/371) ·
+  [Packaging #372](https://github.com/bearyjd/snitchwatch/pull/372) ·
+  [Peer tracking #402](https://github.com/bearyjd/snitchwatch/pull/402)
+- Kirigami is the maintained desktop shell. The legacy Tauri and browser frontends and the bridge’s static
+  web routes were removed. Onboarding leaves host service control to the installed system.
+  [Tauri #387](https://github.com/bearyjd/snitchwatch/pull/387) ·
+  [Web frontend #388](https://github.com/bearyjd/snitchwatch/pull/388) ·
+  [Onboarding #393](https://github.com/bearyjd/snitchwatch/pull/393)
+- Packaging verifies the pinned OpenSnitch RPM checksum before installing it. Bridge builds update SQLite
+  through the Rust SQLite bindings and pin the Rust 1.100.0 toolchain.
+  [RPM verification #370](https://github.com/bearyjd/snitchwatch/pull/370) ·
+  [SQLite #352](https://github.com/bearyjd/snitchwatch/pull/352) ·
+  [Toolchain #394](https://github.com/bearyjd/snitchwatch/pull/394)
+
+### Known dependencies
+
+Live rule-file reloads, daemon feedback when a blocklist exceeds its budget, and captures for additional
+recommended rules still depend on OpenSnitch or Tower work. Daemon reconnects can also leave process-monitor
+fallback evidence ambiguous.
+[External dependencies #178](https://github.com/bearyjd/snitchwatch/issues/178) ·
+[Fallback identity #356](https://github.com/bearyjd/snitchwatch/issues/356)
+
+## r16.2 · 2026-11-16
+
+- Launching Snitchwatch again raises its existing window. Set `SNITCHWATCH_ALLOW_MULTIPLE=1` for a second
+  window.
+  [#338](https://github.com/bearyjd/snitchwatch/pull/338) ·
+  [#339](https://github.com/bearyjd/snitchwatch/pull/339)
+- The GUI follows the connected daemon’s policy for `source.network` rules.
+  [Bridge #341](https://github.com/bearyjd/snitchwatch/pull/341) ·
+  [GUI #342](https://github.com/bearyjd/snitchwatch/pull/342)
+- The release promotes the verified r16.2 candidate assets. The owner reported passing Tower checks for
+  single-instance launch, the multiple-window override, unchanged Flatpak permissions, and a working
+  `source.network` rule.
+  [Candidate notes](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2-candidate) ·
+  [Release notes](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
+
+## r16.1 · 2026-11-07
+
+- Reduced GUI idle wakeups while the window is hidden or minimized. Bridge link changes refresh GUI state,
+  and the bridge reuses its NetworkManager proxy.
+  [Idle wakeups #315](https://github.com/bearyjd/snitchwatch/pull/315) ·
+  [NetworkManager #312](https://github.com/bearyjd/snitchwatch/pull/312)
+- Added optional on-screen text tracing with `SNITCHWATCH_TEXT_TRACE`.
+  [#316](https://github.com/bearyjd/snitchwatch/pull/316)
+- The release includes the GUI work previewed in r16-candidate and promotes the verified r16.1 candidate
+  assets. CI and provenance checks passed. On-device runtime acceptance was pending at publication.
+  [Candidate notes](https://github.com/bearyjd/snitchwatch/releases/tag/r16.1-candidate) ·
+  [Release notes](https://github.com/bearyjd/snitchwatch/releases/tag/r16.1)
+
+## r16-candidate · 2026-11-01
+
+- Refreshed the desktop layout across Connections, Rules, dialogs, and the inspector. Added selectable text
+  and row copy menus, and expanded keyboard navigation across prompts, lists, the map, and the learning
+  review.
+  [Selectable text #284](https://github.com/bearyjd/snitchwatch/pull/284) ·
+  [Styling #286](https://github.com/bearyjd/snitchwatch/pull/286) ·
+  [Prompt keyboard control #258](https://github.com/bearyjd/snitchwatch/pull/258) ·
+  [List navigation #278](https://github.com/bearyjd/snitchwatch/pull/278)
+- Improved the connection map with pan, zoom, geographic drilldown, and previews of the exact scope of a
+  connection action. The bundle includes country geodata, with optional city data from a local database.
+  [Country data #212](https://github.com/bearyjd/snitchwatch/pull/212) ·
+  [Map #217](https://github.com/bearyjd/snitchwatch/pull/217) ·
+  [City data #218](https://github.com/bearyjd/snitchwatch/pull/218) ·
+  [Drilldown #219](https://github.com/bearyjd/snitchwatch/pull/219)
+- Added a private export of the cached connection summary for analysis, clearer group verdict counts and
+  tray status, and an About page.
+  [Export #223](https://github.com/bearyjd/snitchwatch/pull/223) ·
+  [Group counts #228](https://github.com/bearyjd/snitchwatch/pull/228) ·
+  [Tray state #235](https://github.com/bearyjd/snitchwatch/pull/235) ·
+  [About #265](https://github.com/bearyjd/snitchwatch/pull/265)
+- The Connections view starts with routine background traffic collapsed, leaving exceptions visible. Daemon
+  Health displays the Tower deny-mode state when available.
+  [Connections #234](https://github.com/bearyjd/snitchwatch/pull/234) ·
+  [Deny status #241](https://github.com/bearyjd/snitchwatch/pull/241)
+- The Flatpak requests host scans through a constrained broker. The Scan page shows scan outcomes and keeps
+  failed results visible.
+  [Broker #209](https://github.com/bearyjd/snitchwatch/pull/209) ·
+  [Scan results #260](https://github.com/bearyjd/snitchwatch/pull/260) ·
+  [Failure display #264](https://github.com/bearyjd/snitchwatch/pull/264)
+- Published as a prerelease. The next stable GUI tag was r16.1.
+  [Candidate notes](https://github.com/bearyjd/snitchwatch/releases/tag/r16-candidate)
+
+## r15.1 · 2026-10-24
+
+- Restored allow as the default to avoid blocking routine DNS traffic. Deny remains an explicit opt-in and
+  existing deny rules keep working. Hosts with a locally changed daemon default may need that setting
+  updated to allow. The paired image uses Bazzite 44.20261023 with kernel 7.2.9.
+- Learning mode collects activity during a learning session for review and lets users choose which suggested
+  rules to apply. The GUI also shows friendly program names and limits desktop notifications to one per
+  program and host per hour.
+  [Learning #199](https://github.com/bearyjd/snitchwatch/pull/199) ·
+  [Program names #193](https://github.com/bearyjd/snitchwatch/pull/193) ·
+  [Notifications #190](https://github.com/bearyjd/snitchwatch/pull/190)
+- Promotes the verified r15.1 candidate assets. The release was authorized based on prior r15 use. A
+  separate r15.1 boot acceptance was pending at publication.
+  [Candidate notes](https://github.com/bearyjd/snitchwatch/releases/tag/r15.1-candidate) ·
+  [Release notes](https://github.com/bearyjd/snitchwatch/releases/tag/r15.1)
+
+## r15 · 2026-10-22
+
+- Moved packaged daemon communication to the system Unix socket. The paired image set unanswered traffic to
+  deny by default. It allowed OS image updates and `systemd-resolved` DNS through always-on rules. Flatpak
+  and fwupd updates needed a GUI verdict under that default.
+  [#166](https://github.com/bearyjd/snitchwatch/pull/166)
+- Recommended rules are bound to their service accounts by name, failed recommended installs are cleaned up,
+  and obsolete recommendations have a removal list.
+  [Service accounts #161](https://github.com/bearyjd/snitchwatch/pull/161) ·
+  [Cleanup #149](https://github.com/bearyjd/snitchwatch/pull/149) ·
+  [Obsolete rules #181](https://github.com/bearyjd/snitchwatch/pull/181)
+- Repeated connection rows can collapse into a group. Rules and Profiles show the results of save, toggle,
+  and delete actions, including refusals. Unanswered prompts log the program and destination with escaped
+  control characters.
+  [Connections #167](https://github.com/bearyjd/snitchwatch/pull/167) ·
+  [Rules #163](https://github.com/bearyjd/snitchwatch/pull/163) ·
+  [Profiles #169](https://github.com/bearyjd/snitchwatch/pull/169) ·
+  [Prompt logs #186](https://github.com/bearyjd/snitchwatch/pull/186)
+- Hardened private state files and configuration paths, and updated TLS certificate dependencies for
+  RUSTSEC-2026-0382 and RUSTSEC-2026-0381.
+  [Private state #168](https://github.com/bearyjd/snitchwatch/pull/168) ·
+  [Config paths #180](https://github.com/bearyjd/snitchwatch/pull/180) ·
+  [TLS #185](https://github.com/bearyjd/snitchwatch/pull/185)
+- Includes the GUI changes previewed in r14-candidate and promotes the verified r15 candidate assets. r15
+  was the next stable GUI release after r13.
+  [Candidate notes](https://github.com/bearyjd/snitchwatch/releases/tag/r15-candidate) ·
+  [Release notes](https://github.com/bearyjd/snitchwatch/releases/tag/r15)
+
+## r14-candidate · 2026-10-14
+
+- Added hierarchical connection browsing, filters, a connection inspector and map, plus rule actions from
+  the monitor. Recommended rules were grouped by trust boundary.
+  [Connection tree #137](https://github.com/bearyjd/snitchwatch/pull/137) ·
+  [Filters #143](https://github.com/bearyjd/snitchwatch/pull/143) ·
+  [Inspector #144](https://github.com/bearyjd/snitchwatch/pull/144) ·
+  [Map #145](https://github.com/bearyjd/snitchwatch/pull/145) ·
+  [Rule actions #141](https://github.com/bearyjd/snitchwatch/pull/141) ·
+  [Recommendations #135](https://github.com/bearyjd/snitchwatch/pull/135)
+- Legacy broad-DNS requests now receive an immediate refusal when consent is missing.
+  [#132](https://github.com/bearyjd/snitchwatch/pull/132)
+- The GUI bundle was published as a prerelease. The r14 image shipped separately.
+  [Candidate notes](https://github.com/bearyjd/snitchwatch/releases/tag/r14-candidate)
+
+## r13 · 2026-10-12
+
+- Activating the broad `systemd-resolved` DNS recommendation now requires explicit consent. The GUI shows a
+  disclosure and submits a bridge-issued ticket once the user confirms the specific action. Older bridges
+  leave this option unavailable.
+  [#128](https://github.com/bearyjd/snitchwatch/pull/128)
+- The paired image defaulted to allow on unanswered prompts or loss of the GUI or daemon. Acceptance on the
+  paired image covered IPv4 and IPv6 allow and deny verdicts, authorization, DNS consent, and migration and
+  rollback.
+  [Release notes](https://github.com/bearyjd/snitchwatch/releases/tag/r13)
+- Promotes the verified r13 candidate assets. Two limitations at release were a delayed refusal reply for
+  older clients and a recommended rule that could stay active in memory when OpenSnitch failed to save it.
+  [Candidate notes](https://github.com/bearyjd/snitchwatch/releases/tag/r13-candidate) ·
+  [Delayed refusal #129](https://github.com/bearyjd/snitchwatch/issues/129) ·
+  [Failed save #130](https://github.com/bearyjd/snitchwatch/issues/130)
+
+## v0.1.1 · 2026-10-06
+
+- Added the bridge protocol support used by Kirigami’s external decision client. The GUI connects to the
+  installed bridge and waits for an explicit authentication acknowledgement before handling verdicts.
+  [External client #38](https://github.com/bearyjd/snitchwatch/pull/38) ·
+  [Protocol release #40](https://github.com/bearyjd/snitchwatch/pull/40)
+- Published a reproducible x86_64 bridge tarball with its systemd user unit, checksum, and build provenance.
+  [Release notes](https://github.com/bearyjd/snitchwatch/releases/tag/v0.1.1)
+
+## v0.1.0 · 2026-10-04
+
+- First published x86_64 bridge tarball. It includes the headless bridge for OpenSnitch and its systemd user
+  unit, with a recorded toolchain, checksum, and build provenance. A second build reproduced the same bytes.
+  [Release notes](https://github.com/bearyjd/snitchwatch/releases/tag/v0.1.0)

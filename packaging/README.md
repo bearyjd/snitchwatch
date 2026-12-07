@@ -31,6 +31,16 @@ cannot reach host loopback anyway, and that permission would grant full
 internet access rather than scoped loopback. See
 [`../docs/superpowers/specs/2026-07-04-flatpak-feasibility-research.md`](../docs/superpowers/specs/2026-07-04-flatpak-feasibility-research.md).
 
+The current source manifest also grants the GUI access to the host firewalld
+D-Bus name, `org.fedoraproject.FirewallD1`, for the **Host Firewall** page.
+The page talks directly to firewalld. The bridge's OpenSnitch connection and
+firewalld's administrator authorization remain separate.
+
+The [r16.2 GUI bundle](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
+predates that permission. The
+[Bazzite Tower system image](https://github.com/bearyjd/bazzite-tower) pins its
+bridge source separately from the GUI bundle.
+
 ## The install path
 
 - **Batteries-included** — a signed custom Bazzite image with `opensnitchd`

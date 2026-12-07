@@ -10,6 +10,7 @@
 | `rpm -Va`, `ostree ls`/`checksum` | scanner-privileged | file drift |
 | `pkexec` + polkit | kirigami native path, broker | `packaging/polkit/` |
 | session D-Bus (zbus) | broker, kirigami | `org.snitchwatch.Scanner`; notifications; single-instance name `org.snitchwatch.Snitchwatch` |
+| firewalld (system D-Bus, zbus 5) | kirigami Host Firewall | `org.fedoraproject.FirewallD1`, with host authorization |
 | systemd (socket activation, `StateDirectory=`) | system bridge | `packaging/system` |
 | podman + pinned Fedora 45 image | release build | `packaging/release/pins.env:1` (Rust 1.100.0) |
 | `rdap.org`, blocklist hosts (HTTPS) | kirigami (opt-in RDAP), bridge fetcher | rustls |
