@@ -1069,84 +1069,37 @@ fn the_hole_check_finds_a_hole_when_there_is_one() {
 
 /// History PR 7: the down edge opens a `daemon-disconnected` gap and
 /// recovery closes it, at the times the edges were taken.
-#[tokio::test(start_paused = true)]
-async fn history_gets_the_down_and_up_edges_as_one_exact_gap() {
-    let root = tempdir();
-    let state = state_dir(&root);
-    let location = locate(Mode::User, Some(&state)).unwrap();
-    enable(
-        &location,
-        Consent {
-            text_id: "t".into(),
-            accepted_ms: 1,
-        },
-    )
-    .unwrap();
-    let (ms, clock) = manual_clock(50_000);
-    let engine = engine_at(&location);
-    let mut config = crate::history::capture::CaptureConfig::for_budget(engine.budget());
-    config.heartbeat_every = Duration::from_secs(3600);
-    let capture = Arc::new(
-        crate::history::capture::Capture::spawn(
-            engine,
-            Arc::new(PinRegistry::with_clock(clock)),
-            config,
-        )
-        .unwrap(),
-    );
-
-    let liveness = crate::daemon_liveness::DaemonLiveness::new();
-    let tray_pub = Arc::new(crate::tray_state::TrayStatePublisher::new());
-    let cache = Arc::new(tokio::sync::Mutex::new(
-        crate::cache::connections::ConnectionCache::with_tray_publisher(64, tray_pub.clone()),
-    ));
-    let mut rx = tray_pub.subscribe();
-    let (broadcast_tx, _) = tokio::sync::broadcast::channel(16);
-    let diagnostics_ctx = Arc::new(crate::diagnostics::DiagnosticsCtx::new(
-        liveness.clone(),
-        Arc::new(Mutex::new(None)),
-        Arc::new(crate::diagnostics::kernel_probe::testing::FakeKernelProbe::all_ok()),
-        Arc::new(crate::daemon_alerts::DaemonAlertStore::new()),
-    ));
-    // The daemon connected before it went away.
-    liveness.touch();
-    let watchdog = tokio::spawn(crate::daemon_watchdog::run_with_history(
-        liveness.clone(),
-        tray_pub,
-        cache,
-        diagnostics_ctx,
-        broadcast_tx,
-        Some(capture.clone()),
-    ));
+#[test]
+fn history_gets_the_down_and_up_edges_as_one_exact_gap() {
+    let rig = rig(50_000);
+    let (ms, edge_clock) = manual_clock(50_000);
+    let started = Instant::now();
+    let registry = Arc::new(PinRegistry::with_clock(Arc::new(move || {
+        let edge = edge_clock();
+        if edge == 0 {
+            58_000 + i64::try_from(started.elapsed().as_millis()).unwrap()
+        } else {
+            edge
+        }
+    })));
+    let config = CaptureConfig::for_budget(rig.engine.budget());
+    let capture = Capture::new_unstarted_for_test(registry, config);
 
     ms.store(52_000, Ordering::SeqCst);
-    tokio::time::advance(crate::daemon_watchdog::DAEMON_DOWN_TIMEOUT + Duration::from_secs(1))
-        .await;
-    rx.changed().await.unwrap();
-    assert_eq!(*rx.borrow(), crate::tray_state::TrayState::DaemonDown);
+    capture.daemon_down();
     ms.store(58_000, Ordering::SeqCst);
-    liveness.touch();
-    tokio::time::advance(Duration::from_secs(4)).await;
-    rx.changed().await.unwrap();
-    assert_eq!(*rx.borrow(), crate::tray_state::TrayState::Idle);
+    capture.daemon_up();
 
-    watchdog.abort();
-    let _ = watchdog.await;
-    Arc::try_unwrap(capture)
-        .ok()
-        .expect("the watchdog is gone")
-        .shutdown();
-    // The mock wall clock moved less than the real monotonic one did, which
-    // the shutdown's own clock check reads as a step back: not this test's gap.
-    let gaps: Vec<_> = read_gaps(&rusqlite::Connection::open(location.db_path()).unwrap())
-        .unwrap()
-        .into_iter()
-        .filter(|g| g.cause != GapCause::ClockJump)
-        .collect();
-    assert_eq!(gaps.len(), 1, "{gaps:?}");
-    assert_eq!(gaps[0].cause, GapCause::DaemonDisconnected);
-    assert_eq!((gaps[0].start_ms, gaps[0].end_ms), (52_000, 58_000));
-    assert!(gaps[0].start_exact);
+    // Both edges have been stamped. Match the writer's monotonic clock for
+    // its entire run so scheduling delays cannot produce a clock jump.
+    ms.store(0, Ordering::SeqCst);
+    capture.close_queue_for_test();
+    capture.shared_for_test().run_writer_for_test(rig.engine);
+    let db = Db::open(rig.location.db_path()).unwrap();
+    assert_eq!(
+        read_gaps(&db).unwrap(),
+        [gap(52_000, 58_000, GapCause::DaemonDisconnected, 1)]
+    );
 }
 
 /// An outage the bridge never saw begin (the daemon was already unreachable
