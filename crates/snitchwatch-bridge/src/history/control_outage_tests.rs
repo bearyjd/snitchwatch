@@ -3,11 +3,18 @@
 //! starts mid-outage with no `daemon-disconnected` gap.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::control::Limits;
-use super::control_support::consent;
+use crate::daemon_liveness::{DaemonLiveness, Reachability};
+use crate::daemon_watchdog::{DAEMON_DOWN_TIMEOUT, WATCHDOG_TICK};
+
+use super::capture::Capture;
+use super::control::{CaptureSlot, ControlGate, Limits};
+use super::control_support::{config, consent};
 use super::control_tests::gate_rig;
+use super::pins::PinRegistry;
+use super::test_support::{state_dir, tempdir};
+use super::Mode;
 
 #[tokio::test(start_paused = true)]
 async fn a_capture_swapped_in_during_an_outage_is_told_the_daemon_is_down() {
@@ -56,4 +63,49 @@ async fn a_capture_swapped_in_during_an_outage_is_told_the_daemon_is_down() {
         "the new capture started inside the outage"
     );
     watchdog.abort();
+}
+
+#[test]
+fn a_completed_ping_invalidates_a_down_sample_and_the_next_down_can_open() {
+    let capture = Arc::new(Capture::new_unstarted_for_test(
+        Arc::new(PinRegistry::new()),
+        config(),
+    ));
+    let mut history = CaptureSlot::from(capture.clone()).watch_daemon_outages();
+    let sampled_at = Instant::now();
+    let timeout = DAEMON_DOWN_TIMEOUT;
+    let liveness = DaemonLiveness::new_stale_for_test(sampled_at, timeout + WATCHDOG_TICK);
+    let up_at = sampled_at - WATCHDOG_TICK * 2;
+    history.observe(liveness.reachability(up_at, timeout), || unreachable!());
+    let sampled = liveness.reachability(sampled_at, timeout);
+    assert!(sampled == Reachability::Down);
+
+    liveness.touch();
+    capture.begin_ping(Default::default(), 0).finish();
+    history.observe(sampled, || liveness.is_down(sampled_at, timeout));
+    assert!(!capture.daemon_gap_open_for_test());
+
+    let next_down_at = Instant::now() + timeout + WATCHDOG_TICK;
+    history.observe(liveness.reachability(next_down_at, timeout), || {
+        liveness.is_down(next_down_at, timeout)
+    });
+    assert!(capture.daemon_gap_open_for_test());
+}
+
+#[test]
+fn enabling_history_during_an_observed_outage_signals_the_new_capture() {
+    let root = tempdir();
+    let state = state_dir(&root);
+    let gate = ControlGate::start(Mode::User, Some(&state), Limits::default());
+    let slot = gate.slot();
+    assert!(slot.get().is_none());
+    let mut history = slot.clone().watch_daemon_outages();
+    history.observe(Reachability::Up, || unreachable!());
+    history.observe(Reachability::Down, || unreachable!());
+
+    gate.enable(consent()).unwrap();
+    let capture = slot.get().unwrap();
+    assert!(!capture.daemon_gap_open_for_test());
+    history.observe(Reachability::Down, || true);
+    assert!(capture.daemon_gap_open_for_test());
 }
