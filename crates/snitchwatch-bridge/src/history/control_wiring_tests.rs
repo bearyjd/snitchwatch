@@ -55,8 +55,8 @@ async fn a_ping_after_a_clear_lands_in_the_new_store_and_one_after_disable_in_no
     let rows = || count(&rig.location, "SELECT COUNT(*) FROM events");
     wait_for("the first row", || rows() == 1);
     let token = rig.gate.preview().unwrap().token;
-    let session = rig.gate.session();
-    tokio::task::spawn_blocking(move || session.clear(token))
+    let client = rig.gate.preview_client();
+    tokio::task::spawn_blocking(move || client.clear(token))
         .await
         .unwrap()
         .unwrap();

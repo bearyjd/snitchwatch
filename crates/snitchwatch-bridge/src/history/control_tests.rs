@@ -25,20 +25,20 @@ impl TestControlGate {
         Self { gate, connection }
     }
 
-    pub(super) fn session(&self) -> PreviewSession {
+    pub(super) fn preview_client(&self) -> PreviewSession {
         self.connection.handle()
     }
 
     pub(super) fn preview(&self) -> Result<Preview, Refused> {
-        self.session().preview()
+        self.preview_client().preview()
     }
 
     pub(super) fn clear(&self, token: TokenId) -> Result<(), Refused> {
-        self.session().clear(token)
+        self.preview_client().clear(token)
     }
 
     pub(super) fn delete(&self, token: TokenId) -> Result<(), Refused> {
-        self.session().delete(token)
+        self.preview_client().delete(token)
     }
 
     pub(super) fn clear_observed(
@@ -46,7 +46,7 @@ impl TestControlGate {
         token: TokenId,
         observe: &dyn Fn(Step),
     ) -> Result<(), Refused> {
-        self.session().clear_observed(token, observe)
+        self.preview_client().clear_observed(token, observe)
     }
 
     pub(super) fn delete_observed(
@@ -54,7 +54,7 @@ impl TestControlGate {
         token: TokenId,
         observe: &dyn Fn(Step),
     ) -> Result<(), Refused> {
-        self.session().delete_observed(token, observe)
+        self.preview_client().delete_observed(token, observe)
     }
 }
 

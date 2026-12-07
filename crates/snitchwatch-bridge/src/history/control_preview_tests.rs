@@ -52,14 +52,14 @@ fn a_different_connection_cannot_spend_a_token() {
     assert_eq!(other.handle().delete(token), Err(Refused::StaleToken));
     assert_eq!(rows(&rig), 1);
 
-    rig.gate.session().clear(token).unwrap();
+    rig.gate.preview_client().clear(token).unwrap();
     assert_eq!(rows(&rig), 0);
 }
 
 #[test]
 fn capacity_limits_refuse_previews_without_evicting_live_tokens() {
     let rig = gate_rig(Limits::default());
-    let first = rig.gate.session();
+    let first = rig.gate.preview_client();
     let first_tokens = [
         first.preview().unwrap().token,
         first.preview().unwrap().token,
@@ -87,7 +87,7 @@ fn capacity_limits_refuse_previews_without_evicting_live_tokens() {
 #[test]
 fn disconnect_frees_capacity_and_a_reconnection_cannot_spend_old_tokens() {
     let rig = gate_rig(Limits::default());
-    let first = rig.gate.session();
+    let first = rig.gate.preview_client();
     let first_tokens = [
         first.preview().unwrap().token,
         first.preview().unwrap().token,
@@ -142,28 +142,28 @@ fn expired_tokens_release_preview_capacity() {
         token_ttl: ttl,
         ..Limits::default()
     });
-    let session = rig.gate.session();
+    let client = rig.gate.preview_client();
     let generation = rig.gate.generation().current();
-    let expired = session.issue_token(token_draft(generation)).unwrap();
-    session.issue_token(token_draft(generation)).unwrap();
+    let expired = client.issue_token(token_draft(generation)).unwrap();
+    client.issue_token(token_draft(generation)).unwrap();
     std::thread::sleep(ttl);
-    assert!(session.issue_token(token_draft(generation)).is_ok());
-    assert!(session.issue_token(token_draft(generation)).is_ok());
-    assert_eq!(session.clear(expired), Err(Refused::StaleToken));
+    assert!(client.issue_token(token_draft(generation)).is_ok());
+    assert!(client.issue_token(token_draft(generation)).is_ok());
+    assert_eq!(client.clear(expired), Err(Refused::StaleToken));
 }
 
 #[test]
 fn a_new_generation_releases_old_preview_capacity() {
     let rig = gate_rig(Limits::default());
-    let session = rig.gate.session();
-    let stale = session.preview().unwrap().token;
-    session.preview().unwrap();
+    let client = rig.gate.preview_client();
+    let stale = client.preview().unwrap().token;
+    client.preview().unwrap();
 
     rig.gate.disable().unwrap();
 
-    assert!(session.preview().is_ok());
-    assert!(session.preview().is_ok());
-    assert_eq!(session.clear(stale), Err(Refused::StaleToken));
+    assert!(client.preview().is_ok());
+    assert!(client.preview().is_ok());
+    assert_eq!(client.clear(stale), Err(Refused::StaleToken));
 }
 
 fn token_draft(generation: u64) -> Token {

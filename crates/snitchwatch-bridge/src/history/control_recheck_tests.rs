@@ -101,7 +101,7 @@ fn the_recheck_is_not_cut_by_the_previews_statement_budget() {
     let scan = scan_events(&mut conn, None, Arc::new(|| false), None).unwrap();
     let token = rig
         .gate
-        .session()
+        .preview_client()
         .issue_token(Token {
             generation: rig.gate.generation().current(),
             max_id: scan.max_id,
