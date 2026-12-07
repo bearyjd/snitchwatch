@@ -393,11 +393,11 @@ impl Shared {
         }
     }
 
-    pub(super) fn with_losses(&self, f: impl FnOnce(&mut Losses, &PinRegistry)) {
+    pub(super) fn with_losses<R>(&self, f: impl FnOnce(&mut Losses, &PinRegistry) -> R) -> R {
         f(
             &mut self.losses.lock().unwrap_or_else(|e| e.into_inner()),
             &self.registry,
-        );
+        )
     }
 
     /// Admit, pin and queue one record.

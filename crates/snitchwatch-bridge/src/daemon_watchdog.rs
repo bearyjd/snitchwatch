@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Mutex as TokioMutex};
 
 use crate::cache::connections::ConnectionCache;
-use crate::daemon_liveness::DaemonLiveness;
+use crate::daemon_liveness::{DaemonLiveness, Reachability};
 use crate::tray_state::TrayStatePublisher;
 
 /// 10x the ~1s ping cadence observed in `vendor/opensnitch/daemon/ui/client.go`
@@ -83,26 +83,23 @@ pub(crate) async fn run_with_history_timing(
     recorder: Option<impl Into<crate::history::control::CaptureSlot>>,
     (tick, timeout): (Duration, Duration),
 ) {
-    let recorder: Option<crate::history::control::CaptureSlot> = recorder.map(Into::into);
+    let mut outage_watch = recorder.map(|slot| {
+        let slot: crate::history::control::CaptureSlot = slot.into();
+        slot.watch_daemon_outages()
+    });
     let mut interval = tokio::time::interval(tick);
     let mut was_down = false;
-    // History's gap opens only for an outage seen to begin: a daemon that
-    // was already away at the first look has no observed start.
-    let mut seen_up = false;
-    // The capture last told about the daemon: a capture a control operation
-    // swaps into the slot has not been, whatever the edge says.
-    let mut told: std::sync::Weak<crate::history::capture::Capture> = std::sync::Weak::new();
     loop {
         interval.tick().await;
 
         let sampled_at = Instant::now();
-        let down_now = liveness.is_down(sampled_at, timeout);
+        let reachability = liveness.reachability(sampled_at, timeout);
+        let down_now = reachability == Reachability::Down;
 
         // Connection history's `daemon-disconnected` gap: open at the down
         // edge, closed at recovery. In memory only; the writer commits it.
-        seen_up |= !down_now && liveness.heard_from_daemon();
-        if let Some(slot) = &recorder {
-            told = tell_capture(slot, told, (down_now, was_down, seen_up));
+        if let Some(watch) = &mut outage_watch {
+            watch.observe(reachability, || liveness.is_down(sampled_at, timeout));
         }
         if down_now && !was_down {
             {
@@ -134,33 +131,6 @@ pub(crate) async fn run_with_history_timing(
         }
         was_down = down_now;
     }
-}
-
-/// Tells the capture now in the slot what it needs to know about the daemon.
-/// A capture seen for the first time is told the level (the daemon is away,
-/// if it is, and its start was seen); one already told hears the edges only.
-/// Returns the capture that was told.
-fn tell_capture(
-    slot: &crate::history::control::CaptureSlot,
-    told: std::sync::Weak<crate::history::capture::Capture>,
-    (down_now, was_down, seen_up): (bool, bool, bool),
-) -> std::sync::Weak<crate::history::capture::Capture> {
-    let Some(capture) = slot.get() else {
-        return told;
-    };
-    let current = Arc::downgrade(&capture);
-    if current.ptr_eq(&told) {
-        if down_now != was_down {
-            if !down_now {
-                capture.daemon_up();
-            } else if seen_up {
-                capture.daemon_down();
-            }
-        }
-    } else if down_now && seen_up {
-        capture.daemon_down();
-    }
-    current
 }
 
 #[cfg(test)]
