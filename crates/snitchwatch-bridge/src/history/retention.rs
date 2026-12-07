@@ -43,6 +43,7 @@ struct Picked {
     process: String,
     rule_hash: Option<Vec<u8>>,
     bytes: u64,
+    repeat_count: u32,
 }
 
 /// What one chunk removed.
@@ -87,7 +88,7 @@ pub(super) fn pick_sql(victims: Victims<'_>, cursor: bool) -> String {
     };
     let limit = args + 1 + if cursor { 2 } else { 0 };
     format!(
-        "SELECT id, ts_ms, coalesce(process_path, ''), rule_hash, {} FROM events \
+        "SELECT id, ts_ms, coalesce(process_path, ''), rule_hash, {}, repeat_count FROM events \
          WHERE {filter}{after} ORDER BY ts_ms, id LIMIT ?{limit}",
         row_bytes_sql()
     )
@@ -117,13 +118,19 @@ fn pick(
                 process: r.get(2)?,
                 rule_hash: r.get(3)?,
                 bytes: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+                repeat_count: r.get(5)?,
             })
         })?
         .collect()
 }
 
 /// The marker for a chunk (see the module docs).
-fn marker(victims: Victims<'_>, removed: &Removed, earliest_remaining: Option<i64>) -> Gap {
+fn marker(
+    victims: Victims<'_>,
+    removed: &Removed,
+    earliest_remaining: Option<i64>,
+    count: u64,
+) -> Gap {
     let (start_ms, end_ms) = match victims {
         Victims::Process(_) => (removed.first_ts, removed.last_ts),
         // A prefix: everything before the earliest survivor, pre-epoch
@@ -138,7 +145,7 @@ fn marker(victims: Victims<'_>, removed: &Removed, earliest_remaining: Option<i6
         end_ms,
         start_exact: false,
         cause: GapCause::Evicted,
-        count: removed.rows,
+        count,
     }
 }
 
@@ -152,9 +159,11 @@ fn delete_chunk(
 ) -> rusqlite::Result<Removed> {
     let mut delete = conn.prepare("DELETE FROM events WHERE id = ?1")?;
     let mut removed = Removed::default();
+    let mut count = 0;
     for row in picked {
         delete.execute([row.id])?;
         removed.rows += 1;
+        count += u64::from(row.repeat_count);
         removed.first_ts = if removed.rows == 1 {
             row.ts_ms
         } else {
@@ -179,7 +188,7 @@ fn delete_chunk(
     if removed.rows > 0 {
         let earliest: Option<i64> =
             conn.query_row("SELECT min(ts_ms) FROM events", [], |r| r.get(0))?;
-        record_gap(conn, &marker(victims, &removed, earliest), limits)?;
+        record_gap(conn, &marker(victims, &removed, earliest, count), limits)?;
     }
     Ok(removed)
 }
@@ -307,14 +316,15 @@ impl Engine {
         let total: i64 = self
             .connection()
             .query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
-        let floor = self.budget().rows_per_txn;
         let events = total.max(0) as u64;
+        let chunk = self.budget().rows_per_txn;
+        let floor = if events <= chunk { chunk } else { 0 };
         let now = self.expiry.now_ms();
         let cap = (events / PASS_DIVISOR)
             .max(floor)
             .min(
                 self.expiry
-                    .allowance(now, events, floor, self.retention_days),
+                    .allowance(now, events, chunk, self.retention_days),
             );
         let mut removed = 0;
         let mut stopped = false;
