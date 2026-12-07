@@ -60,10 +60,10 @@ fn a_ping_that_accounts_for_every_hit_loses_nothing() {
 }
 
 #[test]
-fn more_events_than_the_counter_grew_is_never_a_negative_loss() {
+fn more_events_than_the_counter_grew_is_uncertain_loss() {
     let mut hits = baseline();
     let (_, loss) = hits.record_with_loss(&events(5), 105, 12, T2, |_| true);
-    assert_eq!((loss.missing, loss.restarted), (0, false));
+    assert_eq!((loss.missing, loss.restarted), (0, true));
 }
 
 #[test]
@@ -86,6 +86,53 @@ fn an_uptime_that_went_down_is_a_restart() {
     let mut hits = baseline();
     let (_, loss) = hits.record_with_loss(&events(2), 4, 12, T2, |_| true);
     assert!(loss.restarted);
+}
+
+fn restored() -> RuleHits {
+    let mut hits = RuleHits::default();
+    hits.trust_daemon_counters(true);
+    hits.restore(
+        Saved {
+            since_unix_ms: T1 - 3_600_000,
+            daemon: Some(DaemonBaseline {
+                ping_unix_ms: T1,
+                uptime: 3_600,
+                rule_hits: 100,
+            }),
+            ..Saved::default()
+        },
+        T1 + 1_000,
+    );
+    hits
+}
+
+#[test]
+fn the_first_ping_uses_the_restored_baseline_once() {
+    let mut hits = restored();
+    let (_, loss) = hits.record_with_loss(&events(3), 3_605, 108, T2, |_| true);
+    assert_eq!(
+        loss,
+        UpstreamLoss {
+            missing: 5,
+            restarted: false,
+            since_ms: Some(T1),
+            at_ms: Some(T2),
+        }
+    );
+    let (_, next) = hits.record_with_loss(&events(1), 3_606, 109, T2 + 1_000, |_| true);
+    assert_eq!(next.missing, 0, "the restored deficit is emitted once");
+}
+
+#[test]
+fn the_restored_deficit_excludes_missing_events_already_reported_without_uptime() {
+    let mut hits = restored();
+    let (_, first) = hits.record_with_loss(&events(2), 0, 105, T1 + 2_000, |_| true);
+    assert_eq!(first.missing, 0);
+    let (_, second) = hits.record_with_loss(&events(1), 0, 108, T1 + 3_000, |_| true);
+    assert_eq!(second.missing, 2);
+    let (_, resolved) = hits.record_with_loss(&events(1), 3_605, 110, T2, |_| true);
+    assert_eq!(resolved.missing, 4, "three restored plus one local");
+    assert_eq!(resolved.since_ms, second.at_ms);
 }
 
 #[test]
