@@ -39,7 +39,10 @@ async fn a_running_bridge_keeps_the_writer_lock_for_as_long_as_it_runs() {
         second.slot().get().is_none(),
         "a second bridge must not record into a running bridge's history"
     );
-    assert!(matches!(second.preview(), Err(Refused::Unavailable(_))));
+    assert!(matches!(
+        second.open_preview_session().handle().preview(),
+        Err(Refused::Unavailable(_))
+    ));
     drop(second);
     // Held until the bridge's own tasks let go of the capture; there is no
     // promise about the moment, so nothing here waits for it.
