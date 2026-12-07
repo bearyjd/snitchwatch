@@ -153,3 +153,61 @@ pub(crate) fn start_after_drop(
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+
+/// Leaves `history.db` as a commit cut off half-way: its pages already
+/// rewritten and a journal beside it holding the old ones. Made on a copy
+/// elsewhere, whose open transaction is large enough to reach the file.
+pub(crate) fn cut_off_a_commit(location: &Location) {
+    let scratch = tempdir();
+    let work = scratch.path().join("work.db");
+    std::fs::copy(location.db_path(), &work).unwrap();
+    let before = std::fs::read(&work).unwrap();
+    let db = Db::open(&work).unwrap();
+    db.execute_batch(
+        "PRAGMA cache_size = 1; BEGIN; DELETE FROM events; CREATE TABLE pad (b BLOB);",
+    )
+    .unwrap();
+    for _ in 0..64 {
+        db.execute("INSERT INTO pad VALUES (randomblob(4000))", [])
+            .unwrap();
+    }
+    std::fs::copy(&work, location.db_path()).unwrap();
+    std::fs::copy(
+        scratch.path().join("work.db-journal"),
+        location.dir().join("history.db-journal"),
+    )
+    .unwrap();
+    assert_ne!(
+        std::fs::read(location.db_path()).unwrap(),
+        before,
+        "positive control: the unfinished commit reached the file"
+    );
+}
+
+/// The cut-off commit was undone, not merely its journal removed.
+pub(crate) fn assert_rolled_back(location: &Location, events: i64, case: &str) {
+    assert!(
+        !location.dir().join("history.db-journal").exists(),
+        "{case}: the journal was rolled back, not skipped"
+    );
+    let db = Db::open_with_flags(
+        location.db_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let text = |sql: &str| -> String { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(text("PRAGMA integrity_check"), "ok", "{case}");
+    assert_eq!(
+        count(
+            location,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'pad'"
+        ),
+        0,
+        "{case}"
+    );
+    assert_eq!(
+        count(location, "SELECT COUNT(*) FROM events"),
+        events,
+        "{case}: the rows are back"
+    );
+}
