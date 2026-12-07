@@ -17,10 +17,18 @@ QML action --> model/controller (qinvokable) --> BridgeHandles::send ClientMessa
 - Daemon state from the bridge: `DaemonPolicy` (editor, simulator and rules list flag what the daemon refuses, `rules/daemon_refusal.rs`); a `/proc` monitor fallback shows in tray and Daemon Health.
 
 ### Rust <-> QML objects (cxx-qt, non-exhaustive)
-BridgeFeed, `*Model` types (Connections, Rules, Traffic, Blocklists, Profiles, CuratedDefaults, DaemonHealth, DenyStatus, Geo, About) and `*Controller` types (Settings, Tray, Notification, Scanner, Wizard, RuleEditor, MakeRule, RulesIo, LearningReview, AnalysisExport), plus AppInfo. Qt-free logic sits in modules beside the wrappers (`connections/`, `rules/`, `geo/`, `learned/`); the crate itself always builds with Qt (`build.rs:17`) and integration tests link the cxx-qt code (`src/lib.rs:5`).
+BridgeFeed, `*Model` types (Connections, Rules, Traffic, Blocklists, Profiles, CuratedDefaults, DaemonHealth, DenyStatus, Geo, About) and `*Controller` types (Settings, Tray, Notification, Scanner, Wizard, RuleEditor, MakeRule, RulesIo, LearningReview, AnalysisExport, Firewall), plus AppInfo. Qt-free logic sits in modules beside the wrappers (`connections/`, `rules/`, `geo/`, `learned/`); the crate itself always builds with Qt (`build.rs:17`) and integration tests link the cxx-qt code (`src/lib.rs:5`).
 
 ### QML tree (`qml/`, non-exhaustive)
-`main.qml` -> `GlobalDrawer`, `StackNav`; pages: Connections, Rules (+ editor/import/simulator sheets), Blocklists, Profiles, CuratedGroups, Traffic, Geo (`Map*`), Diagnostics/DaemonHealth, Scanner, Learning, SilentMode, Onboarding, About. Alerts: `AlertHost`, `AlertWindow`, `PendingDecisionSheet`.
+`main.qml` -> `GlobalDrawer`, `StackNav`; pages: Connections, Rules (+ editor/import/simulator sheets), Blocklists, Profiles, CuratedGroups, Traffic, Geo (`Map*`), Diagnostics/DaemonHealth, Scanner, Learning, SilentMode, Host Firewall, Onboarding, About. Alerts: `AlertHost`, `AlertWindow`, `PendingDecisionSheet`.
+
+### Host Firewall
+
+`HostFirewallPage.qml` uses `firewall_controller.rs` and the async D-Bus
+client in `host_firewall.rs`. It reads firewalld directly over the system bus,
+displays Live and Saved zones and policies, and previews and verifies
+scope-specific service and port edits. The system Flatpak manifest grants
+access to the firewalld bus name.
 
 ### Tray, notifications, modes
 `TrayController` (`src/tray_controller.rs`) feeds `TrayMenu.qml`; `src/tray.rs` derives tooltip/menu label from bridge `TrayState`. `settings.rs:20` `SilentMode {Off, Allow, Deny}`; `silent_mode.rs` answers new rows once-only. Learning mode records via `learned/` (`shared.rs:77`; stale file discarded after 30 days, `store.rs:229`).

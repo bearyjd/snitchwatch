@@ -350,6 +350,13 @@ batch.
 
 ## PR 11: WS messages and capability
 
+**Status 2026-12-07.** [#462](https://github.com/bearyjd/snitchwatch/pull/462)
+landed the authenticated `historyControlV1` slice. It offers preview, clear
+and delete with connection-owned tokens and private replies. The broader
+`historyV1` capability, status and paged queries, enable and disable, and
+retention messages remain on the plan. PRs 12 and 13 still cover the GUI
+settings and history view.
+
 **Known limitation to carry into this PR (#432, accepted 2026-11-26):** gap loss totals (`lost_at_least`) can read high around an outage, in one case permanently (see the `history/gap_counts.rs` module doc). The wire contract must present them as estimates, not guaranteed minimums. If this causes problems, the storage of outage losses (database schema) may be refactored later.
 
 - **Goal:** request/response messages for status, query (paged), preview,

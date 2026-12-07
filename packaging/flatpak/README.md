@@ -5,6 +5,16 @@ its `org.freedesktop.Sdk.Extension.rust-stable` extension. It uses read-only
 `/run/snitchwatch` and `/run/snitchwatch-auth` mounts. The per-user profile
 was retired with the per-user bridge (#35); the system profile is what ships.
 
+The current source manifest includes
+`--system-talk-name=org.fedoraproject.FirewallD1` for **Host Firewall**. The
+GUI reads zones, services, ports and policies from the host firewalld service.
+Firewalld can request administrator authorization for Saved reads or confirmed
+edits. The app still reaches the OpenSnitch bridge via its mounted Unix socket.
+
+The published [r16.2 bundle](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
+uses source `552eb6f8` and predates this grant. Its internal Flatpak branch
+remains `r16.2-candidate`. The Tower bridge image uses a separate source pin.
+
 The October 5 validation retained KDE 6.9 and reported it as end-of-life.
 The manifest now intentionally selects supported stable KDE 6.11 with its
 25.08 Rust extension. Record exact SDK/runtime/extension commits and repeat

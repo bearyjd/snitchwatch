@@ -5,7 +5,7 @@ Two independent products, one Cargo workspace (`Cargo.toml`: 10 crates + `tests/
 
 ## Component A: Snitchwatch (GUI over opensnitchd)
 ```
- opensnitchd (root, Go, vendor/opensnitch master a1353848; installed daemon is the v1.8.0 RPM)
+ opensnitchd (root, Go, vendor/opensnitch master a1353848; Tower builds its daemon from that source)
      | gRPC client dials IN (ui.proto `Ui` service)
      v   Unix sock /run/snitchwatch/opensnitchd.sock (system) | $XDG_RUNTIME_DIR/snitchwatch-grpc/ (per-user) | TCP loopback (dev only, SNITCHWATCH_DEV_TCP=1)
  snitchwatch-bridge (lib) hosted by snitchwatch-bridge-cli (bin)
@@ -32,12 +32,14 @@ Two independent products, one Cargo workspace (`Cargo.toml`: 10 crates + `tests/
 |---|---|
 | daemon -> bridge | system: root-only Unix socket; per-user: Unix socket, dir 0700, socket 0600 (`user_socket.rs:14-15`), trusted no more than TCP (`daemon_commands.rs:122-131`) |
 | GUI -> bridge | token must match on the first WS frame (`await_handshake`, `ws_server.rs:198`); the `SO_PEERCRED` uid is captured for logging only (`ws_server.rs:67-71,156`). User mode: dir 0700 (`ws_server.rs:119`), socket 0600 (`:125`). System mode: `/run/snitchwatch` 0711 root:root (`packaging/system/snitchwatch.conf:3`), GUI socket 0660 root:snitchwatch-ui (`snitchwatch-system-bridge-gui.socket:8-10`) |
-| Flatpak -> host | `--filesystem=xdg-run/snitchwatch`; `run_deep_scan` rejects any arguments (`scanner-broker lib.rs:261`) |
+| Flatpak -> system bridge | Read-only mounts for `/run/snitchwatch` and `/run/snitchwatch-auth` |
+| Flatpak -> firewalld | `--system-talk-name=org.fedoraproject.FirewallD1`. firewalld handles authorization. |
+| Flatpak -> scanner broker | Session D-Bus `org.snitchwatch.Scanner`. `run_deep_scan` rejects arguments. |
 | user -> root scan | polkit `packaging/polkit/org.snitchwatch.scanner.policy` |
 
 ## Prompt flow
 `AskRule` (`grpc_server.rs:443`) -> deferred slot + `InsertConnectionRows` broadcast -> user verdict -> `translator::upstream::apply` (`upstream.rs:47`) -> rule reply. Unanswered prompts time out (`ANSWER_TIMEOUT`).
 
-Connection history is off by default; the bridge CLI starts its control gate (`bridge-cli lib.rs:211`), see bridge.md.
+Connection history is off by default. The bridge CLI starts the control gate when it has a persistent state directory and gives authenticated GUI sockets access to preview, clear and delete. See [bridge.md](bridge.md).
 
 See: bridge.md, gui.md, scanner.md, data.md, dependencies.md.

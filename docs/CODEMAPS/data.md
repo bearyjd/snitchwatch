@@ -15,7 +15,7 @@
 | `profiles.sqlite3` | `bridge-cli profile_storage.rs:58` |
 | `curated-defaults.json` | `bridge curated/store.rs:295` |
 | `rule_hits.json` | `bridge-cli rule_hits_storage.rs:19` |
-| `history/history.db`, `history/settings.json` (module dormant) | `bridge history/mod.rs:33-35,100` |
+| `history/history.db`, `history/settings.json` (recording off by default) | `bridge history/mod.rs:33-35,100` |
 
 ## Daemon-side rules
 JSON files owned by opensnitchd (`/etc/opensnitchd/rules`); the bridge only sends `ChangeRule`/`DeleteRule` (`daemon_commands.rs:108`). Shipped daemon config: `packaging/system/opensnitchd-default-config.json` (`DefaultAction: allow`); `daemon_config.rs:274,277` embeds configs in `#[cfg(test)]` code only.
@@ -30,4 +30,7 @@ JSON files owned by opensnitchd (`/etc/opensnitchd/rules`); the bridge only send
 Userspace `scans.db`: `$SNITCHWATCH_SCANNER_STATE_DIR`, else `$XDG_STATE_HOME/snitchwatch-scanner` (`scanner-cli lib.rs:35`). Privileged: `/var/lib/snitchwatch-scanner/scans.db` (`scanner-privileged main.rs:21`). Userspace report is `scanner_core::ScanReport` (`finding.rs:55`); the broker validates the privileged output's own `scanner_broker::Report` (`scanner-broker lib.rs:34,63`).
 
 ## Wire formats
-gRPC `ui.proto` via `crates/snitchwatch-proto/build.rs:2`; WS JSON in `ws_messages.rs`.
+gRPC `ui.proto` is built by `crates/snitchwatch-proto/build.rs`. WebSocket
+JSON is defined in `ws_messages.rs`. `history_control_wire.rs` defines the
+history preview, clear and delete requests and replies. Preview tokens use
+hex strings. The bridge binds them to one WebSocket connection.

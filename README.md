@@ -4,22 +4,21 @@ A Little Snitch–style network firewall GUI for Linux, on top of OpenSnitch.
 
 ## Status
 
-Pre-alpha, but functionally complete end to end. The headless bridge
-translates between OpenSnitch's gRPC protocol and a Little-Snitch-style
-protocol, with full test coverage and an AskRule round-trip end-to-end test
-against an in-process mock daemon. The native desktop shell is
-**`snitchwatch-kirigami`** (Qt6/QML + Kirigami) — see "Try the Kirigami
-shell" below. The earlier Tauri shell and the vendored `web/` frontend were
-retired in #379. Packaging (bluebuild image,
-rpm-ostree layering, Flatpak) and the Bazzite security scanner (Component
-B, `scanner-core`/`scanner-cli`/`scanner-privileged`) are also code-complete
-— remaining work is real-hardware verification, tracked in
-`docs/packaging/phase2-manual-verification-runbook.md` and
-`IMPLEMENTATION_PROMPT.md`.
+Snitchwatch is pre-alpha. The native [Kirigami GUI](#try-the-kirigami-shell)
+and Rust bridge support OpenSnitch prompts, connection monitoring and rules.
+The bridge has a mock-daemon AskRule round-trip test. The Bazzite scanner is
+a separate workspace component.
 
-See `docs/superpowers/specs/2026-04-10-snitchwatch-design.md` for the
-original design and `IMPLEMENTATION_PROMPT.md` for the full phase-by-phase
-status.
+The latest published GUI bundle is [r16.2](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2),
+built from `552eb6f8`. It predates the Host Firewall page added to main.
+The source at `b69e0429` also includes the bridge's first history control
+messages. Bazzite Tower pins and builds the bridge for its system image.
+The GUI Flatpak has its own release process. See the
+[changelog](CHANGELOG.md) for the release history and the
+[roadmap](ROADMAP.md) for the current feature and deployment status.
+
+The [original design](docs/superpowers/specs/2026-04-10-snitchwatch-design.md)
+and [phase plan](IMPLEMENTATION_PROMPT.md) record how the project began.
 
 ## Building
 
@@ -49,28 +48,17 @@ setVerdict → NotificationReply round trip through the WebSocket.
 
 The bridge is a Rust workspace member that exposes:
 
-- **gRPC `protocol.UI` server** (TCP loopback) — opensnitchd dials in here
-  as the gRPC client. The bridge implements `Ping`, `AskRule`, `Subscribe`,
-  `PostAlert`, and the bidi `Notifications` stream. `AskRule` is a blocking
-  unary handler: the bridge inserts a pending row into its in-memory cache,
-  broadcasts it on the WebSocket, awaits the user verdict via a `oneshot`,
-  then translates the verdict into a `Rule` reply.
-- **WebSocket server** (Unix domain socket) — the front-end (the Kirigami
-  shell) connects to `/stream` and exchanges Little Snitch v6 protocol
-  messages with the bridge; no other path is served (404). This server
-  binds a Unix domain socket under `$XDG_RUNTIME_DIR/snitchwatch/` (mode
-  0700 dir, 0600 socket file) rather than TCP loopback — a Flatpak-sandboxed
-  GUI gets its own private network namespace and can never reach TCP
-  loopback on the host regardless of auth, but a Unix socket under
-  `$XDG_RUNTIME_DIR` is reachable via the well-precedented
-  `--filesystem=xdg-run/snitchwatch` Flatpak permission. A fresh
-  shared-secret **handshake token** is generated at startup and written
-  alongside the socket (`$XDG_RUNTIME_DIR/snitchwatch/token`, mode 0600); a
-  client must send it as the first WS text frame on `/stream` before the
-  bridge treats the connection as trusted (the Unix socket's `SO_PEERCRED`
-  gives a verified UID essentially for free, but this token is kept as an
-  additional, simpler-to-reason-about layer on top of that, not the sole
-  guard).
+- **gRPC `protocol.UI` server** listens for opensnitchd. The shipped system
+  bridge uses a root-only Unix socket. Loopback TCP is a development option.
+  The bridge implements `Ping`, `AskRule`, `Subscribe`, `PostAlert` and the
+  bidirectional `Notifications` stream. For an `AskRule`, the bridge broadcasts
+  a pending connection, waits for the verdict and returns a `Rule` reply.
+- **WebSocket server** serves `/stream` over a Unix domain socket. The system
+  Flatpak reaches `/run/snitchwatch/bridge.sock` through a read-only mount.
+  User-mode development instead uses `$XDG_RUNTIME_DIR/snitchwatch/bridge.sock`.
+  The GUI sends the handshake token as its first WebSocket text frame. In
+  system mode the token is at `/run/snitchwatch-auth/token`. In user mode it
+  is the `token` file beside the socket.
 
 opensnitchd's `Server.Address` config tells it where to dial the gRPC
 server. The bridge publishes the socket, token path, and gRPC address on
@@ -135,6 +123,23 @@ Environment variables:
 The settings and diagnostics below apply to the Kirigami shell (see "Try the
 Kirigami shell" below). The earlier Tauri shell was retired in #379.
 
+### Host Firewall
+
+On current source builds, open **Host Firewall** from the navigation drawer to
+inspect firewalld zones, their interface and source assignments, and configured
+services, ports, rules and policies. **Live** is the configuration firewalld
+currently uses. **Saved** is its on-disk configuration. You can preview and
+confirm adding or removing a service or port in the selected zone and scope.
+Firewalld can prompt for administrator authorization. Saved edits take effect
+when firewalld loads that configuration.
+
+### Connection history
+
+The bridge keeps local SQLite history when recording has been enabled. Recording
+is off by default. The authenticated WebSocket offers `historyControlV1` for
+preview, clear and delete. The GUI opt-in, history browser and broader
+`historyV1` protocol are planned.
+
 ### Autostart
 
 Snitchwatch can launch at login automatically. Toggle from
@@ -161,7 +166,7 @@ uses the system resolver. RDAP queries a third-party service (`rdap.org`)
 with the remote IP, so it is **opt-in and off by default** — enable it from
 **Settings → Diagnostics → Online research (RDAP) in decision dialog**. A
 Flatpak-sandboxed install has no network access for the GUI at all (see
-"Install on Bazzite" above), so online research there requires a
+"Install on Bazzite" below), so online research there requires a
 non-sandboxed install or an explicit network permission grant.
 
 ## Try the Kirigami shell
@@ -184,7 +189,7 @@ just kirigami-dev
 ```
 
 The shell is single-instance per session: it owns the D-Bus name
-`org.snitchwatch.Snitchwatch` (both Flatpak flavours share that app id) and
+`org.snitchwatch.Snitchwatch` and
 serves `org.freedesktop.Application` at `/org/snitchwatch/Snitchwatch`; a
 second launch calls `Activate` on it, which only raises the window, and
 exits. It fails open: no session bus, a bus error or an owner that does not
@@ -263,10 +268,8 @@ past 2,000,000 hosts in total (in subscription order) get no rule.
   they can be read after a restart; off for good if they are damaged). A
   removal the firewall service refuses or stops answering is shown under the
   button, with how many rules went first. Rules it didn't make are never
-  touched. A per-user service reaches the firewall service over the legacy
-  TCP connection, where any local process can pose as the daemon (see #35):
-  it offers nothing there, and its page says rules a system-wide service left
-  can't be checked or removed from it.
+  touched. This removal action requires the system bridge. A user-mode bridge
+  cannot check or remove rules left by a system service.
 
 - Subscriptions persist in `blocklists.sqlite3` (mode 0600) under the state
   directory: `$STATE_DIRECTORY` (set by both systemd units), else
@@ -368,10 +371,11 @@ extra trust roots: there is no test hook to switch on in production.
 ## Install on Bazzite (M5 / Phase 2 packaging)
 
 Snitchwatch installs on Bazzite (or any Universal Blue / immutable Fedora)
-host as the **system bridge**, the only shipped flavour (#35): a root-owned,
-socket-activated `snitchwatch-system-bridge.service` that opensnitchd dials over
-a root-only Unix socket, plus the GUI as a Flatpak
-([`packaging/flatpak/org.snitchwatch.Snitchwatch.system.yml`](packaging/flatpak/org.snitchwatch.Snitchwatch.system.yml)).
+host as the **system bridge**, the only shipped flavour (#35): a
+socket-activated `snitchwatch-system-bridge.service` running as the unprivileged
+`snitchwatch` account. OpenSnitch dials it over
+a root-only Unix socket. The GUI is a separate
+[Flatpak](packaging/flatpak/org.snitchwatch.Snitchwatch.system.yml).
 The image path is a signed custom Bazzite image with `opensnitchd` baked in
 (recipe: [`packaging/bluebuild/recipe.yml`](packaging/bluebuild/recipe.yml),
 built with the [`bluebuild`](https://blue-build.org) CLI) plus the system
