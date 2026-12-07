@@ -351,10 +351,13 @@ fn a_failed_read_back_does_not_report_that_the_cleared_store_changed() {
     drop(lock);
     chmod(&rig, 0o700);
 
-    let Err(Refused::Unavailable(reason)) = &result else {
+    let Err(refused @ Refused::ClearedWithWarnings(reason)) = &result else {
         panic!("{result:?}");
     };
-    assert!(reason.contains("history was cleared"), "{reason}");
+    assert!(
+        refused.to_string().contains("history was cleared"),
+        "{reason}"
+    );
     assert!(reason.contains("could not verify"), "{reason}");
     assert!(!reason.contains("changed"), "{reason}");
     assert!(reason.contains("recording stays off"), "{reason}");

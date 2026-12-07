@@ -149,6 +149,7 @@ async fn outbound_failure_releases_presence_with_stalled_inbound() {
         handles,
         no_version(),
         None,
+        None,
     ));
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         while presence.admit().is_none() {
@@ -427,6 +428,7 @@ async fn only_stream_is_served() {
             let state = AppState {
                 handles: default_handles(),
                 token: token.clone(),
+                history_control: None,
             };
             let response = WsServer::router(state)
                 .oneshot(
@@ -529,6 +531,7 @@ async fn pump_drops_an_oversized_frame_before_parsing_it() {
         handles,
         no_version(),
         None,
+        None,
     ));
 
     let first = tokio::time::timeout(std::time::Duration::from_secs(2), inbound_rx.recv())
@@ -571,6 +574,7 @@ async fn import_requests_carry_a_reply_channel_to_their_connection() {
         Box::pin(frames),
         handles,
         no_version(),
+        None,
         None,
     ));
 
@@ -638,6 +642,7 @@ async fn modern_context_dies_on_both_pump_directions_and_task_cancellation() {
             handles,
             no_version(),
             Some(1000),
+            None,
         ));
         frame_tx.send(Ok(Message::Text(r#"{"action":"prepareCuratedBroadOptIn","requestId":"prepare-1","id":"dns-resolved","purpose":"enable"}"#.into()))).await.unwrap();
         let ClientMessage::PrepareCuratedBroadOptIn {
@@ -1117,6 +1122,7 @@ async fn analysis_export_outbound_failure_cancels_retained_worker() {
         Box::pin(frames),
         handles,
         no_version(),
+        None,
         None,
     ));
     let ClientMessage::RequestCacheSummaryExport {

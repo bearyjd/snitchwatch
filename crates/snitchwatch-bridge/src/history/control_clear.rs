@@ -375,8 +375,8 @@ fn not_resumed(location: &Location, new: NewStore<'_>, reason: String) -> Refuse
     } else {
         "the bridge could not verify which rows were kept".into()
     };
-    Refused::Unavailable(format!(
-        "history was cleared, but {detail}; recording could not be resumed: {reason}; \
+    Refused::ClearedWithWarnings(format!(
+        "{detail}; recording could not be resumed: {reason}; \
          recording stays off"
     ))
 }
@@ -463,7 +463,7 @@ fn removal_failed(error: FilesError, kind: Kind, reached: Step) -> Refused {
     if error.unlink_not_durable() {
         return Refused::ClearedNotDurable(error.to_string());
     }
-    Refused::Unavailable(format!("history was cleared, but {error}"))
+    Refused::ClearedWithWarnings(error.to_string())
 }
 
 /// A clear that replaced the store while another name still keeps the old

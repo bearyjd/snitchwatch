@@ -477,7 +477,21 @@ const CAPTURE_OWNERS: &[&str] = &[
 /// edges), and the only paths each may name:
 /// `UiService` holds the capture and uses it for pings and prompt outcomes.
 /// The bridge binary asks `start` for one.
-const HOOK_FILES: [(&str, &[&str]); 4] = [
+const HOOK_FILES: [(&str, &[&str]); 6] = [
+    (
+        "snitchwatch-bridge/src/ws_server.rs",
+        &["history::control::ControlGate"],
+    ),
+    (
+        "snitchwatch-bridge/src/ws_server/history_control.rs",
+        &[
+            "history::control::ControlGate",
+            "history::control::Refused",
+            "history::control_preview::PreviewSession",
+            "history::control_preview::PreviewSessionGuard",
+            "history::control_preview::TokenId",
+        ],
+    ),
     (
         "snitchwatch-bridge/src/daemon_watchdog.rs",
         &["history::capture::Capture", "history::control::CaptureSlot"],
