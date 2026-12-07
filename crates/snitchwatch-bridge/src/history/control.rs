@@ -43,7 +43,8 @@ pub enum Refused {
     Unavailable(String),
     #[error("settings could not be saved: {0}")]
     Settings(String),
-    /// The token is unknown, expired, or from an older generation.
+    /// The token is unknown, expired, from another connection or generation,
+    /// or the connection has closed.
     #[error("the preview is no longer valid; preview again")]
     StaleToken,
     /// What the preview counted is not what is stored now.
@@ -51,7 +52,7 @@ pub enum Refused {
     Changed,
     #[error("files: {0}")]
     Files(String),
-    /// A reader slot or the scan itself was not available; try again.
+    /// Reader, scan, or preview token capacity is temporarily unavailable.
     #[error("busy")]
     Busy,
     /// More events were accepted after the preview than a clear carries

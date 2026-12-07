@@ -21,7 +21,7 @@ fn a_second_bridge_records_nothing_and_never_finishes_the_first_ones_removal() {
         second.slot().get().is_none(),
         "the second bridge records nothing"
     );
-    let Err(Refused::Unavailable(reason)) = second.preview() else {
+    let Err(Refused::Unavailable(reason)) = second.open_preview_session().handle().preview() else {
         panic!("the second bridge was allowed to preview history");
     };
     assert!(
@@ -60,7 +60,10 @@ fn the_writer_lock_lasts_as_long_as_a_writer_does_not_just_the_gate() {
         second.slot().get().is_none(),
         "a second writer on the same store"
     );
-    assert!(matches!(second.preview(), Err(Refused::Unavailable(_))));
+    assert!(matches!(
+        second.open_preview_session().handle().preview(),
+        Err(Refused::Unavailable(_))
+    ));
     drop(second);
     drop(capture);
     let third = start_after_drop(&state, Limits::default());

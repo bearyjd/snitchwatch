@@ -66,7 +66,9 @@ fn clear_child() {
     if off {
         gate.disable().unwrap();
     }
-    let token = gate.preview().unwrap().token;
+    let connection = gate.open_preview_session();
+    let session = connection.handle();
+    let token = session.preview().unwrap().token;
     // Accepted after the preview: a clear carries it into the new store.
     if kind == "off-carry" {
         insert_carried(&location);
@@ -84,9 +86,9 @@ fn clear_child() {
         }
     };
     if kind == "delete" {
-        let _ = gate.delete_observed(token, &kill);
+        let _ = session.delete_observed(token, &kill);
     } else {
-        let _ = gate.clear_observed(token, &kill);
+        let _ = session.clear_observed(token, &kill);
     }
 }
 

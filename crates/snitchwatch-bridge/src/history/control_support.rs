@@ -137,7 +137,7 @@ pub(crate) fn count(location: &Location, sql: &str) -> i64 {
 pub(crate) fn start_after_drop(
     state: &std::path::Path,
     limits: super::control::Limits,
-) -> super::control::ControlGate {
+) -> super::control_tests::TestControlGate {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let gate = super::control::ControlGate::start(Mode::User, Some(state), limits);
@@ -147,7 +147,7 @@ pub(crate) fn start_after_drop(
             .as_deref()
             .is_some_and(|r| r.contains("in use by another bridge"));
         if !in_use || std::time::Instant::now() >= deadline {
-            return gate;
+            return super::control_tests::TestControlGate::new(gate);
         }
         drop(gate);
         std::thread::sleep(std::time::Duration::from_millis(5));

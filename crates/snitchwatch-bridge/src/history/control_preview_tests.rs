@@ -1,8 +1,10 @@
 //! PR 10: preview counts and changes nothing.
 
 use std::fs;
+use std::time::Duration;
 
 use super::control::{Limits, Refused};
+use super::control_preview::{Checksum, Leftover, Token};
 use super::control_support::count;
 use super::control_tests::{feed, gate_rig, wait_for};
 use super::reader_registry::MAX_READERS;
@@ -39,13 +41,138 @@ fn a_preview_changes_nothing() {
 }
 
 #[test]
-fn at_most_four_tokens_are_live() {
+fn a_different_connection_cannot_spend_a_token() {
     let rig = gate_rig(Limits::default());
-    let first = rig.gate.preview().unwrap().token;
-    for _ in 0..4 {
-        rig.gate.preview().unwrap();
+    feed(&rig, 1);
+    wait_for("the row", || rows(&rig) == 1);
+
+    let other = rig.gate.open_preview_session();
+    let token = rig.gate.preview().unwrap().token;
+    assert_eq!(other.handle().clear(token), Err(Refused::StaleToken));
+    assert_eq!(other.handle().delete(token), Err(Refused::StaleToken));
+    assert_eq!(rows(&rig), 1);
+
+    rig.gate.preview_client().clear(token).unwrap();
+    assert_eq!(rows(&rig), 0);
+}
+
+#[test]
+fn capacity_limits_refuse_previews_without_evicting_live_tokens() {
+    let rig = gate_rig(Limits::default());
+    let first = rig.gate.preview_client();
+    let first_tokens = [
+        first.preview().unwrap().token,
+        first.preview().unwrap().token,
+    ];
+    assert_eq!(first.preview(), Err(Refused::Busy));
+
+    let second_connection = rig.gate.open_preview_session();
+    let second = second_connection.handle();
+    let second_tokens = [
+        second.preview().unwrap().token,
+        second.preview().unwrap().token,
+    ];
+    let third_connection = rig.gate.open_preview_session();
+    let third = third_connection.handle();
+    assert_eq!(third.preview(), Err(Refused::Busy));
+
+    for (owner, tokens) in [(&first, first_tokens), (&second, second_tokens)] {
+        for id in tokens {
+            assert!(owner.take_token(id).is_ok(), "a live token was evicted");
+        }
     }
-    assert_eq!(rig.gate.clear(first), Err(Refused::StaleToken));
+    assert!(third.preview().is_ok());
+}
+
+#[test]
+fn disconnect_frees_capacity_and_a_reconnection_cannot_spend_old_tokens() {
+    let rig = gate_rig(Limits::default());
+    let first = rig.gate.preview_client();
+    let first_tokens = [
+        first.preview().unwrap().token,
+        first.preview().unwrap().token,
+    ];
+    let disconnecting = rig.gate.open_preview_session();
+    let disconnected_handle = disconnecting.handle();
+    let old_token = disconnected_handle.preview().unwrap().token;
+    disconnected_handle.preview().unwrap();
+    drop(disconnecting);
+
+    let reconnected = rig.gate.open_preview_session();
+    let fresh_handle = reconnected.handle();
+    assert_eq!(fresh_handle.clear(old_token), Err(Refused::StaleToken));
+    assert_eq!(
+        disconnected_handle.clear(old_token),
+        Err(Refused::StaleToken)
+    );
+    assert!(fresh_handle.preview().is_ok());
+    assert!(fresh_handle.preview().is_ok());
+    for id in first_tokens {
+        assert!(
+            first.take_token(id).is_ok(),
+            "another owner's token was purged"
+        );
+    }
+}
+
+#[test]
+fn a_disconnected_worker_cannot_issue_tokens_queued_before_disconnect() {
+    let rig = gate_rig(Limits::default());
+    let connection = rig.gate.open_preview_session();
+    let worker = connection.handle();
+    let scanned = token_draft(rig.gate.generation().current());
+    let (resume, paused) = std::sync::mpsc::channel();
+    let job = std::thread::spawn(move || {
+        paused.recv().unwrap();
+        (worker.preview(), worker.issue_token(scanned))
+    });
+
+    drop(connection);
+    resume.send(()).unwrap();
+    assert_eq!(
+        job.join().unwrap(),
+        (Err(Refused::StaleToken), Err(Refused::StaleToken))
+    );
+}
+
+#[test]
+fn expired_tokens_release_preview_capacity() {
+    let ttl = Duration::from_millis(50);
+    let rig = gate_rig(Limits {
+        token_ttl: ttl,
+        ..Limits::default()
+    });
+    let client = rig.gate.preview_client();
+    let generation = rig.gate.generation().current();
+    let expired = client.issue_token(token_draft(generation)).unwrap();
+    client.issue_token(token_draft(generation)).unwrap();
+    std::thread::sleep(ttl);
+    assert!(client.issue_token(token_draft(generation)).is_ok());
+    assert!(client.issue_token(token_draft(generation)).is_ok());
+    assert_eq!(client.clear(expired), Err(Refused::StaleToken));
+}
+
+#[test]
+fn a_new_generation_releases_old_preview_capacity() {
+    let rig = gate_rig(Limits::default());
+    let client = rig.gate.preview_client();
+    let stale = client.preview().unwrap().token;
+    client.preview().unwrap();
+
+    rig.gate.disable().unwrap();
+
+    assert!(client.preview().is_ok());
+    assert!(client.preview().is_ok());
+    assert_eq!(client.clear(stale), Err(Refused::StaleToken));
+}
+
+fn token_draft(generation: u64) -> Token {
+    Token {
+        generation,
+        max_id: 0,
+        checksum: Checksum::default(),
+        leftover: Leftover::Absent,
+    }
 }
 
 #[test]

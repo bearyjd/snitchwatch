@@ -99,12 +99,16 @@ fn the_recheck_is_not_cut_by_the_previews_statement_budget() {
     // the advisory preview itself could not run.
     let mut conn = crate::sqlite_file::open_owner_only_readonly(&rig.location.db_path()).unwrap();
     let scan = scan_events(&mut conn, None, Arc::new(|| false), None).unwrap();
-    let token = rig.gate.0.tokens.issue(Token {
-        generation: rig.gate.generation().current(),
-        max_id: scan.max_id,
-        checksum: scan.checksum,
-        leftover: Leftover::Absent,
-    });
+    let token = rig
+        .gate
+        .preview_client()
+        .issue_token(Token {
+            generation: rig.gate.generation().current(),
+            max_id: scan.max_id,
+            checksum: scan.checksum,
+            leftover: Leftover::Absent,
+        })
+        .unwrap();
     drop(conn);
     rig.gate
         .clear(token)

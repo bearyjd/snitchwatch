@@ -24,7 +24,9 @@ use rusqlite::Connection;
 use super::budget::Budget;
 use super::control::{persist_off, restore_settings, spawn_capture, ControlGate, Refused};
 use super::control_files::{FileId, FilesError, Replaced, Step, StoreDir, STAGED};
-use super::control_preview::{recheck_tombstone, scan_events, Checksum, ScanError, Token, TokenId};
+use super::control_preview::{
+    recheck_tombstone, scan_events, Checksum, PreviewSession, ScanError, Token, TokenId,
+};
 use super::{schema, settings, Location, Settings, DB_FILE};
 
 /// `PRAGMA synchronous = FULL`.
@@ -80,7 +82,7 @@ fn files(e: FilesError) -> Refused {
     Refused::Files(e.to_string())
 }
 
-impl ControlGate {
+impl PreviewSession {
     /// Removes all stored history, keeping settings and consent.
     pub fn clear(&self, token: TokenId) -> Result<(), Refused> {
         self.destructive(token, Kind::Clear, &|_| {})
@@ -113,38 +115,35 @@ impl ControlGate {
     }
 
     fn destructive(&self, id: TokenId, kind: Kind, observe: &dyn Fn(Step)) -> Result<(), Refused> {
-        let _op = self.begin()?;
-        let location = self.owned_location()?;
-        let ttl = self.0.limits.token_ttl;
-        let token = self
-            .0
-            .tokens
-            .take(id, self.0.generation.current(), ttl)
-            .ok_or(Refused::StaleToken)?;
-        let guard = self.quiesce()?;
-        self.check_owner()?;
+        self.check_open()?;
+        let gate = &self.gate;
+        let _op = gate.begin()?;
+        let location = gate.owned_location()?;
+        let token = self.take_token(id)?;
+        let guard = gate.quiesce()?;
+        gate.check_owner()?;
         // What an earlier removal left (a tombstone that could not be
         // unlinked) is finished first, so a retry completes it.
         recheck_tombstone(&location, &token)?;
         StoreDir::open(location.dir(), super::open::effective_uid())
             .and_then(|dir| dir.finish_leftover())
             .map_err(|e| leftover_failed(&location, e))?;
-        let capture = self.0.slot.get();
+        let capture = gate.0.slot.get();
         // Delete turns recording off first, and revokes consent in the same
         // write; nothing here is closed yet, so a refusal changes nothing.
         let changed = match kind {
             Kind::Delete => persist_off(&location, true, true)?,
             Kind::Clear => None,
         };
-        if let Err(refused) = self.close(&guard, capture.as_ref()) {
+        if let Err(refused) = gate.close(&guard, capture.as_ref()) {
             restore_settings(&location, changed);
             return Err(refused);
         }
-        self.0.slot.set(None);
+        gate.0.slot.set(None);
         if let Some(c) = &capture {
             c.quiesce_writer(false);
         }
-        let outcome = self.remove_and_finish(
+        let outcome = gate.remove_and_finish(
             &location,
             &token,
             kind,
@@ -154,7 +153,9 @@ impl ControlGate {
         drop(guard);
         outcome
     }
+}
 
+impl ControlGate {
     /// With the writer stopped: the file work, then what the outcome means.
     fn remove_and_finish(
         &self,

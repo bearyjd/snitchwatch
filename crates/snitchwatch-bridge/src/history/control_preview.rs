@@ -1,7 +1,6 @@
-//! PR 10: preview. Counts what a clear or delete would remove, changes no row
-//! nothing, and hands back a token the gate remembers (at most
-//! [`MAX_TOKENS`] live, each expiring) so that a confirm can only name a
-//! preview this process issued, under the generation it was issued in.
+//! PR 10: preview. Counts what a clear or delete would remove and issues a
+//! token bound to the connection that requested it and the current history
+//! generation.
 //!
 //! The scan is advisory and bounded the way the reader is: windows of ids,
 //! each statement cut at 100 ms in autocommit, no lock held between
@@ -10,6 +9,7 @@
 //! recomputed at confirm, with the writer stopped.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,9 @@ use rusqlite::Connection;
 use super::control::{ControlGate, Refused};
 use super::reader_registry::{NotAdmitted, ReaderTicket};
 
-/// Live preview tokens at once; the oldest is dropped for a new one.
+/// Live preview tokens across the gate, and within a single connection.
 pub const MAX_TOKENS: usize = 4;
+const MAX_TOKENS_PER_SESSION: usize = 2;
 /// Ids per statement window.
 const CHUNK: i64 = 20_000;
 
@@ -76,37 +77,156 @@ pub(super) struct Token {
     pub leftover: Leftover,
 }
 
+/// The handler keeps the guard until the connection closes. Queued jobs
+/// receive clones of the handle instead, so they cannot keep its tokens alive.
+pub struct PreviewSessionGuard(PreviewSession);
+
+impl PreviewSessionGuard {
+    pub fn handle(&self) -> PreviewSession {
+        self.0.clone()
+    }
+}
+
+impl Drop for PreviewSessionGuard {
+    fn drop(&mut self) {
+        self.0.gate.0.tokens.close(&self.0.owner);
+    }
+}
+
+/// A server-side handle for one connection, bound to the gate that minted it.
+#[derive(Clone)]
+pub struct PreviewSession {
+    pub(super) gate: ControlGate,
+    owner: Arc<SessionOwner>,
+}
+
+#[derive(Default)]
+struct SessionOwner {
+    // Every access holds the gate's token mutex.
+    closed: AtomicBool,
+}
+
+impl ControlGate {
+    /// Opens a session for a connection. Keep the returned guard with the
+    /// connection and pass only its handle to workers.
+    pub fn open_preview_session(&self) -> PreviewSessionGuard {
+        PreviewSessionGuard(PreviewSession {
+            gate: self.clone(),
+            owner: Arc::new(SessionOwner::default()),
+        })
+    }
+}
+
+impl PreviewSession {
+    pub(super) fn check_open(&self) -> Result<(), Refused> {
+        self.gate.0.tokens.check_open(&self.owner)
+    }
+
+    pub(super) fn issue_token(&self, token: Token) -> Result<TokenId, Refused> {
+        self.gate
+            .0
+            .tokens
+            .issue(&self.owner, token, self.gate.0.limits.token_ttl)
+    }
+
+    pub(super) fn take_token(&self, id: TokenId) -> Result<Token, Refused> {
+        self.gate.0.tokens.take(
+            &self.owner,
+            id,
+            self.gate.0.generation.current(),
+            self.gate.0.limits.token_ttl,
+        )
+    }
+}
+
 struct Entry {
     id: TokenId,
+    owner: Arc<SessionOwner>,
     issued: Instant,
     token: Token,
+}
+
+impl Entry {
+    fn is_live(&self, generation: u64, ttl: Duration) -> bool {
+        self.token.generation == generation && self.issued.elapsed() <= ttl
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Tokens(Mutex<Vec<Entry>>);
 
 impl Tokens {
-    pub(super) fn issue(&self, token: Token) -> TokenId {
-        let id = TokenId(rand::random());
+    fn close(&self, owner: &Arc<SessionOwner>) {
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        owner.closed.store(true, Ordering::Relaxed);
+        entries.retain(|entry| !Arc::ptr_eq(&entry.owner, owner));
+    }
+
+    fn check_open(&self, owner: &SessionOwner) -> Result<(), Refused> {
+        let _lock = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        ensure_open(owner)
+    }
+
+    fn issue(
+        &self,
+        owner: &Arc<SessionOwner>,
+        token: Token,
+        ttl: Duration,
+    ) -> Result<TokenId, Refused> {
         let mut live = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if live.len() >= MAX_TOKENS {
-            live.remove(0);
+        // The connection may have closed during the scan.
+        ensure_open(owner)?;
+        live.retain(|entry| entry.is_live(token.generation, ttl));
+        if live.len() >= MAX_TOKENS
+            || live
+                .iter()
+                .filter(|entry| Arc::ptr_eq(&entry.owner, owner))
+                .count()
+                >= MAX_TOKENS_PER_SESSION
+        {
+            return Err(Refused::Busy);
         }
+        let id = loop {
+            let id = TokenId(rand::random());
+            if live.iter().all(|entry| entry.id != id) {
+                break id;
+            }
+        };
         live.push(Entry {
             id,
+            owner: owner.clone(),
             issued: Instant::now(),
             token,
         });
-        id
+        Ok(id)
     }
 
-    /// Spends `id`: found, not older than `ttl`, from `generation`.
-    pub(super) fn take(&self, id: TokenId, generation: u64, ttl: Duration) -> Option<Token> {
+    fn take(
+        &self,
+        owner: &Arc<SessionOwner>,
+        id: TokenId,
+        generation: u64,
+        ttl: Duration,
+    ) -> Result<Token, Refused> {
         let mut live = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let at = live.iter().position(|e| e.id == id)?;
-        let entry = live.remove(at);
-        (entry.issued.elapsed() <= ttl && entry.token.generation == generation)
+        ensure_open(owner)?;
+        let at = live
+            .iter()
+            .position(|entry| Arc::ptr_eq(&entry.owner, owner) && entry.id == id)
+            .ok_or(Refused::StaleToken)?;
+        let entry = live.swap_remove(at);
+        entry
+            .is_live(generation, ttl)
             .then_some(entry.token)
+            .ok_or(Refused::StaleToken)
+    }
+}
+
+fn ensure_open(owner: &SessionOwner) -> Result<(), Refused> {
+    if owner.closed.load(Ordering::Relaxed) {
+        Err(Refused::StaleToken)
+    } else {
+        Ok(())
     }
 }
 
@@ -334,7 +454,9 @@ impl ControlGate {
             Err(other) => Err(other),
         }
     }
+}
 
+impl PreviewSession {
     /// Counts what a clear would remove: the store and a tombstone beside
     /// it. Takes a reader slot while it scans, so a control operation sees
     /// it (and cancels it); changes no row, pins nothing and numbers
@@ -342,31 +464,33 @@ impl ControlGate {
     /// resume recording, as any first use of the gate does (the writer lock
     /// is taken lazily).
     pub fn preview(&self) -> Result<Preview, Refused> {
-        let location = &self.owned_location()?;
-        let ticket = self.0.registry.try_acquire().map_err(|e| match e {
+        self.check_open()?;
+        let gate = &self.gate;
+        let location = &gate.owned_location()?;
+        let ticket = gate.0.registry.try_acquire().map_err(|e| match e {
             NotAdmitted::Busy => Refused::Busy,
             NotAdmitted::ControlOperation => Refused::InProgress,
         })?;
-        let generation = self.0.generation.current();
+        let generation = gate.0.generation.current();
         let db = location.db_path();
         let tomb = location.dir().join(super::control_files::TOMBSTONE);
         let approx_bytes = [&db, &tomb]
             .iter()
             .map(|p| std::fs::symlink_metadata(p).map_or(0, |m| m.len()))
             .sum();
-        let store = self.scan_file(&ticket, &db)?;
+        let store = gate.scan_file(&ticket, &db)?;
         let (left, leftover) =
-            self.scan_tombstone(&ticket, location, db.symlink_metadata().is_ok())?;
+            gate.scan_tombstone(&ticket, location, db.symlink_metadata().is_ok())?;
         let rows = |s: &Scan| u64::try_from(s.checksum.repeat_sum).unwrap_or(0);
         // Legacy live stores and tombstones can contain separate copies of
         // the same rows. Both files are checked and both copies can be removed.
         let count = rows(&store) + rows(&left);
-        let token = self.0.tokens.issue(Token {
+        let token = self.issue_token(Token {
             generation,
             max_id: store.max_id,
             checksum: store.checksum,
             leftover,
-        });
+        })?;
         Ok(Preview {
             count,
             from_ms: [store.from_ms, left.from_ms].into_iter().flatten().min(),
