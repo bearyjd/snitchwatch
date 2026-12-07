@@ -38,6 +38,7 @@ fn baseline() -> RuleHits {
         loss,
         UpstreamLoss {
             at_ms: Some(T1),
+            observation: Some(1),
             ..UpstreamLoss::default()
         },
         "the first ping has no past"
@@ -55,7 +56,8 @@ fn the_missing_count_is_the_counter_growth_beyond_the_events_received() {
             missing: 4,
             restarted: false,
             since_ms: Some(T1),
-            at_ms: Some(T2)
+            at_ms: Some(T2),
+            observation: Some(2),
         }
     );
 }
@@ -84,7 +86,8 @@ fn a_counter_that_went_down_is_a_restart_with_no_countable_loss() {
             missing: 0,
             restarted: true,
             since_ms: Some(T1),
-            at_ms: Some(T2)
+            at_ms: Some(T2),
+            observation: Some(2),
         }
     );
 }
@@ -163,6 +166,7 @@ fn the_first_ping_uses_the_restored_baseline_and_persists_the_missing_count() {
             restarted: false,
             since_ms: Some(T1),
             at_ms: Some(T2),
+            observation: Some(1),
         }
     );
     let gaps = persisted_upstream_gaps(&[loss]);

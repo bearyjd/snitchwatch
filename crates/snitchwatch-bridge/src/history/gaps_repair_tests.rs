@@ -28,6 +28,7 @@ fn ping(missing: u64, since: Option<i64>, at: i64) -> UpstreamLoss {
         restarted: false,
         since_ms: since,
         at_ms: Some(at),
+        observation: None,
     }
 }
 
@@ -550,6 +551,43 @@ fn overlapping_pings_after_a_clock_rewind_let_the_watermark_advance() {
     beat_ok(&mut rig, &losses, &mut clock, 800);
     assert_eq!(rig.registry.len(), 1);
     assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(3000));
+}
+
+#[test]
+fn the_latest_observed_ping_keeps_its_guard_when_handlers_begin_in_reverse_order() {
+    for (a_at, b_at) in [(2000, 3000), (5000, 2000)] {
+        let mut rig = rig(1000);
+        rig.engine
+            .begin_session(&rig.registry, &rig.limits)
+            .unwrap();
+        let mut hits = crate::cache::rule_hits::RuleHits::default();
+        let mut losses = Losses::new();
+        let (_, first) = hits.record_with_loss(&[], 1, 0, 1000, |_| true);
+        losses.upstream_loss(&rig.registry, first);
+
+        let (_, a_loss) = hits.record_with_loss(&[], 2, 0, a_at, |_| true);
+        let (_, b_loss) = hits.record_with_loss(&[], 3, 0, b_at, |_| true);
+        rig.set(b_at);
+        let b = losses.begin_ping(&rig.registry, b_loss, 0);
+        rig.set(b_at + 100);
+        let a = losses.begin_ping(&rig.registry, a_loss, 0);
+        losses.finish_ping(&rig.registry, b);
+        rig.engine.heartbeat(&rig.registry).unwrap();
+        assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(1000));
+
+        losses.finish_ping(&rig.registry, a);
+
+        rig.set(b_at + 200);
+        rig.engine.heartbeat(&rig.registry).unwrap();
+        assert_eq!(rig.registry.len(), 1, "A={a_at}, B={b_at}");
+        assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(b_at));
+
+        let (_, c_loss) = hits.record_with_loss(&[], 4, 3, b_at + 200, |_| true);
+        let c = losses.begin_ping(&rig.registry, c_loss, 0);
+        let previous = c.previous.as_ref().expect("C must take B's exact guard");
+        assert_eq!(rig.registry.arrival_of(previous), Some(b_at));
+        losses.finish_ping(&rig.registry, c);
+    }
 }
 
 /// L2: the watchdog's up edge after a ping already closed the outage leaves

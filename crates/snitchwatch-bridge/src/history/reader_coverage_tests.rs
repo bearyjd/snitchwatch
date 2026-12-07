@@ -23,6 +23,7 @@ fn ping(missing: u64, since: Option<i64>, at: i64) -> UpstreamLoss {
         restarted: false,
         since_ms: since,
         at_ms: Some(at),
+        observation: None,
     }
 }
 

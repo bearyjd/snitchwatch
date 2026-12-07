@@ -220,6 +220,9 @@ pub struct UpstreamLoss {
     pub since_ms: Option<i64>,
     /// This ping's own time, which the next ping reports as its `since_ms`.
     pub at_ms: Option<i64>,
+    /// This ping's position in the live RuleHits observation sequence. Manual
+    /// observations can omit it. It is never saved or serialized.
+    pub observation: Option<u64>,
 }
 
 /// The counts. Pure: times and the rule cache's membership are passed in.
@@ -235,6 +238,7 @@ pub struct RuleHits {
     last_rule_hits: Option<u64>,
     /// When the last ping was counted.
     last_ping_unix_ms: Option<i64>,
+    observation: u64,
     /// Whether a restart is judged from the daemon's counters.
     trust_daemon_counters: bool,
     /// A restore whose first ping hasn't come yet.
@@ -389,11 +393,16 @@ impl RuleHits {
         self.last_uptime = Some(uptime);
         self.last_rule_hits = Some(rule_hits);
         self.last_ping_unix_ms = Some(now_ms);
+        self.observation = self
+            .observation
+            .checked_add(1)
+            .expect("ping observation exhausted");
         let loss = UpstreamLoss {
             missing,
             restarted: uptime_fell || reset || excess,
             since_ms,
             at_ms: Some(now_ms),
+            observation: Some(self.observation),
         };
         (uptime_fell || missed, loss)
     }

@@ -72,19 +72,12 @@ pub(super) struct Losses {
     back_at: Option<i64>,
     /// When the outage that `back_at` closes began.
     down_at: Option<i64>,
-    /// One per ping, kept in begin order and keyed by the ping's own time.
-    /// Held until the ping that reports its losses after that time queues its events, so
-    /// a crash's `bridge-down` gap begins no later than that `since_ms` (the
-    /// pin of the loss itself arrives later). Normally one; more only while
-    /// pings overlap. The third field names the ping that took it while that
-    /// ping is between begin and finish: no other ping may take or release it
-    /// then, for its events are not queued yet.
-    guards: Vec<(i64, PinId, Option<u64>)>,
-    /// The id the next ping takes, so a guard names its owner.
+    /// Guards keep the watermark behind events that pings have not queued.
+    guards: Vec<PingGuard>,
+    /// Distinguishes history handlers independently of producer order.
     next_ping: u64,
-    /// The `since` of every ping between begin and finish (`i64::MAX` when it
-    /// has none): guards at or above the lowest are still some ping's own.
-    in_flight: Vec<i64>,
+    /// The predecessor a handler may still need while its events are queued.
+    in_flight: Vec<GuardOrder>,
     /// The session is ending: a ping after this would pin again and make the
     /// end `unclean`, so it is ignored.
     closed: bool,
@@ -94,6 +87,29 @@ pub(super) struct Losses {
     /// reading its end and taking its tally.
     #[cfg(test)]
     pub(super) between_read_and_take: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// Live observations use producer order. Manual observations without a
+/// sequence keep the timestamp-based overlap behavior.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum GuardOrder {
+    Timestamp(i64),
+    Observation(u64),
+}
+
+struct PingGuard {
+    at_ms: i64,
+    observation: Option<u64>,
+    pin: PinId,
+    handler: u64,
+    in_flight: bool,
+}
+
+impl PingGuard {
+    fn order(&self) -> GuardOrder {
+        self.observation
+            .map_or(GuardOrder::Timestamp(self.at_ms), GuardOrder::Observation)
+    }
 }
 
 /// The tallies a flush walks through.
@@ -147,8 +163,8 @@ impl Losses {
     /// to cover. Called before the session ends.
     pub(super) fn release_ping_guard(&mut self, registry: &PinRegistry) {
         self.closed = true;
-        for (_, pin, _) in self.guards.drain(..) {
-            let _ = registry.release(&pin);
+        for guard in self.guards.drain(..) {
+            let _ = registry.release(&guard.pin);
         }
     }
 
@@ -233,13 +249,21 @@ impl Losses {
         if self.back_at.is_some() {
             begun.outage = self.back_at.take().zip(self.down_at.take());
         }
-        begun.previous = self.take_guard_for(registry, loss.since_ms);
-        let since = loss.since_ms.unwrap_or(i64::MAX);
+        begun.previous = self.take_guard_for(registry, loss);
+        let since = loss.observation.map_or(
+            GuardOrder::Timestamp(loss.since_ms.unwrap_or(i64::MAX)),
+            |observation| GuardOrder::Observation(observation - 1),
+        );
         self.in_flight.push(since);
         begun.in_flight = Some(since);
-        let key = loss.at_ms.unwrap_or(arrival);
         match registry.add(arrival) {
-            Ok(pin) => self.guards.push((key, pin, Some(begun.seq))),
+            Ok(pin) => self.guards.push(PingGuard {
+                at_ms: loss.at_ms.unwrap_or(arrival),
+                observation: loss.observation,
+                pin,
+                handler: begun.seq,
+                in_flight: true,
+            }),
             Err(error) => {
                 self.unguarded_pings = self.unguarded_pings.saturating_add(1);
                 // Powers of two only: a stuck registry must not flood the log.
@@ -256,56 +280,61 @@ impl Losses {
         begun
     }
 
-    /// Take the guard that matches `since_ms` exactly. If its ping is still
-    /// in flight, take a separate pin at its arrival instead. With no
-    /// `since` and no pings in flight, take the most recently added guard.
-    fn take_guard_for(&mut self, registry: &PinRegistry, since_ms: Option<i64>) -> Option<PinId> {
-        match since_ms {
-            Some(since) => {
-                if let Some(position) = self
-                    .guards
-                    .iter()
-                    .position(|(key, _, owner)| *key == since && owner.is_none())
-                {
-                    return Some(self.guards.remove(position).1);
-                }
-                let (_, pin, _) = self.guards.iter().find(|(key, _, _)| *key == since)?;
-                let arrival = registry.arrival_of(pin)?;
-                registry.add(arrival).ok()
+    /// Match the timestamp and, for a live observation, its producer
+    /// predecessor. An active handler keeps its pin; take a separate one.
+    fn take_guard_for(&mut self, registry: &PinRegistry, loss: UpstreamLoss) -> Option<PinId> {
+        if let Some(since) = loss.since_ms {
+            let predecessor = loss.observation.map(|observation| observation - 1);
+            let matches =
+                |guard: &PingGuard| guard.at_ms == since && guard.observation == predecessor;
+            if let Some(position) = self
+                .guards
+                .iter()
+                .position(|guard| matches(guard) && !guard.in_flight)
+            {
+                return Some(self.guards.remove(position).pin);
             }
-            None if self.in_flight.is_empty() => self.guards.pop().map(|(_, pin, _)| pin),
-            None => None,
+            let guard = self.guards.iter().find(|guard| matches(guard))?;
+            let arrival = registry.arrival_of(&guard.pin)?;
+            return registry.add(arrival).ok();
         }
+        if loss.observation.is_none() && self.in_flight.is_empty() {
+            let position = self
+                .guards
+                .iter()
+                .rposition(|guard| guard.observation.is_none())?;
+            return Some(self.guards.remove(position).pin);
+        }
+        None
     }
 
-    /// While pings overlap, keep their owned guards and any still needed
-    /// around the earliest `since` in flight. Once they settle, keep the
-    /// last guard added even if the wall clock moved backward.
+    /// Keep the newest observation, even if its handler entered first or
+    /// its timestamp went backward. Untagged guards use history begin order
+    /// for this choice. During overlap also keep guards around the earliest
+    /// predecessor and every active handler's own guard.
     fn release_unneeded_guards(&mut self, registry: &PinRegistry) {
-        let Some(bound) = self.in_flight.iter().copied().min() else {
-            let obsolete = self.guards.len().saturating_sub(1);
-            for (_, pin, _) in self.guards.drain(..obsolete) {
-                let _ = registry.release(&pin);
-            }
-            return;
-        };
-        let Some(anchor) = self
+        let newest = self
             .guards
             .iter()
-            .map(|(key, _, _)| *key)
-            .filter(|key| *key <= bound)
-            .max()
-        else {
-            return;
-        };
-        let (obsolete, kept): (Vec<_>, Vec<_>) = self
-            .guards
-            .drain(..)
-            .partition(|(key, _, owner)| *key < anchor && owner.is_none());
-        self.guards = kept;
-        for (_, pin, _) in obsolete {
-            let _ = registry.release(&pin);
-        }
+            .max_by_key(|guard| guard.observation)
+            .map(|guard| guard.handler);
+        let bound = self.in_flight.iter().copied().min();
+        let anchor = bound.and_then(|bound| {
+            self.guards
+                .iter()
+                .map(PingGuard::order)
+                .filter(|order| *order <= bound)
+                .max()
+        });
+        self.guards.retain(|guard| {
+            let keep = newest == Some(guard.handler)
+                || guard.in_flight
+                || bound.is_some() && anchor.is_none_or(|anchor| guard.order() >= anchor);
+            if !keep {
+                let _ = registry.release(&guard.pin);
+            }
+            keep
+        });
     }
 
     /// The ping's events are queued: what it showed was never received is
@@ -317,10 +346,12 @@ impl Losses {
                 self.in_flight.swap_remove(i);
             }
         }
-        for (_, _, owner) in &mut self.guards {
-            if *owner == Some(begun.seq) {
-                *owner = None;
-            }
+        if let Some(guard) = self
+            .guards
+            .iter_mut()
+            .find(|guard| guard.handler == begun.seq)
+        {
+            guard.in_flight = false;
         }
         self.tally_ping(registry, begun);
         self.release_unneeded_guards(registry);
@@ -430,7 +461,7 @@ pub(super) struct PingBegun {
     /// `(up, down)` of an outage that ended since the previous ping.
     outage: Option<(i64, i64)>,
     /// What this ping registered in [`Losses::in_flight`], if it did.
-    in_flight: Option<i64>,
+    in_flight: Option<GuardOrder>,
     /// The id its own guard carries until [`Losses::finish_ping`].
     seq: u64,
 }
