@@ -201,6 +201,51 @@ fn a_process_pushed_over_its_share_only_by_its_snapshots_is_still_trimmed() {
     );
 }
 
+#[test]
+fn a_snapshot_that_becomes_exclusive_can_make_its_new_owner_the_next_victim() {
+    let mut rig = rig();
+    let share = share_bytes(&rig);
+    let (a, b) = ("/opt/a", "/opt/b");
+    let mut b_ref = small_for(3_000_000, b);
+    b_ref.rule_hash = Some(hash(9));
+    let mut items = vec![fat_rule(small_for(1_000_000, a), 9, 8_000), plain(b_ref)];
+    items.extend(rows_up_to(a, share + 2_000, 1_000_000));
+    items.extend(rows_up_to(b, share - 4_000, 2_000_000));
+    put(&mut rig, items);
+    fill_rotating(&rig, 12, 20, 0);
+
+    assert!(bytes_of(&rig, a) > share);
+    let b_bytes = bytes_of(&rig, b);
+    assert!(b_bytes < share && b_bytes + 8_000 > share);
+    let over: Vec<_> = rig
+        .engine
+        .process_bytes()
+        .unwrap()
+        .into_iter()
+        .filter(|(_, bytes)| *bytes > share)
+        .map(|(process, _)| process)
+        .collect();
+    assert_eq!(over, [a]);
+    let b_before = count_of(&rig, b);
+    let oldest = remaining(&rig)[0];
+    assert!(oldest.0 < 1_000_000);
+    rig.engine.set_eviction_rounds_for_test(2);
+    rig.reports.lock().unwrap().clear();
+
+    rig.engine.make_room().unwrap();
+
+    assert_eq!(evict_reports(&rig), 2);
+    assert_eq!(
+        rig.engine.tier2_scans(),
+        2,
+        "refresh once after the transfer"
+    );
+    assert_eq!(remaining(&rig)[0], oldest, "tier 3 must wait for B");
+    assert!(count_of(&rig, b) < b_before, "the second chunk trimmed B");
+    assert!(bytes_of(&rig, b) <= share);
+    assert_eq!(snapshots(&rig), [hash(9).to_vec()]);
+}
+
 /// Rows of `process` up to `bytes`, as items.
 fn rows_up_to(process: &str, bytes: u64, first_ts: i64) -> Vec<Item> {
     let (mut held, mut ts, mut items) = (0, first_ts, Vec::new());
