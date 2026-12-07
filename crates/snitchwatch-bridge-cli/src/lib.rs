@@ -386,7 +386,8 @@ where
         // compile and leave every GUI on v1.8.0's policy.
         daemon_version: ui_service_inner.daemon_version_handle(),
     };
-    let ws_server = WsServer::new(config.ws_socket_path.clone(), token.clone(), ws_handles);
+    let ws_server = WsServer::new(config.ws_socket_path.clone(), token.clone(), ws_handles)
+        .with_history_control(gate.clone());
     let ws_listener = match activated_ws {
         Some(listener) => listener,
         None => ws_server

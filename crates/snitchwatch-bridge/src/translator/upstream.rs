@@ -96,6 +96,10 @@ pub fn apply(
         | ClientMessage::Redo
         | ClientMessage::SetFilteringPaused { .. }
         | ClientMessage::RecheckDiagnostics
+        // History requests are routed by the authenticated socket to their private worker.
+        | ClientMessage::HistoryPreview { .. }
+        | ClientMessage::HistoryClear { .. }
+        | ClientMessage::HistoryDelete { .. }
         // Routed to bridge-cli's `rules_import` task before this point.
         | ClientMessage::RequestCacheSummaryExport { .. }
         | ClientMessage::CancelCacheSummaryExport { .. }

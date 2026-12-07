@@ -39,6 +39,11 @@ impl ReplyTo {
         self.tx.try_send(message).is_ok()
     }
 
+    /// Reserve a private result before taking work out of the socket pump.
+    pub(crate) fn try_reserve_slot(&self) -> Option<tokio::sync::mpsc::OwnedPermit<ServerMessage>> {
+        self.tx.clone().try_reserve_owned().ok()
+    }
+
     /// Whether the connection was found not reading its answers.
     pub fn stalled(&self) -> bool {
         self.stalled.load(std::sync::atomic::Ordering::SeqCst)

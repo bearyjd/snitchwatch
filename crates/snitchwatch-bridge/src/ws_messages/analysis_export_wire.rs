@@ -80,6 +80,7 @@ fn error(request_id: Option<String>, reason: ExportError) -> IntentDecodeError {
     IntentDecodeError {
         modern: false,
         export: Some(reason),
+        history_control: false,
         request_id,
     }
 }

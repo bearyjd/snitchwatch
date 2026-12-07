@@ -9,6 +9,7 @@ mod analysis_export_wire;
 mod blocklist_wire;
 mod curated_wire;
 mod diagnostic_wire;
+mod history_control_wire;
 mod profile_wire;
 mod reply_to;
 mod rule_wire;
@@ -28,6 +29,7 @@ pub use curated_wire::{
 pub use diagnostic_wire::{
     CheckKind, CheckStatus, DiagnosticCheck, MonitorFallback, ProcessMonitorReport,
 };
+pub use history_control_wire::{HistoryControlOutcome, HistoryControlToken};
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
 pub use rule_wire::{RuleCommandOutcome, RuleHitWire};
@@ -49,6 +51,11 @@ use crate::tray_state::TrayState;
     rename_all_fields = "camelCase"
 )]
 pub enum ServerMessage {
+    HistoryControlResult {
+        request_id: String,
+        #[serde(flatten)]
+        outcome: HistoryControlOutcome,
+    },
     CacheSummaryExport {
         request_id: String,
         artifact: String,
@@ -469,6 +476,17 @@ macro_rules! client_message {
     };
 }
 client_message! {
+    HistoryPreview {
+        request_id: String,
+    },
+    HistoryClear {
+        request_id: String,
+        token: HistoryControlToken,
+    },
+    HistoryDelete {
+        request_id: String,
+        token: HistoryControlToken,
+    },
     RequestCacheSummaryExport {
         request_id: String,
         schema_version: u64,
@@ -753,6 +771,9 @@ impl<'de> Deserialize<'de> for ClientMessage {
 impl std::fmt::Debug for ClientMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::HistoryPreview { .. }
+            | Self::HistoryClear { .. }
+            | Self::HistoryDelete { .. } => f.write_str("ClientMessage(HistoryControl)"),
             Self::RequestCacheSummaryExport { .. } => {
                 f.write_str("ClientMessage(RequestCacheSummaryExport)")
             }
@@ -767,6 +788,7 @@ impl std::fmt::Debug for ClientMessage {
 impl std::fmt::Debug for ServerMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::HistoryControlResult { .. } => f.write_str("ServerMessage(HistoryControlResult)"),
             Self::CacheSummaryExport { .. } => f.write_str("ServerMessage(CacheSummaryExport)"),
             Self::CacheSummaryExportRefused { .. } => {
                 f.write_str("ServerMessage(CacheSummaryExportRefused)")

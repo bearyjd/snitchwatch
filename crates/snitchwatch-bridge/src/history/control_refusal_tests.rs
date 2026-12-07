@@ -201,10 +201,13 @@ fn assert_unconfirmed_afterwards(
     case: &str,
     detail: &str,
 ) {
-    let Err(Refused::Unavailable(reason)) = result else {
+    let Err(refused @ Refused::ClearedWithWarnings(reason)) = result else {
         panic!("{case}: {result:?}");
     };
-    assert!(reason.contains("history was cleared"), "{case}: {reason}");
+    assert!(
+        refused.to_string().contains("history was cleared"),
+        "{case}: {reason}"
+    );
     assert!(reason.contains(detail), "{case}: {reason}");
     assert!(reason.contains("recording stays off"), "{case}: {reason}");
     assert!(

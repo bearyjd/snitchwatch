@@ -38,6 +38,8 @@ use tokio::net::UnixListener;
 use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
+mod history_control;
+
 /// Channels the bridge core uses to talk to the WS server.
 #[derive(Clone)]
 pub struct WsHandles {
@@ -62,6 +64,7 @@ pub struct WsHandles {
 struct AppState {
     handles: WsHandles,
     token: Token,
+    history_control: Option<history_control::Service>,
 }
 
 /// The connecting peer's uid from `SO_PEERCRED`, captured at accept so the
@@ -74,6 +77,7 @@ pub struct WsServer {
     socket_path: PathBuf,
     token: Token,
     handles: WsHandles,
+    history_gate: Option<crate::history::control::ControlGate>,
 }
 
 impl WsServer {
@@ -82,7 +86,17 @@ impl WsServer {
             socket_path,
             token,
             handles,
+            history_gate: None,
         }
+    }
+
+    /// Adds history control to this authenticated GUI endpoint.
+    pub fn with_history_control(
+        mut self,
+        gate: Option<crate::history::control::ControlGate>,
+    ) -> Self {
+        self.history_gate = gate;
+        self
     }
 
     /// Construct a `WsServer` with an explicit `BlocklistsManager`.
@@ -92,14 +106,14 @@ impl WsServer {
         handles: WsHandles,
         blocklists: Arc<BlocklistsManager>,
     ) -> Self {
-        Self {
+        Self::new(
             socket_path,
             token,
-            handles: WsHandles {
+            WsHandles {
                 blocklists,
                 ..handles
             },
-        }
+        )
     }
 
     /// Return a reference to the shared `BlocklistsManager`.
@@ -145,12 +159,24 @@ impl WsServer {
     /// (required for the WebSocket `Upgrade` handshake on `/stream`).
     pub async fn serve(self, listener: UnixListener) -> std::io::Result<()> {
         info!(socket = ?self.socket_path, "WS+HTTP server starting");
+        let (history_control, pending) = self
+            .history_gate
+            .map(history_control::Service::channel)
+            .unzip();
         let state = AppState {
             handles: self.handles,
             token: self.token,
+            history_control,
         };
         let app = Self::router(state);
 
+        tokio::select! {
+            result = Self::accept(listener, app) => result,
+            () = history_control::work(pending) => Err(std::io::Error::other("history control worker stopped")),
+        }
+    }
+
+    async fn accept(listener: UnixListener, app: Router) -> std::io::Result<()> {
         loop {
             let (stream, _peer_addr) = listener.accept().await?;
             let peer_uid = PeerUid(stream.peer_cred().ok().map(|cred| cred.uid()));
@@ -188,7 +214,7 @@ async fn ws_handler(
     let peer_uid = peer.and_then(|Extension(PeerUid(uid))| uid);
     ws.max_message_size(MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state.handles, state.token, peer_uid))
+        .on_upgrade(move |socket| handle_socket(socket, state, peer_uid))
 }
 
 /// Wait for the handshake token as the first WS frame. Returns `true` if the
@@ -217,8 +243,13 @@ where
     }
 }
 
-async fn handle_socket(socket: WebSocket, handles: WsHandles, token: Token, peer_uid: Option<u32>) {
+async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>) {
     use futures_util::{SinkExt, StreamExt};
+    let AppState {
+        handles,
+        token,
+        history_control,
+    } = state;
     let (mut sender, mut receiver) = socket.split();
 
     if !await_handshake(&mut receiver, &token).await {
@@ -232,9 +263,12 @@ async fn handle_socket(socket: WebSocket, handles: WsHandles, token: Token, peer
     // broadcast traffic, making it the first server frame after a successful
     // handshake. The daemon's policy follows it (`DAEMON_POLICY_V1`):
     // subscribed first, so a version change after this read is re-sent.
-    let authenticated = ServerMessage::Authenticated {
-        capabilities: crate::bridge_capabilities::advertised(),
-    };
+    let history_client = history_control.and_then(history_control::Service::connect);
+    let mut capabilities = crate::bridge_capabilities::advertised();
+    if history_client.is_some() {
+        capabilities.push(crate::bridge_capabilities::HISTORY_CONTROL_V1.to_owned());
+    }
+    let authenticated = ServerMessage::Authenticated { capabilities };
     if !send_frame(
         &mut sender,
         &authenticated,
@@ -256,7 +290,15 @@ async fn handle_socket(socket: WebSocket, handles: WsHandles, token: Token, peer
         return;
     }
 
-    pump_authenticated(sender, receiver, handles, version_rx, peer_uid).await;
+    pump_authenticated(
+        sender,
+        receiver,
+        handles,
+        version_rx,
+        peer_uid,
+        history_client,
+    )
+    .await;
 }
 
 /// Send `message` as one text frame; `false` when the connection should end.
@@ -309,6 +351,7 @@ async fn pump_authenticated<S, R>(
     handles: WsHandles,
     version_rx: watch::Receiver<Option<crate::daemon_config::DaemonVersion>>,
     peer_uid: Option<u32>,
+    history_client: Option<history_control::Connection>,
 ) where
     S: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
@@ -352,6 +395,12 @@ async fn pump_authenticated<S, R>(
                 }
                 Message::Text(text) => match crate::ws_messages::decode_client_message(&text) {
                     Ok(parsed) => {
+                        if let Some(request) = history_control::Request::from_client(&parsed) {
+                            if !request.submit(history_client.as_ref(), &reply_to) {
+                                break;
+                            }
+                            continue;
+                        }
                         let parsed = stamp_sender(parsed, generation, peer_uid);
                         let parsed = stamp_reply(parsed, &reply_to);
                         let parsed = stamp_intent(parsed, &intent);
@@ -367,7 +416,15 @@ async fn pump_authenticated<S, R>(
                         // Never log submitted fields or decoder errors: a
                         // malformed ticket may otherwise appear in diagnostics.
                         warn!("client message rejected by protocol validation");
-                        if let Some(reason) = error.export {
+                        if error.history_control {
+                            if let Some(request_id) = error.request_id {
+                                let _ = reply_to.try_send(ServerMessage::HistoryControlResult {
+                                    request_id,
+                                    outcome:
+                                        crate::ws_messages::HistoryControlOutcome::InvalidRequest,
+                                });
+                            }
+                        } else if let Some(reason) = error.export {
                             let _ = reply_to.try_send(ServerMessage::CacheSummaryExportRefused {
                                 request_id: error.request_id.unwrap_or_default(),
                                 reason,
@@ -417,7 +474,8 @@ async fn forward_outbound<S>(
                     Ok(ServerMessage::CuratedBroadOptInPrepared { .. }
                         | ServerMessage::CuratedDefaultsRequestResult { .. }
                         | ServerMessage::CacheSummaryExport { .. }
-                        | ServerMessage::CacheSummaryExportRefused { .. }) => {
+                        | ServerMessage::CacheSummaryExportRefused { .. }
+                        | ServerMessage::HistoryControlResult { .. }) => {
                         warn!("private response rejected from broadcast channel");
                         continue;
                     }
