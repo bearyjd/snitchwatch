@@ -55,6 +55,8 @@ pub(super) struct Removed {
     pub(super) by_process: Vec<(String, u64)>,
     /// Bytes of the snapshots the chunk left unreferenced and deleted.
     pub(super) snapshot_bytes: u64,
+    /// A retained snapshot became exclusive to another process.
+    pub(super) snapshot_owner_changed: bool,
     /// `(ts_ms, id)` of the last row removed: where the next chunk of the
     /// same victims may start.
     pub(super) cursor: Option<(i64, i64)>,
@@ -142,6 +144,39 @@ fn marker(victims: Victims<'_>, removed: &Removed, earliest_remaining: Option<i6
     }
 }
 
+/// After removing one process's events, look only at snapshots it
+/// referenced. An exclusive surviving owner other than that process was
+/// sharing the snapshot before the deletion.
+fn snapshot_owner_changed(
+    conn: &Connection,
+    hashes: &[&[u8]],
+    process: &str,
+) -> rusqlite::Result<bool> {
+    if hashes.is_empty() {
+        return Ok(false);
+    }
+    let mut query = conn.prepare(
+        "WITH survivor AS ( \
+             SELECT coalesce(process_path, '') AS process \
+             FROM events WHERE rule_hash = ?1 LIMIT 1 \
+         ) \
+         SELECT CASE WHEN EXISTS (SELECT 1 FROM rules_seen WHERE rule_hash = ?1) \
+             THEN EXISTS ( \
+                 SELECT 1 FROM survivor WHERE survivor.process <> ?2 \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM events \
+                       WHERE rule_hash = ?1 AND coalesce(process_path, '') <> survivor.process \
+                   ) \
+             ) ELSE 0 END",
+    )?;
+    for (index, hash) in hashes.iter().enumerate() {
+        if !hashes[..index].contains(hash) && query.query_row((hash, process), |row| row.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Deletes `picked`, the snapshots they leave unreferenced, and writes the
 /// marker; all on `conn`, so the caller's transaction makes them one.
 fn delete_chunk(
@@ -176,6 +211,9 @@ fn delete_chunk(
         .filter_map(|r| r.rule_hash.as_deref())
         .collect();
     removed.snapshot_bytes = delete_unreferenced(conn, &hashes)?;
+    if let Victims::Process(process) = victims {
+        removed.snapshot_owner_changed = snapshot_owner_changed(conn, &hashes, process)?;
+    }
     if removed.rows > 0 {
         let earliest: Option<i64> =
             conn.query_row("SELECT min(ts_ms) FROM events", [], |r| r.get(0))?;

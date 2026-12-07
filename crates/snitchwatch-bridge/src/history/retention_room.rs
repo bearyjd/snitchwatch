@@ -182,22 +182,32 @@ impl Engine {
         chunks: &mut u32,
     ) -> Result<(), WriteError> {
         let share = self.share_bytes();
-        for (process, mut held) in self.over_share()? {
-            let mut cursor = None;
-            while held > share
-                && *chunks < self.eviction_rounds
-                && !self.stopping()
-                && self.used_pages()? > low
-            {
-                let (_, chunk) =
-                    self.evict_victims_after(Victims::Process(&process), u64::MAX, cursor)?;
-                if chunk.rows == 0 {
-                    break;
+        'refresh: while *chunks < self.eviction_rounds
+            && !self.stopping()
+            && self.used_pages()? > low
+        {
+            for (process, mut held) in self.over_share()? {
+                let mut cursor = None;
+                while held > share
+                    && *chunks < self.eviction_rounds
+                    && !self.stopping()
+                    && self.used_pages()? > low
+                {
+                    let (_, chunk) =
+                        self.evict_victims_after(Victims::Process(&process), u64::MAX, cursor)?;
+                    if chunk.rows == 0 {
+                        break;
+                    }
+                    *chunks += 1;
+                    // A process outside the current list may now be over share.
+                    if chunk.snapshot_owner_changed {
+                        continue 'refresh;
+                    }
+                    cursor = chunk.cursor;
+                    held = held.saturating_sub(chunk.bytes());
                 }
-                *chunks += 1;
-                cursor = chunk.cursor;
-                held = held.saturating_sub(chunk.bytes());
             }
+            break;
         }
         Ok(())
     }
