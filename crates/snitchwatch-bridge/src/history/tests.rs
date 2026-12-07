@@ -875,7 +875,15 @@ fn the_ledger_tables_hold_only_times_counts_and_enums() {
     };
     assert_eq!(
         columns("gaps"),
-        ["id", "start_ms", "end_ms", "start_exact", "cause", "count"]
+        [
+            "id",
+            "start_ms",
+            "end_ms",
+            "start_exact",
+            "cause",
+            "count",
+            "eviction_kind"
+        ]
     );
     assert_eq!(
         columns("sessions"),

@@ -1,6 +1,6 @@
-//! Schema version 4 (PR 8, finding F1): `meta.expiry_debt_milli`, the persisted
-//! expiry budget. A v4 file is made by a new file or by migrating v1, v2 or v3
-//! in one transaction; a kill at any step leaves the older file usable.
+//! The persisted expiry budget (v4) and private eviction marker kinds (v5).
+//! Every older layout migrates in one transaction; a kill at any step leaves
+//! the older file usable.
 
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -28,7 +28,9 @@ fn old_file(path: &Path, version: i64) {
     let schema = match version {
         1 => super::schema::v1_sql(),
         2 => super::schema::v2_sql(),
-        _ => super::schema::v3_sql(),
+        3 => super::schema::v3_sql(),
+        4 => super::schema::v4_sql(),
+        _ => panic!("unexpected legacy schema v{version}"),
     };
     conn.execute_batch(&format!("BEGIN; {schema}")).unwrap();
     conn.execute_batch(
@@ -78,12 +80,12 @@ fn assert_kept_v3_data(conn: &Connection) {
 }
 
 #[test]
-fn a_new_file_is_created_at_version_four_with_the_debt_column() {
+fn a_new_file_is_created_at_the_current_version_with_the_debt_column() {
     let root = tempdir();
     let path = root.path().join("new.db");
     let conn = prepare(&path, &budget()).unwrap();
-    assert_eq!(SCHEMA_VERSION, 4);
-    assert_eq!(user_version(&conn), 4);
+    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
     assert_eq!(
         meta_columns(&conn),
         ["id", "watermark_ms", "expiry_debt_milli"]
@@ -102,12 +104,12 @@ fn a_new_file_is_created_at_version_four_with_the_debt_column() {
 }
 
 #[test]
-fn a_v3_file_with_data_migrates_to_v4_and_keeps_its_rows() {
+fn a_v3_file_with_data_migrates_and_keeps_its_rows() {
     let root = tempdir();
     let path = root.path().join("v3.db");
     old_file(&path, 3);
     let conn = prepare(&path, &budget()).unwrap();
-    assert_eq!(user_version(&conn), 4);
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
     assert_kept_v3_data(&conn);
     let debt: i64 = conn
         .query_row("SELECT expiry_debt_milli FROM meta WHERE id = 1", [], |r| {
@@ -119,13 +121,49 @@ fn a_v3_file_with_data_migrates_to_v4_and_keeps_its_rows() {
 }
 
 #[test]
-fn older_files_all_reach_v4() {
+fn a_v4_eviction_remains_unknown_after_migration() {
+    let root = tempdir();
+    let path = root.path().join("v4.db");
+    old_file(&path, 4);
+    let legacy = Connection::open(&path).unwrap();
+    legacy
+        .execute_batch(
+            "UPDATE meta SET expiry_debt_milli = 42;
+         INSERT INTO gaps (start_ms, end_ms, start_exact, cause, count)
+         VALUES (0, 2, 0, 'evicted', 3);",
+        )
+        .unwrap();
+    drop(legacy);
+
+    let conn = prepare(&path, &budget()).unwrap();
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(count(&conn, "events"), 1);
+    let (watermark, debt): (i64, i64) = conn
+        .query_row(
+            "SELECT watermark_ms, expiry_debt_milli FROM meta",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((watermark, debt), (777, 42));
+
+    let gap = conn.query_row(
+        "SELECT start_ms, end_ms, start_exact, count, eviction_kind FROM gaps WHERE cause = 'evicted'",
+        [],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, bool>(2)?,
+            row.get::<_, i64>(3)?, row.get::<_, Option<i64>>(4)?)),
+    ).unwrap();
+    assert_eq!(gap, (0, 2, false, 3, None));
+}
+
+#[test]
+fn older_files_all_reach_the_current_version() {
     for version in [1, 2] {
         let root = tempdir();
         let path = root.path().join("old.db");
         old_file(&path, version);
         let conn = prepare(&path, &budget()).unwrap();
-        assert_eq!(user_version(&conn), 4, "from v{version}");
+        assert_eq!(user_version(&conn), SCHEMA_VERSION, "from v{version}");
         assert_eq!(count(&conn, "events"), 1);
     }
 }
@@ -139,10 +177,10 @@ fn a_second_migration_and_a_second_open_change_nothing() {
     conn.execute("UPDATE meta SET expiry_debt_milli = 4242", [])
         .unwrap();
     migrate(&conn, 2048).unwrap();
-    assert_eq!(user_version(&conn), 4);
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
     drop(conn);
     let again = prepare(&path, &budget()).unwrap();
-    assert_eq!(user_version(&again), 4);
+    assert_eq!(user_version(&again), SCHEMA_VERSION);
     let debt: i64 = again
         .query_row("SELECT expiry_debt_milli FROM meta", [], |r| r.get(0))
         .unwrap();
@@ -166,13 +204,13 @@ fn a_v3_migration_that_hits_the_page_cap_restores_v3() {
 }
 
 #[test]
-fn a_file_newer_than_v4_is_refused_like_v3_refused_v4() {
+fn a_file_newer_than_the_current_version_is_refused() {
     let root = tempdir();
     let path = root.path().join("new.db");
     drop(prepare(&path, &budget()).unwrap());
     Connection::open(&path)
         .unwrap()
-        .execute_batch("PRAGMA user_version = 5;")
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
         .unwrap();
     let Err(reason) = prepare(&path, &budget()) else {
         panic!("a newer schema was opened");
@@ -212,14 +250,10 @@ fn kill_after_step(path: &Path, step: usize) {
 
 #[test]
 fn a_kill_after_any_migration_step_leaves_a_file_that_opens_and_migrates() {
-    for from in [1, 2, 3] {
-        // Steps: the v2 additions (v1 only), v3 additions (v1, v2), v4
-        // additions, the version; the last index is "all run, not committed".
-        let steps = match from {
-            1 => 4,
-            2 => 3,
-            _ => 2,
-        };
+    for from in [1, 2, 3, 4] {
+        // One step per newer schema and one for setting the version; the
+        // last index is "all run, not committed".
+        let steps = (SCHEMA_VERSION - from + 1) as usize;
         for step in 0..steps {
             let root = tempdir();
             let path = root.path().join("k.db");
@@ -230,7 +264,11 @@ fn a_kill_after_any_migration_step_leaves_a_file_that_opens_and_migrates() {
             assert_eq!(count(&conn, "events"), 1);
             drop(conn);
             let conn = prepare(&path, &budget()).unwrap();
-            assert_eq!(user_version(&conn), 4, "v{from}, killed at {step}");
+            assert_eq!(
+                user_version(&conn),
+                SCHEMA_VERSION,
+                "v{from}, killed at {step}"
+            );
             assert_eq!(count(&conn, "events"), 1);
         }
     }

@@ -340,11 +340,75 @@ fn evicted(start: i64, end: i64, count: u64) -> Gap {
 }
 
 #[test]
+fn only_prefix_eviction_merges_prune_closed_sessions() {
+    for kind in [EvictionKind::Prefix, EvictionKind::Process] {
+        let conn = ledger_db();
+        let limits = small(64);
+        record_eviction(&conn, &evicted(0, 300, 5), kind, &limits).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (start_ms, end_ms, end_kind) VALUES
+             (320, 380, 'clean'), (500, NULL, NULL);",
+        )
+        .unwrap();
+        record_eviction(&conn, &evicted(0, 400, 3), kind, &limits).unwrap();
+        assert_eq!(read_gaps(&conn).unwrap(), [evicted(0, 400, 8)]);
+        let sessions = read_sessions(&conn).unwrap();
+        assert_eq!(
+            sessions.iter().any(|s| s.start_ms == 320),
+            kind == EvictionKind::Process,
+            "{kind:?}: {sessions:?}",
+        );
+    }
+}
+
+#[test]
+fn a_legacy_eviction_does_not_merge_with_a_typed_marker() {
+    for legacy_first in [true, false] {
+        let conn = ledger_db();
+        let limits = small(64);
+        let legacy = evicted(0, 300, 3);
+        let typed = evicted(0, 400, 4);
+        let insert_legacy = || record_gap(&conn, &legacy, &limits).unwrap();
+        let insert_typed =
+            || record_eviction(&conn, &typed, EvictionKind::Prefix, &limits).unwrap();
+        let want = if legacy_first {
+            insert_legacy();
+            insert_typed();
+            [legacy, typed]
+        } else {
+            insert_typed();
+            insert_legacy();
+            [typed, legacy]
+        };
+        assert_eq!(read_gaps(&conn).unwrap(), want);
+    }
+}
+
+#[test]
+fn collapsing_a_typed_eviction_clears_its_marker_kind() {
+    let conn = ledger_db();
+    let limits = small(8);
+    record_eviction(&conn, &evicted(0, 1, 1), EvictionKind::Prefix, &limits).unwrap();
+    for i in 2..10 {
+        record_gap(&conn, &gap(i, i, GapCause::QueueOverflow, 1), &limits).unwrap();
+    }
+    assert_eq!(read_gaps(&conn).unwrap()[0].cause, GapCause::Uncertain);
+    let kind: Option<i64> = conn
+        .query_row(
+            "SELECT eviction_kind FROM gaps ORDER BY id LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind, None);
+}
+
+#[test]
 fn a_process_marker_is_not_merged_into_a_prefix_marker() {
     let conn = ledger_db();
     let l = small(64);
     // The oldest surviving event is at 300; an unrelated event sits at 350.
-    record_gap(&conn, &evicted(0, 300, 5), &l).unwrap();
+    record_eviction(&conn, &evicted(0, 300, 5), EvictionKind::Prefix, &l).unwrap();
     for (s, e) in [(320, Some(380)), (500, None)] {
         conn.execute(
             "INSERT INTO sessions (start_ms, end_ms, end_kind) VALUES (?1, ?2, ?3)",
@@ -352,7 +416,7 @@ fn a_process_marker_is_not_merged_into_a_prefix_marker() {
         )
         .unwrap();
     }
-    record_gap(&conn, &evicted(200, 400, 3), &l).unwrap();
+    record_eviction(&conn, &evicted(200, 400, 3), EvictionKind::Process, &l).unwrap();
     let gaps = read_gaps(&conn).unwrap();
     assert!(
         !gaps.iter().any(|g| g.start_ms <= 0 && g.end_ms >= 400),

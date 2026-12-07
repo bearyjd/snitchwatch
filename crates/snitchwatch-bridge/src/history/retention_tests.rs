@@ -266,6 +266,61 @@ fn consecutive_markers_merge_and_still_cover_everything_removed() {
 }
 
 #[test]
+fn prefix_and_process_evictions_at_the_epoch_keep_separate_markers_and_sessions() {
+    use super::retention::Victims;
+    use super::session::read_sessions;
+
+    for prefix_first in [true, false] {
+        let mut rig = rig();
+        fill(
+            &rig,
+            [
+                event(0, "/prefix", Action::Allow),
+                event(0, "/flood", Action::Allow),
+                event(0, "/survivor", Action::Allow),
+                event(350, "/survivor", Action::Allow),
+                event(400, "/flood", Action::Allow),
+            ],
+        );
+        rig.engine
+            .connection()
+            .execute_batch(
+                "INSERT INTO sessions (start_ms, end_ms, end_kind) VALUES
+             (320, 380, 'clean'), (500, NULL, NULL);",
+            )
+            .unwrap();
+        let order = if prefix_first {
+            [Victims::Oldest, Victims::Process("/flood")]
+        } else {
+            [Victims::Process("/flood"), Victims::Oldest]
+        };
+        for victims in order {
+            let limit = if matches!(victims, Victims::Oldest) {
+                1
+            } else {
+                2
+            };
+            rig.engine.evict_victims(victims, limit).unwrap();
+        }
+        let mut spans: Vec<_> = evicted(&rig)
+            .iter()
+            .map(|gap| (gap.start_ms, gap.end_ms, gap.count, gap.start_exact))
+            .collect();
+        spans.sort_unstable();
+        assert_eq!(
+            spans,
+            [(0, 0, 1, false), (0, 400, 2, false)],
+            "prefix_first={prefix_first}"
+        );
+        let stamps: Vec<_> = remaining(&rig).into_iter().map(|(ts, _)| ts).collect();
+        assert_eq!(stamps, [0, 350]);
+        let sessions = read_sessions(rig.engine.connection()).unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!((sessions[0].start_ms, sessions[0].end_ms), (320, Some(380)));
+    }
+}
+
+#[test]
 fn a_process_eviction_marker_spans_only_what_it_removed() {
     let mut rig = rig();
     put(

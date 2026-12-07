@@ -241,10 +241,12 @@ fn a_linked_history_directory_makes_history_unavailable_and_touches_nothing() {
 /// Opening a store to write migrates it first, so a file still at an old
 /// version has had no writer, and a clear finds nothing to keep.
 fn make_legacy(location: &super::Location, version: i64) {
-    let schema = if version == 1 {
-        super::schema::v1_sql()
-    } else {
-        super::schema::v2_sql()
+    let schema = match version {
+        1 => super::schema::v1_sql(),
+        2 => super::schema::v2_sql(),
+        3 => super::schema::v3_sql(),
+        4 => super::schema::v4_sql(),
+        _ => panic!("unexpected legacy schema v{version}"),
     };
     fs::remove_file(location.db_path()).unwrap();
     rusqlite::Connection::open(location.db_path())
@@ -258,7 +260,7 @@ fn make_legacy(location: &super::Location, version: i64) {
 
 #[test]
 fn a_disabled_legacy_store_can_be_previewed_and_cleared() {
-    for version in [1, 2] {
+    for version in [1, 2, 3, 4] {
         let rig = gate_rig(Limits::default());
         feed_canary(&rig, 1);
         wait_rows(&rig, 1);

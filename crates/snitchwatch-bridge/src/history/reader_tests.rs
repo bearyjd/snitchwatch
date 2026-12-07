@@ -100,7 +100,7 @@ fn a_schema_with_something_missing_is_refused() {
 #[test]
 fn another_schema_version_is_unavailable_not_read() {
     let fx = Fx::new();
-    fx.conn().pragma_update(None, "user_version", 3).unwrap();
+    fx.conn().pragma_update(None, "user_version", 4).unwrap();
     let u = unavailable(fx.read(None, 10));
     assert!(u.reason.contains("version"), "{}", u.reason);
 }
