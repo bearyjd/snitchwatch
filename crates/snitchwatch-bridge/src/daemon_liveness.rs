@@ -5,7 +5,7 @@
 //! can depend on this narrow type without importing from the gRPC service
 //! module itself.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tracing::warn;
@@ -21,41 +21,44 @@ use tracing::warn;
 /// authoritative signal: an open stream is proof of life regardless of
 /// `last_activity` staleness — see [`Self::is_down`].
 ///
-/// All atomic operations here use `Ordering::SeqCst` rather than a more
-/// relaxed ordering. This is a deliberate simplicity choice, not a
-/// performance one: `is_down` is only ever polled from `daemon_watchdog`'s
-/// 2-second-tick loop, nowhere near hot-path traffic, so the extra
-/// sequential-consistency cost is immaterial and not worth reasoning about
-/// weaker orderings for.
 #[derive(Clone)]
 pub struct DaemonLiveness {
-    last_activity: Arc<StdMutex<Instant>>,
+    started_at: Instant,
+    last_activity: Arc<StdMutex<Option<Instant>>>,
     open_notification_streams: Arc<AtomicUsize>,
-    /// Set by the first real activity: a bridge that started with the daemon
-    /// away has only its startup grace, which proves nothing about the daemon.
-    heard: Arc<AtomicBool>,
+}
+
+/// Startup grace and observed activity both keep the tray out of its down
+/// state. Only observed activity establishes the start of an uptime period.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reachability {
+    Starting,
+    Up,
+    Down,
 }
 
 impl DaemonLiveness {
     pub fn new() -> Self {
         Self {
-            last_activity: Arc::new(StdMutex::new(Instant::now())),
+            started_at: Instant::now(),
+            last_activity: Arc::new(StdMutex::new(None)),
             open_notification_streams: Arc::new(AtomicUsize::new(0)),
-            heard: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Whether the daemon was ever heard from since the bridge started.
     pub fn heard_from_daemon(&self) -> bool {
-        self.heard.load(Ordering::SeqCst)
+        self.last_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     /// Record inbound gRPC activity from the daemon. Called by every
     /// daemon-facing handler (`ping`, `ask_rule`, `subscribe`, `post_alert`,
     /// `notifications` open + each inbound reply).
     pub fn touch(&self) {
-        self.heard.store(true, Ordering::SeqCst);
-        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     }
 
     /// A `Notifications` stream just opened. Also counts as activity.
@@ -101,11 +104,21 @@ impl DaemonLiveness {
     /// produces. The staleness fallback covers a daemon that never opens
     /// the stream at all.
     pub fn is_down(&self, now: Instant, timeout: Duration) -> bool {
+        self.reachability(now, timeout) == Reachability::Down
+    }
+
+    pub(crate) fn reachability(&self, now: Instant, timeout: Duration) -> Reachability {
         if self.open_notification_streams.load(Ordering::SeqCst) > 0 {
-            return false;
+            return Reachability::Up;
         }
         let last = *self.last_activity.lock().unwrap_or_else(|e| e.into_inner());
-        now.duration_since(last) > timeout
+        if now.saturating_duration_since(last.unwrap_or(self.started_at)) > timeout {
+            Reachability::Down
+        } else if last.is_some() {
+            Reachability::Up
+        } else {
+            Reachability::Starting
+        }
     }
 
     /// Test-only: construct with `last_activity` set to `now - age`. Takes
@@ -119,9 +132,9 @@ impl DaemonLiveness {
     #[cfg(test)]
     pub(crate) fn new_stale_for_test(now: Instant, age: Duration) -> Self {
         Self {
-            last_activity: Arc::new(StdMutex::new(now - age)),
+            started_at: now - age,
+            last_activity: Arc::new(StdMutex::new(Some(now - age))),
             open_notification_streams: Arc::new(AtomicUsize::new(0)),
-            heard: Arc::new(AtomicBool::new(true)),
         }
     }
 }

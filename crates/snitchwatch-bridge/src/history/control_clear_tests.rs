@@ -236,3 +236,38 @@ fn a_linked_history_directory_makes_history_unavailable_and_touches_nothing() {
     assert!(matches!(gate.preview(), Err(Refused::Unavailable(_))));
     assert!(real.join("history.db").exists());
 }
+
+/// The store as an older bridge left it: that version's schema and one row.
+/// Opening a store to write migrates it first, so a file still at an old
+/// version has had no writer, and a clear finds nothing to keep.
+fn make_legacy(location: &super::Location, version: i64) {
+    let schema = if version == 1 {
+        super::schema::v1_sql()
+    } else {
+        super::schema::v2_sql()
+    };
+    fs::remove_file(location.db_path()).unwrap();
+    rusqlite::Connection::open(location.db_path())
+        .unwrap()
+        .execute_batch(&format!(
+            "{schema} INSERT INTO events (ts_ms, action, answered_by) \
+             VALUES (1, 'allow', 'rule'); PRAGMA user_version = {version};"
+        ))
+        .unwrap();
+}
+
+#[test]
+fn a_disabled_legacy_store_can_be_previewed_and_cleared() {
+    for version in [1, 2] {
+        let rig = gate_rig(Limits::default());
+        feed_canary(&rig, 1);
+        wait_rows(&rig, 1);
+        rig.gate.disable().unwrap();
+        make_legacy(&rig.location, version);
+        let preview = rig.gate.preview().unwrap();
+        assert_eq!(preview.count, 1, "v{version}");
+        assert_eq!(rig.gate.clear(preview.token), Ok(()), "v{version}");
+        assert!(!rig.location.db_path().exists(), "v{version}");
+        assert!(rig.gate.slot().get().is_none(), "v{version}");
+    }
+}

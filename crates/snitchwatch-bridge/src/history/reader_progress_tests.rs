@@ -1,6 +1,8 @@
 //! A page always moves the client forward, and the reader's waits and
 //! cancels are the ones its limits say.
 
+use std::{sync::mpsc, time::Duration};
+
 use super::ledger::GapCause;
 use super::reader::*;
 use super::reader_fixture::Fx;
@@ -106,39 +108,71 @@ fn slow_statement_store(fx: &Fx, prompts: u32) {
     fx.conn().execute_batch(&sql).unwrap();
 }
 
-/// One statement over every prompt, as the production budget meets it.
-fn run_big_statement(
-    fx: &Fx,
-    cancel_after: Option<std::time::Duration>,
-) -> (Option<Stop>, std::time::Duration) {
-    let limits = Limits::default();
+#[test]
+fn the_statement_budget_stops_a_slow_statement() {
+    let fx = Fx::new();
+    slow_statement_store(&fx, 4_096);
+    let limits = Limits {
+        statement_budget: Duration::ZERO,
+        ..Limits::default()
+    };
     let ctl = Control::new(&fx.cancel, &limits);
     let conn = open_validated(&fx.db, &ctl, limits.busy_wait).unwrap();
-    let started = std::time::Instant::now();
-    let token = fx.cancel.clone();
-    let chunk = std::thread::scope(|scope| {
-        if let Some(after) = cancel_after {
-            scope.spawn(move || {
-                std::thread::sleep(after);
-                token.cancel();
-            });
-        }
-        events_chunk(&conn, &ctl, None, 60_000, 100)
-    });
-    (chunk.stop, started.elapsed())
+
+    let chunk = events_chunk(&conn, &ctl, None, 4_096, 100);
+
+    assert_eq!(chunk.stop, Some(Stop::Statement));
 }
 
 #[test]
 fn a_cancel_stops_a_slow_statement_in_the_reader_itself() {
+    const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
     let fx = Fx::new();
-    slow_statement_store(&fx, 60_000);
-    // Under the production statement budget the same statement is cut by the
-    // budget: it really does outlast it, so the cancel below lands inside it.
-    let (stop, took) = run_big_statement(&fx, None);
-    assert_eq!(stop, Some(Stop::Statement), "ran {took:?}");
-    let (stop, took) = run_big_statement(&fx, Some(std::time::Duration::from_millis(30)));
-    assert_eq!(stop, Some(Stop::Cancelled), "ran {took:?}");
-    assert!(took < std::time::Duration::from_millis(90), "{took:?}");
+    slow_statement_store(&fx, 4_096);
+    let limits = Limits::default();
+    let ctl = Control::new(&fx.cancel, &limits);
+    let mut conn = open_validated(&fx.db, &ctl, limits.busy_wait).unwrap();
+    // Read::open normally attaches this handle. This test opens the connection
+    // directly so it can stop at a known point inside the events statement.
+    fx.cancel.attach(conn.get_interrupt_handle());
+    let (running_tx, running_rx) = mpsc::channel();
+    let (cancelled_tx, cancelled_rx) = mpsc::channel();
+    let mut handshake = Some((running_tx, cancelled_rx));
+    conn.progress_handler(
+        100_000,
+        Some(move || {
+            if let Some((running, cancelled)) = handshake.take() {
+                if running.send(()).is_ok() {
+                    let _ = cancelled.recv_timeout(HANDSHAKE_TIMEOUT);
+                }
+            }
+            // This observer never asks SQLite to stop. Only the real
+            // interrupt handle can end the statement.
+            false
+        }),
+    )
+    .unwrap();
+
+    let chunk = std::thread::scope(|scope| {
+        let cancel = &fx.cancel;
+        scope.spawn(move || {
+            running_rx
+                .recv_timeout(HANDSHAKE_TIMEOUT)
+                .expect("the events statement reached the SQLite progress callback");
+            cancel.cancel();
+            cancelled_tx.send(()).unwrap();
+        });
+        let chunk = events_chunk(&conn, &ctl, None, 4_096, 100);
+        drop(conn);
+        chunk
+    });
+
+    assert!(
+        !chunk.rows.is_empty(),
+        "the statement yielded rows before cancellation"
+    );
+    assert_eq!(chunk.stop, Some(Stop::Cancelled));
 }
 
 #[test]
