@@ -198,6 +198,8 @@ struct Pending {
 #[derive(Debug, Clone, Copy)]
 struct Deferred {
     received: u64,
+    /// Exact losses already reported between deferred pings.
+    missing: u64,
     /// When the first of them arrived: a daemon that started after it is
     /// another run than the one that sent it.
     first_ping_unix_ms: i64,
@@ -210,8 +212,9 @@ struct Deferred {
 pub struct UpstreamLoss {
     /// `max(0, Δrule_hits - received)`.
     pub missing: u64,
-    /// A counter reset or an uptime that went down: the daemon restarted and
-    /// what happened in between is unknown.
+    /// A possible daemon restart: a counter reset, lower uptime, or more
+    /// events received than the counter grew. The ledger records one
+    /// uncertain loss for this signal.
     pub restarted: bool,
     /// The ping before this one: the loss lies after it.
     pub since_ms: Option<i64>,
@@ -276,6 +279,7 @@ impl RuleHits {
             .iter()
             .filter(|event| !event.rule.as_ref().is_some_and(is_default_action_rule))
             .count();
+        let (missed, mut loss) = self.missed_events(received, uptime, rule_hits, now_ms);
         if let Some(pending) = self.pending.take() {
             if uptime == 0 {
                 // The daemon pings as it connects, before `uptime` reads
@@ -283,7 +287,14 @@ impl RuleHits {
                 // that can, counting these events toward it. A counter that
                 // falls meanwhile is a gap in `missed_events`, as in a run.
                 let deferred = Deferred {
-                    received: pending.deferred.map_or(0, |d| d.received) + received as u64,
+                    received: pending
+                        .deferred
+                        .map_or(0, |d| d.received)
+                        .saturating_add(received as u64),
+                    missing: pending
+                        .deferred
+                        .map_or(0, |d| d.missing)
+                        .saturating_add(loss.missing),
                     first_ping_unix_ms: pending.deferred.map_or(now_ms, |d| d.first_ping_unix_ms),
                 };
                 self.pending = Some(Pending {
@@ -303,20 +314,31 @@ impl RuleHits {
                     now_ms.saturating_sub(secs_to_ms(uptime))
                         > d.first_ping_unix_ms.saturating_add(SAME_START_SLACK_MS)
                 });
-                if started_since
-                    || restart_missed_hits(
+                if started_since {
+                    self.note_gap(now_ms);
+                } else {
+                    let (missed, restored_missing) = restart_missed_hits(
                         pending,
-                        seen + received as u64,
+                        seen.saturating_add(received as u64),
                         uptime,
                         rule_hits,
                         now_ms,
-                    )
-                {
-                    self.note_gap(now_ms);
+                    );
+                    if missed {
+                        self.note_gap(now_ms);
+                    }
+                    // This deficit spans the restored baseline and all
+                    // deferred pings. Earlier exact losses were sent already.
+                    let reported = pending.deferred.map_or(0, |d| d.missing);
+                    let unreported = restored_missing.saturating_sub(reported);
+                    if unreported > loss.missing {
+                        loss.missing = unreported;
+                        // Use the live predecessor's key when one exists.
+                        loss.since_ms = loss.since_ms.or(Some(pending.daemon.ping_unix_ms));
+                    }
                 }
             }
         }
-        let (missed, loss) = self.missed_events(received, uptime, rule_hits, now_ms);
         if missed {
             self.note_gap(now_ms);
         }
@@ -361,15 +383,15 @@ impl RuleHits {
             .map(|previous| rule_hits.checked_sub(previous));
         let reset = grown == Some(None);
         let missed = grown.is_some_and(|g| g.is_none_or(|grown| grown != received as u64));
-        let missing = grown
-            .flatten()
-            .map_or(0, |grown| grown.saturating_sub(received as u64));
+        let grown = grown.flatten();
+        let excess = grown.is_some_and(|grown| grown < received as u64);
+        let missing = grown.map_or(0, |grown| grown.saturating_sub(received as u64));
         self.last_uptime = Some(uptime);
         self.last_rule_hits = Some(rule_hits);
         self.last_ping_unix_ms = Some(now_ms);
         let loss = UpstreamLoss {
             missing,
-            restarted: uptime_fell || reset,
+            restarted: uptime_fell || reset || excess,
             since_ms,
             at_ms: Some(now_ms),
         };
@@ -628,14 +650,14 @@ impl RuleHits {
 }
 
 /// The first ping after a restore: whether hits may be missing since the
-/// previous run's last ping counted (the module doc, and the plan's table).
+/// previous run's last ping, plus a count when the daemon stayed up.
 fn restart_missed_hits(
     pending: Pending,
     received: u64,
     uptime: u64,
     rule_hits: u64,
     now_ms: i64,
-) -> bool {
+) -> (bool, u64) {
     let then = pending.daemon;
     let started_then = then.ping_unix_ms.saturating_sub(secs_to_ms(then.uptime));
     let started_now = now_ms.saturating_sub(secs_to_ms(uptime));
@@ -645,18 +667,23 @@ fn restart_missed_hits(
     let clean_stop = pending
         .stopped_unix_ms
         .is_some_and(|stopped| stop_vouches_for(stopped, uptime, started_now));
-    let (daemon, missed) = if restarted {
-        ("restarted", !clean_stop || rule_hits != received)
+    let (daemon, missed, missing) = if restarted {
+        ("restarted", !clean_stop || rule_hits != received, 0)
     } else if started_now.abs_diff(started_then) <= SAME_START_SLACK_MS.unsigned_abs() {
-        ("stayed up", rule_hits - then.rule_hits != received)
+        let grown = rule_hits - then.rule_hits;
+        (
+            "stayed up",
+            grown != received,
+            grown.saturating_sub(received),
+        )
     } else {
-        ("cannot tell", true)
+        ("cannot tell", true, 0)
     };
     info!(
         daemon,
         clean_stop, missed, "rule hit counts: a bridge restart judged from the daemon's counters"
     );
-    missed
+    (missed, missing)
 }
 
 /// Whether a clean stop at `stopped` vouches for a daemon that started at
