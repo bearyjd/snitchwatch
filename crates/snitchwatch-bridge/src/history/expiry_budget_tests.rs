@@ -7,7 +7,9 @@
 use std::time::Duration;
 
 use super::budget::Budget;
+use super::expiry_budget::ExpiryBudget;
 use super::record::Action;
+use super::retention::Victims;
 use super::retention_support::*;
 use super::writer::{Engine, WriteError};
 use super::{open_store, Location};
@@ -86,7 +88,7 @@ fn fifty_passes_ten_minutes_apart_leave_what_an_eighth_plus_eight_hours_of_refil
         pass(&mut rig, NOW);
         rig.engine.advance_expiry_clock(PASS);
     }
-    assert_eq!(count(&rig, "events"), 839, "83.8% after eight hours");
+    assert_eq!(count(&rig, "events"), 841, "84.0% after eight hours");
 }
 
 #[test]
@@ -108,8 +110,8 @@ fn a_wall_clock_stepped_a_year_forward_refills_nothing() {
 fn an_idle_store_expires_over_days_on_this_exact_schedule() {
     // 1000 expired events, one current, a pass every ten minutes of uptime.
     // Each row is what remains at the end of that day (144 passes a day). The
-    // schedule is the integer model in the plan: a bucket of (events + debt)/8
-    // refilling in 24 hours.
+    // schedule follows a bucket of (events + outstanding debt)/8 refilling
+    // in 24 hours at its previous size until a pass observes a resize.
     let mut rig = store(1000);
     let mut left = Vec::new();
     for _ in 0..4 {
@@ -119,14 +121,64 @@ fn an_idle_store_expires_over_days_on_this_exact_schedule() {
         }
         left.push(count(&rig, "events"));
     }
-    assert_eq!(left, [768, 671, 586, 511]);
+    assert_eq!(left, [775, 685, 604, 534]);
 }
 
 #[test]
 fn a_small_store_still_expires_whole_in_one_pass() {
-    let mut rig = store(10);
-    assert_eq!(pass(&mut rig, NOW), 10, "never under one chunk of rows");
+    let mut rig = store(31);
+    assert_eq!(pass(&mut rig, NOW), 31, "one chunk of stored rows");
     assert_eq!(count(&rig, "events"), 1);
+}
+
+#[test]
+fn thirty_three_rows_stay_subject_to_both_expiry_limits() {
+    let mut rig = store(32);
+    assert_eq!(pass(&mut rig, NOW), 3, "one tenth on the first pass");
+    assert_eq!(pass(&mut rig, NOW), 1, "the last row in the bucket");
+    assert_eq!(
+        pass(&mut rig, NOW),
+        0,
+        "shrinking did not open a full chunk"
+    );
+    assert_eq!(count(&rig, "events"), 29);
+}
+
+#[test]
+fn pressure_eviction_and_regrowth_do_not_forgive_expiry_debt() {
+    let mut rig = store(999);
+    assert_eq!(pass(&mut rig, NOW), 100);
+    assert_eq!(pass(&mut rig, NOW), 25);
+    assert_eq!(count(&rig, "events"), 875);
+    while count(&rig, "events") > 625 {
+        let excess = (count(&rig, "events") - 625) as u64;
+        rig.engine.evict_victims(Victims::Oldest, excess).unwrap();
+    }
+    assert_eq!(pass(&mut rig, NOW), 0);
+    assert_eq!(rig.engine.expiry_debt_milli(), 125_000);
+
+    put(
+        &mut rig,
+        (1..=250)
+            .map(|i| plain(event(NOW + i, "/p", Action::Allow)))
+            .collect(),
+    );
+    assert_eq!(count(&rig, "events"), 875);
+    assert_eq!(pass(&mut rig, NOW), 0, "no time elapsed to pay the debt");
+}
+
+#[test]
+fn elapsed_time_refills_at_the_capacity_in_effect_during_it() {
+    let rig = rig();
+    let mut expiry = ExpiryBudget::load(rig.engine.connection()).unwrap();
+    let quarter_day = DAY_MS as u64 / 4;
+    assert_eq!(expiry.allowance(0, 1000, 32, 30), 125);
+    expiry.settle(125_000, 0);
+
+    assert_eq!(expiry.allowance(quarter_day, 625, 32, 30), 0);
+    assert_eq!(expiry.debt_at(quarter_day), 93_750);
+    assert_eq!(expiry.allowance(2 * quarter_day, 875, 32, 30), 46);
+    assert_eq!(expiry.debt_at(2 * quarter_day), 71_500);
 }
 
 #[test]
@@ -172,7 +224,7 @@ fn a_chunk_that_committed_is_debited_with_its_rows() {
 }
 
 #[test]
-fn a_debt_larger_than_the_bucket_is_cut_to_it() {
+fn the_on_disk_saturation_value_restarts_with_an_empty_bucket() {
     let mut rig = store(1000);
     rig.engine
         .connection()

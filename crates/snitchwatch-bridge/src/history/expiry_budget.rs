@@ -19,8 +19,8 @@
 //! the transaction that deletes the rows, so a crash cannot keep the deletion
 //! and lose the debit, and a restart resumes with the debt it had.
 //!
-//! The bucket's size follows the store: `(events + debt rows) / 8`, never
-//! under one chunk (`rows_per_txn`) so a small store still expires, and never
+//! The bucket's size follows the store: `(events + debt rows) / 8`, with a
+//! one-chunk minimum for stores of at most one chunk, and never
 //! under `ceil(1.25 * stored / retention_days)`, the rows a day that the
 //! retention window needs (more than an eighth only for 7 days). Adding the
 //! debt back approximates the event count when the window began, so
@@ -89,25 +89,39 @@ impl ExpiryBudget {
     }
 
     /// Sizes the bucket for a store of `events` rows and returns how many rows
-    /// a pass may remove at uptime `now_ms` (and which `rows_per_txn` floors).
+    /// a pass may remove at uptime `now_ms`. The batch floor applies only
+    /// when the store, with outstanding age deletions counted back, fits in
+    /// one chunk.
     pub(super) fn allowance(
         &mut self,
         now_ms: u64,
         events: u64,
-        floor_rows: u64,
+        chunk_rows: u64,
         retention_days: u16,
     ) -> u64 {
-        let debt_rows = (self.debt_milli / MILLI).min(events);
+        let debt = self.debt_at(now_ms);
+        let debt_rows = (debt / MILLI).min(events);
         let stored = events + debt_rows;
         // Keeping up with `R` days of retention takes `stored / R` rows a day;
         // a quarter more than that lets a store catch up after a pause.
         let keep_up =
             (stored * HEADROOM_NUM).div_ceil(HEADROOM_DEN * u64::from(retention_days.max(1)));
-        let capacity = (stored / DEPTH_DIVISOR).max(keep_up).max(floor_rows);
-        self.capacity_milli = capacity.saturating_mul(MILLI);
-        self.debt_milli = self.debt_milli.min(self.capacity_milli);
-        let debt = self.debt_at(now_ms);
-        (self.capacity_milli - debt) / MILLI
+        let floor = if stored <= chunk_rows { chunk_rows } else { 0 };
+        let capacity = (stored / DEPTH_DIVISOR).max(keep_up).max(floor);
+        let capacity_milli = capacity.saturating_mul(MILLI);
+        // The on-disk saturation value represents invalid debt: no store
+        // can have removed that many rows. Resume with an empty bucket.
+        let debt = if debt == i64::MAX as u64 {
+            capacity_milli
+        } else {
+            debt
+        };
+        if self.capacity_milli != capacity_milli {
+            // The elapsed time earned refill at the previous bucket size.
+            self.settle(debt, now_ms);
+            self.capacity_milli = capacity_milli;
+        }
+        capacity_milli.saturating_sub(debt) / MILLI
     }
 
     /// The debt at uptime `now_ms`: what is left after the refill since it was

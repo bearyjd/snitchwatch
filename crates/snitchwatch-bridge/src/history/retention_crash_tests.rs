@@ -6,25 +6,31 @@
 
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use rusqlite::Connection;
 
 use super::budget::Budget;
 use super::caps::{Snapshot, RULE_HASH};
+use super::capture::{Capture, CaptureConfig};
+use super::control_support::event;
+use super::control_tests::wait_for;
 use super::durable::tests::{engine_at, manual_clock};
-use super::durable::PinnedBatch;
 use super::ledger::{read_gaps, Gap, GapCause, LedgerLimits};
 use super::pins::PinRegistry;
 use super::record::{insert_event, Action, AnsweredBy, EventRecord, SnapshotRecord};
 use super::session::read_watermark;
 use super::test_support::{state_dir, tempdir};
-use super::writer::Item;
+use super::writer::{Engine, Item, TxnKind};
 use super::{enable, locate, Consent, Location, Mode};
 
 const SCENARIO: &str = "SW_HISTORY_RETENTION_CRASH_SCENARIO";
 const STATE: &str = "SW_HISTORY_RETENTION_CRASH_STATE";
 const BIG: i64 = 9_000;
+const PAUSED_LOSS_AT: i64 = 2_000;
+const PAUSED_HEARTBEAT_AT: i64 = 3_000;
 
 fn kill_self() -> ! {
     // SAFETY: kill(2) on our own pid; no memory is touched.
@@ -62,6 +68,9 @@ fn crash_child() {
     };
     let location = locate(Mode::User, Some(std::path::Path::new(&state))).unwrap();
     let mut engine = engine_at(&location);
+    if scenario == "paused" {
+        pause_then_die(engine, &location);
+    }
     let (_, clock) = manual_clock(1000);
     let registry = PinRegistry::with_clock(clock);
     let limits = LedgerLimits::from_budget(engine.budget());
@@ -90,28 +99,6 @@ fn crash_child() {
             }));
             let _ = engine.expire_aged_until(900 * 86_400_000, false, &mut || false);
         }
-        // A batch finds no room: its pin is held; a gap and a heartbeat still
-        // write from the reserve.
-        "paused" => {
-            let conn = engine.connection();
-            let mut ts = 100;
-            while engine.used_pages().unwrap() <= engine.budget().high_water_pages() + 200 {
-                conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-                for _ in 0..32 {
-                    ts += 1;
-                    let mut e = EventRecord::new(ts, Action::Allow, AnsweredBy::Rule);
-                    e.process_path = Some(super::caps::ProcessPath::new(&format!("/p{}", ts % 40)));
-                    insert_event(conn, &e).unwrap();
-                }
-                conn.execute_batch("COMMIT").unwrap();
-            }
-            let batch = PinnedBatch {
-                items: vec![item(2000, 4)],
-                pins: vec![registry.accept().unwrap()],
-            };
-            assert!(engine.commit_pinned(&batch, &registry).is_err());
-            engine.heartbeat(&registry).unwrap();
-        }
         // The delete of an eviction-sized chunk has spilled dirty pages into
         // the main file (a tiny page cache with spilling on, on a second
         // connection: the engine itself turns spilling off, so this is the
@@ -131,6 +118,57 @@ fn crash_child() {
         other => panic!("unknown scenario {other}"),
     }
     kill_self();
+}
+
+fn pause_then_die(mut engine: Engine, location: &Location) -> ! {
+    fill_until_pressed(&engine);
+    engine.set_eviction_rounds_for_test(3);
+    // Keep the write-failed tally pending through a heartbeat. The trigger
+    // lives only on the writer's connection and leaves other writes alone.
+    engine
+        .connection()
+        .execute_batch(
+            "CREATE TEMP TRIGGER hold_write_failed BEFORE INSERT ON main.gaps
+             WHEN NEW.cause = 'write-failed' BEGIN
+                 SELECT RAISE(ABORT, 'hold the loss pin for crash recovery');
+             END",
+        )
+        .unwrap();
+
+    let heartbeats = Arc::new(AtomicUsize::new(0));
+    let commits = heartbeats.clone();
+    engine.set_observer(Box::new(move |report| {
+        if report.kind == TxnKind::Ledger && report.units == 0 {
+            commits.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let (ms, clock) = manual_clock(1000);
+    let registry = Arc::new(PinRegistry::with_clock(clock));
+    let mut config = CaptureConfig::for_budget(engine.budget());
+    config.heartbeat_every = Duration::from_millis(20);
+    config.pause_min = Duration::from_secs(60);
+    let capture = Capture::spawn(engine, registry.clone(), config).unwrap();
+
+    ms.store(PAUSED_LOSS_AT, Ordering::SeqCst);
+    capture.observe(&[&event("/p", "pause.example", PAUSED_LOSS_AT)]);
+    wait_for("a batch lost to the cap", || capture.stats().lost_cap == 1);
+    assert!(capture.stats().cap_paused);
+
+    ms.store(PAUSED_HEARTBEAT_AT, Ordering::SeqCst);
+    // Two commits rule out a heartbeat that was already in progress when
+    // the clock moved. The observer fires even when a gap flush failed.
+    let before = heartbeats.load(Ordering::SeqCst);
+    wait_for("heartbeats after the loss", || {
+        heartbeats.load(Ordering::SeqCst) >= before + 2
+    });
+    let conn = Connection::open(location.db_path()).unwrap();
+    assert_eq!(read_watermark(&conn).unwrap(), Some(PAUSED_LOSS_AT));
+    assert_eq!(registry.oldest(), Some(PAUSED_LOSS_AT));
+    assert!(read_gaps(&conn)
+        .unwrap()
+        .iter()
+        .all(|gap| gap.cause != GapCause::WriteFailed));
+    kill_self()
 }
 
 /// `n` raw rows in one committed transaction.
@@ -256,7 +294,10 @@ fn kill_9_during_a_pause_keeps_the_file_in_budget_and_the_lost_batchs_gap_begins
     let mut engine = engine_at(&location);
     integrity(engine.connection());
     assert!(engine.file_pages().unwrap() <= engine.budget().max_page_count);
-    assert!(read_watermark(engine.connection()).unwrap().is_some());
+    assert_eq!(
+        read_watermark(engine.connection()).unwrap(),
+        Some(PAUSED_LOSS_AT)
+    );
     let registry = PinRegistry::with_clock(Arc::new(|| BIG));
     let limits = LedgerLimits::from_budget(&Budget::new(16 * 1024 * 1024).unwrap());
     let gap = engine
@@ -265,10 +306,7 @@ fn kill_9_during_a_pause_keeps_the_file_in_budget_and_the_lost_batchs_gap_begins
         .expect("a crash leaves a gap");
     assert!(gap.is_uncertain() && gap.cause == GapCause::BridgeDown);
     assert_eq!(gap.end_ms, BIG);
-    assert!(
-        gap.start_ms <= 1000,
-        "begins no later than the session: {gap:?}"
-    );
+    assert_eq!(gap.start_ms, PAUSED_LOSS_AT);
 }
 
 #[test]

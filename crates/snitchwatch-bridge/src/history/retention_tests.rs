@@ -99,6 +99,24 @@ fn one_eviction_transaction_deletes_at_most_rows_per_txn() {
     assert_eq!(evictions, vec![32, 32, 32, 4]);
 }
 
+#[test]
+fn age_eviction_counts_connections_in_the_marker_and_rows_in_the_budget() {
+    let mut rig = rig();
+    rig.engine.freeze_expiry_clock();
+    let mut repeated = event(100, "/p", Action::Allow);
+    repeated.repeat_count = 40;
+    put(
+        &mut rig,
+        vec![plain(repeated), plain(event(200, "/p", Action::Allow))],
+    );
+
+    assert_eq!(aged(&mut rig, NOW).removed, 2);
+    assert_eq!(rig.engine.expiry_debt_milli(), 2_000);
+    let gaps = evicted(&rig);
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].count, 41);
+}
+
 // ---- snapshot cleanup on every deletion path (D7) ------------------------------
 
 /// Two events with their own snapshots (rules 1 and 2), one more sharing
@@ -316,12 +334,12 @@ fn thirty_days_is_the_default() {
 #[test]
 fn an_expiry_pass_works_in_rows_per_txn_chunks_and_covers_what_it_removed() {
     let mut rig = rig();
-    let stamps: Vec<i64> = (0..100).map(|i| 1000 + i).collect();
+    let stamps: Vec<i64> = (0..330).map(|i| 1000 + i).collect();
     put_at(&mut rig, &stamps);
     put_at(&mut rig, &[NOW]);
-    // 101 rows: a pass may take 10%, floored at one chunk: 32.
+    // The tenth of 331 rows spans one full transaction and one row.
     rig.reports.lock().unwrap().clear();
-    assert_eq!(aged(&mut rig, NOW).removed, 32);
+    assert_eq!(aged(&mut rig, NOW).removed, 33);
     let units: Vec<u64> = rig
         .reports
         .lock()
@@ -330,7 +348,7 @@ fn an_expiry_pass_works_in_rows_per_txn_chunks_and_covers_what_it_removed() {
         .filter(|r| r.kind == TxnKind::Evict)
         .map(|r| r.units)
         .collect();
-    assert_eq!(units, vec![32]);
+    assert_eq!(units, vec![32, 1]);
     // Passes go on until nothing old is left; every chunk is within the bound.
     rig.reports.lock().unwrap().clear();
     expire_all(&mut rig, NOW);
