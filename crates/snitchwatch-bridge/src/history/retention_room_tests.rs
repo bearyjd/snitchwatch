@@ -351,7 +351,10 @@ fn a_later_chunk_of_one_process_seeks_past_the_chunk_before_it_through_the_time_
         .collect::<Vec<_>>()
         .join("; ");
     assert!(
-        plan.contains("SEARCH") && plan.contains("events_ts") && plan.contains("ts_ms>?"),
+        plan.contains("SEARCH")
+            && plan.contains("events_ts")
+            && plan.contains("ts_ms>?")
+            && plan.contains("ts_ms=? AND rowid>?"),
         "{plan}"
     );
 }
@@ -412,6 +415,64 @@ fn a_later_chunk_does_not_rescan_the_rows_the_first_one_skipped() {
         .unwrap();
     assert_eq!(second.rows, 32);
     assert_eq!(count_of(&rig, "/opt/target"), 200 - 64);
+}
+
+#[test]
+fn a_cursor_seeks_past_other_processes_with_the_same_timestamp() {
+    let mut rig = rig();
+    // A daemon that supplies no timestamp can leave a long run at zero.
+    fill(
+        &rig,
+        (0..50_000).map(|_| event(0, "/opt/other", Action::Allow)),
+    );
+    fill(
+        &rig,
+        (0..72).map(|_| event(0, "/opt/target", Action::Allow)),
+    );
+    // A full chunk from the tied timestamp should also leave this stretch
+    // of later timestamps unread.
+    let later_other = 5_000;
+    fill(
+        &rig,
+        (0..later_other).map(|_| event(1, "/opt/other", Action::Allow)),
+    );
+    fill(
+        &rig,
+        (0..40).map(|_| event(2, "/opt/target", Action::Allow)),
+    );
+    let victims = Victims::Process("/opt/target");
+    let (_, first) = rig.engine.evict_victims_after(victims, 32, None).unwrap();
+    let cursor = first.cursor.unwrap();
+    assert_eq!(cursor.0, 0);
+    let (steps, rows) = pick_steps(
+        &rig,
+        victims,
+        &[
+            "/opt/target".to_string().into(),
+            0.into(),
+            cursor.1.into(),
+            32.into(),
+        ],
+    );
+    assert_eq!(rows, 32);
+    assert!(steps < 5_000, "the cursor used {steps} VM steps");
+
+    let (_, next) = rig
+        .engine
+        .evict_victims_after(victims, 32, Some(cursor))
+        .unwrap();
+    assert_eq!(next.rows, 32);
+    assert_eq!((next.first_ts, next.last_ts), (0, 0));
+    assert_eq!(next.cursor, Some((0, cursor.1 + 32)));
+    let (_, crossing) = rig
+        .engine
+        .evict_victims_after(victims, 32, next.cursor)
+        .unwrap();
+    assert_eq!(crossing.rows, 32);
+    assert_eq!((crossing.first_ts, crossing.last_ts), (0, 2));
+    assert_eq!(crossing.cursor, Some((2, cursor.1 + 64 + later_other)));
+    assert_eq!(count_of(&rig, "/opt/target"), 16);
+    assert_eq!(count_of(&rig, "/opt/other"), 50_000 + later_other);
 }
 
 // ---- the tally is exact or unknown, never silently short ------------------------------

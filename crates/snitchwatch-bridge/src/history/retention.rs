@@ -73,27 +73,35 @@ impl Removed {
 
 /// The query that picks a chunk of victims. Its parameters are the filter's
 /// (none, the process, or the cutoff), then with a `cursor` the `ts_ms` and
-/// `id` the previous chunk ended at, then the limit. The cursor is written so
-/// the `events_ts` index seeks to its `ts_ms` instead of reading everything
-/// older than the process's first live row again.
+/// `id` the previous chunk ended at, then the limit. With a cursor SQLite
+/// seeks by timestamp and rowid for ties, and by timestamp for later rows.
 pub(super) fn pick_sql(victims: Victims<'_>, cursor: bool) -> String {
     let (filter, args) = match victims {
         Victims::Oldest => ("1", 0),
         Victims::Process(_) => ("coalesce(process_path, '') = ?1", 1),
         Victims::Before(_) => ("ts_ms < ?1", 1),
     };
-    let after = if cursor {
-        let (ts, id) = (args + 1, args + 2);
-        format!(" AND ts_ms >= ?{ts} AND NOT (ts_ms = ?{ts} AND id <= ?{id})")
-    } else {
-        String::new()
-    };
-    let limit = args + 1 + if cursor { 2 } else { 0 };
-    format!(
+    let select = format!(
         "SELECT id, ts_ms, coalesce(process_path, ''), rule_hash, {}, repeat_count FROM events \
-         WHERE {filter}{after} ORDER BY ts_ms, id LIMIT ?{limit}",
+         WHERE {filter}",
         row_bytes_sql()
-    )
+    );
+    if cursor {
+        // Ties can seek on the rowid suffix of events_ts. Read later
+        // timestamps only if the tied rows leave space in the chunk.
+        let (ts, id, limit) = (args + 1, args + 2, args + 3);
+        format!(
+            "WITH tied AS MATERIALIZED (\
+                {select} AND ts_ms = ?{ts} AND id > ?{id} ORDER BY ts_ms, id LIMIT ?{limit}\
+             ), later AS (\
+                {select} AND ts_ms > ?{ts} ORDER BY ts_ms, id \
+                LIMIT (?{limit} - (SELECT count(*) FROM tied))\
+             ) SELECT * FROM tied UNION ALL SELECT * FROM later ORDER BY ts_ms, id"
+        )
+    } else {
+        let limit = args + 1;
+        format!("{select} ORDER BY ts_ms, id LIMIT ?{limit}")
+    }
 }
 
 fn pick(
