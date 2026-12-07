@@ -123,7 +123,7 @@ fn a_staged_store_that_does_not_hold_the_carry_is_refused() {
         "DELETE FROM rules_seen;",
         "INSERT INTO rules_seen (rule_hash, snapshot, first_seen_ms) \
          VALUES (zeroblob(16), '{}', 1);",
-        "PRAGMA user_version = 3;",
+        "PRAGMA user_version = 4;",
     ] {
         let (rig, token) = previewed_with_one_to_carry();
         let result = rig.gate.clear_observed(token, &|at| {

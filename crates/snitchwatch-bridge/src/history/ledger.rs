@@ -19,8 +19,8 @@ use super::pins::{PinError, PinId, PinRegistry};
 use super::schema::GAP_CAUSES;
 
 /// A conservative bound on the stored size of one `gaps` or `sessions` row:
-/// five 8-byte integers, the longest cause (19 bytes), the record header and
-/// the cell overhead. Checked against a worst-case row by a test.
+/// five 8-byte integers, the longest cause (19 bytes), the eviction kind,
+/// the record header and the cell overhead. Checked against a worst-case row by a test.
 pub const ROW_BYTES: u64 = 128;
 /// Default row ceiling (gaps and sessions together).
 pub const DEFAULT_MAX_ROWS: u64 = 2048;
@@ -126,10 +126,19 @@ pub struct LedgerOverflow {
     rows: u64,
 }
 
+/// Stored only in the private ledger. NULL denotes a legacy marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i64)]
+pub(super) enum EvictionKind {
+    Prefix = 0,
+    Process = 1,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct GapRow {
     id: i64,
     gap: Gap,
+    eviction_kind: Option<EvictionKind>,
 }
 
 /// Records `gap` (merging it into the latest gap when adjacent and of the same
@@ -137,14 +146,32 @@ struct GapRow {
 /// [`CLOCK_JUMP_COALESCE_MS`], other rows in between or not), then brings the
 /// ledger within `limits` by collapsing (L1).
 pub fn record_gap(conn: &Connection, gap: &Gap, limits: &LedgerLimits) -> rusqlite::Result<()> {
+    record_gap_with_kind(conn, gap, None, limits)
+}
+
+pub(super) fn record_eviction(
+    conn: &Connection,
+    gap: &Gap,
+    kind: EvictionKind,
+    limits: &LedgerLimits,
+) -> rusqlite::Result<()> {
+    record_gap_with_kind(conn, gap, Some(kind), limits)
+}
+
+fn record_gap_with_kind(
+    conn: &Connection,
+    gap: &Gap,
+    kind: Option<EvictionKind>,
+    limits: &LedgerLimits,
+) -> rusqlite::Result<()> {
     let target = if gap.cause == GapCause::ClockJump {
         latest_of_cause(conn, GapCause::ClockJump)?.filter(|p| near(&p.gap, gap))
     } else {
-        latest_gap(conn)?.filter(|p| mergeable(&p.gap, gap))
+        latest_gap(conn)?.filter(|p| mergeable(p, gap, kind))
     };
     match target {
         Some(prev) => merge_into(conn, &prev, gap)?,
-        None => insert_gap(conn, gap)?,
+        None => insert_gap(conn, gap, kind)?,
     }
     enforce_limits(conn, limits)
 }
@@ -154,14 +181,15 @@ fn near(prev: &Gap, new: &Gap) -> bool {
         && new.end_ms.saturating_add(CLOCK_JUMP_COALESCE_MS) >= prev.start_ms
 }
 
-fn mergeable(prev: &Gap, new: &Gap) -> bool {
-    prev.cause == new.cause
-        && prev.start_exact == new.start_exact
-        && new.start_ms <= prev.end_ms
-        && new.end_ms >= prev.start_ms
-        // A prefix marker and a process's marker differ in start: merged,
-        // the prefix would stretch over events that survive.
-        && (new.cause != GapCause::Evicted || new.start_ms == prev.start_ms)
+fn mergeable(prev: &GapRow, new: &Gap, kind: Option<EvictionKind>) -> bool {
+    prev.gap.cause == new.cause
+        && prev.gap.start_exact == new.start_exact
+        && new.start_ms <= prev.gap.end_ms
+        && new.end_ms >= prev.gap.start_ms
+        // Legacy markers cannot prove what was removed. A sparse process
+        // span and an evicted prefix stay separate even at the same start.
+        && (new.cause != GapCause::Evicted
+            || (kind.is_some() && prev.eviction_kind == kind && new.start_ms == prev.gap.start_ms))
 }
 
 fn merge_into(conn: &Connection, prev: &GapRow, new: &Gap) -> rusqlite::Result<()> {
@@ -179,7 +207,9 @@ fn merge_into(conn: &Connection, prev: &GapRow, new: &Gap) -> rusqlite::Result<(
     // millisecond) carry no coverage; the newest session is kept, since the
     // next start reads it. A clock-jump merge across a distance leaves what
     // lies between the two rows alone: those sessions have real coverage.
-    if new.start_ms > prev.gap.end_ms {
+    if new.start_ms > prev.gap.end_ms
+        || (new.cause == GapCause::Evicted && prev.eviction_kind != Some(EvictionKind::Prefix))
+    {
         return Ok(());
     }
     delete_closed_sessions_inside(conn, prev.gap.end_ms, end)
@@ -194,16 +224,17 @@ fn delete_closed_sessions_inside(conn: &Connection, from: i64, to: i64) -> rusql
     Ok(())
 }
 
-fn insert_gap(conn: &Connection, gap: &Gap) -> rusqlite::Result<()> {
+fn insert_gap(conn: &Connection, gap: &Gap, kind: Option<EvictionKind>) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO gaps (start_ms, end_ms, start_exact, cause, count) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO gaps (start_ms, end_ms, start_exact, cause, count, eviction_kind) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             gap.start_ms,
             gap.end_ms,
             gap.start_exact,
             gap.cause.as_str(),
-            to_i64(gap.count)
+            to_i64(gap.count),
+            kind.map(|kind| kind as i64),
         ],
     )?;
     Ok(())
@@ -213,6 +244,11 @@ fn gap_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GapRow> {
     let cause: String = r.get(4)?;
     Ok(GapRow {
         id: r.get(0)?,
+        eviction_kind: match r.get::<_, Option<i64>>(6)? {
+            Some(0) => Some(EvictionKind::Prefix),
+            Some(1) => Some(EvictionKind::Process),
+            _ => None,
+        },
         gap: Gap {
             start_ms: r.get(1)?,
             end_ms: r.get(2)?,
@@ -225,7 +261,7 @@ fn gap_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GapRow> {
     })
 }
 
-const GAP_COLUMNS: &str = "id, start_ms, end_ms, start_exact, cause, count";
+const GAP_COLUMNS: &str = "id, start_ms, end_ms, start_exact, cause, count, eviction_kind";
 
 fn latest_gap(conn: &Connection) -> rusqlite::Result<Option<GapRow>> {
     conn.query_row(
@@ -359,7 +395,7 @@ fn closed_sessions_but_newest(conn: &Connection) -> rusqlite::Result<Vec<ClosedS
 
 fn apply(conn: &Connection, plan: &Collapse) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE gaps SET start_ms = ?1, end_ms = ?2, start_exact = 0, cause = ?3, count = ?4 \
+        "UPDATE gaps SET start_ms = ?1, end_ms = ?2, start_exact = 0, cause = ?3, count = ?4, eviction_kind = NULL \
          WHERE id = ?5",
         params![
             plan.start_ms,

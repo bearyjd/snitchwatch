@@ -19,7 +19,7 @@
 use rusqlite::{params_from_iter, Connection};
 
 use super::expiry_budget::{write_debt, ExpiryBudget};
-use super::ledger::{record_gap, Gap, GapCause, LedgerLimits};
+use super::ledger::{record_eviction, EvictionKind, Gap, GapCause, LedgerLimits};
 use super::measure::row_bytes_sql;
 use super::snapshots::delete_unreferenced;
 use super::writer::{Engine, TxnKind, TxnReport, WriteError};
@@ -140,23 +140,27 @@ fn marker(
     removed: &Removed,
     earliest_remaining: Option<i64>,
     count: u64,
-) -> Gap {
-    let (start_ms, end_ms) = match victims {
-        Victims::Process(_) => (removed.first_ts, removed.last_ts),
+) -> (Gap, EvictionKind) {
+    let (start_ms, end_ms, kind) = match victims {
+        Victims::Process(_) => (removed.first_ts, removed.last_ts, EvictionKind::Process),
         // A prefix: everything before the earliest survivor, pre-epoch
         // events (a bad clock) included.
         _ => (
             removed.first_ts.min(0),
             earliest_remaining.unwrap_or(removed.last_ts),
+            EvictionKind::Prefix,
         ),
     };
-    Gap {
-        start_ms,
-        end_ms,
-        start_exact: false,
-        cause: GapCause::Evicted,
-        count,
-    }
+    (
+        Gap {
+            start_ms,
+            end_ms,
+            start_exact: false,
+            cause: GapCause::Evicted,
+            count,
+        },
+        kind,
+    )
 }
 
 /// After removing one process's events, look only at snapshots it
@@ -234,7 +238,8 @@ fn delete_chunk(
     if removed.rows > 0 {
         let earliest: Option<i64> =
             conn.query_row("SELECT min(ts_ms) FROM events", [], |r| r.get(0))?;
-        record_gap(conn, &marker(victims, &removed, earliest, count), limits)?;
+        let (marker, kind) = marker(victims, &removed, earliest, count);
+        record_eviction(conn, &marker, kind, limits)?;
     }
     Ok(removed)
 }

@@ -10,7 +10,9 @@ use snitchwatch_proto::protocol::{Connection, Event, Rule};
 
 use super::super::capture::{Capture, CaptureConfig};
 use super::super::durable::tests::{engine_at, manual_clock, rig, Rig};
-use super::super::ledger::{read_gaps, Gap, GapCause, LedgerLimits, LossCounter};
+use super::super::ledger::{
+    read_gaps, record_eviction, EvictionKind, Gap, GapCause, LedgerLimits, LossCounter,
+};
 use super::super::pins::PinRegistry;
 use super::super::session::{read_sessions, read_watermark, SessionEnd};
 use super::super::test_support::{state_dir, tempdir};
@@ -639,9 +641,13 @@ fn a_flapping_clock_is_one_merged_row_and_cannot_collapse_other_gaps() {
             1_000_000 + beat_no * 5_000 - 200_000
         };
         rig.set(wall);
-        rig.engine
-            .commit_gap(&evicted_marker(900_000, 1), &[], &rig.registry, &rig.limits)
-            .unwrap();
+        record_eviction(
+            rig.engine.connection(),
+            &evicted_marker(900_000, 1),
+            EvictionKind::Prefix,
+            &rig.limits,
+        )
+        .unwrap();
         beat_at(&mut rig, &losses, &mut clock, beat_no * 5_000);
     }
     let rows = gaps(&rig);
@@ -702,14 +708,22 @@ fn evicted_marker(earliest_remaining_ms: i64, removed: u64) -> Gap {
 
 #[test]
 fn eviction_leaves_a_marker_with_the_earliest_remaining_time_and_the_count() {
-    let mut rig = rig(1000);
+    let rig = rig(1000);
     rig.set(9000);
-    rig.engine
-        .commit_gap(&evicted_marker(5000, 40), &[], &rig.registry, &rig.limits)
-        .unwrap();
-    rig.engine
-        .commit_gap(&evicted_marker(7000, 10), &[], &rig.registry, &rig.limits)
-        .unwrap();
+    record_eviction(
+        rig.engine.connection(),
+        &evicted_marker(5000, 40),
+        EvictionKind::Prefix,
+        &rig.limits,
+    )
+    .unwrap();
+    record_eviction(
+        rig.engine.connection(),
+        &evicted_marker(7000, 10),
+        EvictionKind::Prefix,
+        &rig.limits,
+    )
+    .unwrap();
     let found = gaps(&rig);
     assert_eq!(found.len(), 1, "adjacent markers merge");
     assert_eq!(found[0].cause, GapCause::Evicted);

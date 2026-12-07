@@ -22,9 +22,9 @@
 //! consent record is in the settings file.
 //!
 //! **Migration:** v3 adds the prompt outcome and correlation views; v4 adds
-//! `meta.expiry_debt_milli`, the persisted expiry budget (a build that knows
-//! only v3 refuses a v4 file by its version, as v3 did a v4). The
-//! SQL for each previous version is frozen because `require_known_schema`
+//! `meta.expiry_debt_milli`, the persisted expiry budget. v5 adds the private
+//! eviction marker kind. The SQL for each previous version is frozen because
+//! `require_known_schema`
 //! compares it with `sqlite_master`. An older file is checked against its
 //! existing version, then all needed changes and the new version are
 //! applied in one transaction.
@@ -45,7 +45,7 @@ use super::Unavailable;
 pub const PAGE_SIZE: u32 = 4096;
 /// `PRAGMA auto_vacuum` value for INCREMENTAL.
 pub const AUTO_VACUUM_INCREMENTAL: i64 = 2;
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 fn text_cap(column: &str, cap: usize) -> String {
     format!("CHECK ({column} IS NULL OR length(CAST({column} AS BLOB)) <= {cap})")
@@ -157,6 +157,11 @@ CREATE TABLE meta (
 
 /// The `CREATE` statements of [`SCHEMA_VERSION`].
 pub fn schema_sql() -> String {
+    v4_sql() + v5_additions_sql()
+}
+
+/// Version 4 as it was frozen, which is what a v4 file is compared with.
+pub(super) fn v4_sql() -> String {
     v3_sql() + &v4_additions_sql()
 }
 
@@ -187,11 +192,18 @@ pub(super) fn v4_additions_sql() -> String {
         .to_string()
 }
 
+/// Version 5 distinguishes an evicted prefix from a process's sparse span.
+fn v5_additions_sql() -> &'static str {
+    "ALTER TABLE gaps ADD COLUMN eviction_kind INTEGER \
+     CHECK (eviction_kind IS NULL OR (cause = 'evicted' AND eviction_kind IN (0, 1)));
+"
+}
+
 /// `sqlite_master` rows a complete v1 database has.
 const OBJECTS_V1: i64 = 5;
 /// Version 2 adds `gaps`, `sessions`, `meta`.
 const OBJECTS_V2: i64 = OBJECTS_V1 + 3;
-/// Version 3 adds the settlement index and two views; version 4 adds none.
+/// Version 3 adds the settlement index and two views; versions 4 and 5 add none.
 const OBJECTS: i64 = OBJECTS_V2 + 3;
 
 fn refuse(e: impl std::fmt::Display) -> Unavailable {
@@ -235,6 +247,12 @@ pub(crate) fn prepare(path: &Path, budget: &Budget) -> Result<Connection, Unavai
         }
         3 => {
             crate::sqlite_file::require_known_schema(&conn, &v3_sql()).map_err(refuse)?;
+            if objects != OBJECTS {
+                return Err(refuse("the schema is incomplete"));
+            }
+        }
+        4 => {
+            crate::sqlite_file::require_known_schema(&conn, &v4_sql()).map_err(refuse)?;
             if objects != OBJECTS {
                 return Err(refuse("the schema is incomplete"));
             }
@@ -329,7 +347,10 @@ fn migration_steps(version: i64) -> Vec<String> {
     if version <= 2 {
         steps.push(v3_additions_sql());
     }
-    steps.push(v4_additions_sql());
+    if version <= 3 {
+        steps.push(v4_additions_sql());
+    }
+    steps.push(v5_additions_sql().into());
     steps.push(format!("PRAGMA user_version = {SCHEMA_VERSION};"));
     steps
 }
