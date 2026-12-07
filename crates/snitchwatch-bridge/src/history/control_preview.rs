@@ -209,6 +209,7 @@ fn empty_scan() -> Scan {
 /// preview counted. Runs with the readers quiesced, so it is not bounded.
 pub(super) fn recheck_tombstone(location: &super::Location, token: &Token) -> Result<(), Refused> {
     let path = location.dir().join(super::control_files::TOMBSTONE);
+    check_tombstone_sidecars(&path)?;
     let present = path.symlink_metadata().is_ok();
     let want = match (token.leftover, present) {
         (Leftover::Unchecked, _) | (Leftover::Absent, false) => return Ok(()),
@@ -234,23 +235,31 @@ pub(super) fn recheck_tombstone(location: &super::Location, token: &Token) -> Re
     }
 }
 
+fn check_tombstone_sidecars(path: &Path) -> Result<(), Refused> {
+    // These SQLite names are outside the cleanup allowlist and may outlast
+    // the tombstone itself.
+    crate::sqlite_file::refuse_unsafe_sidecars(path).map_err(|error| {
+        let guidance = if matches!(error, crate::sqlite_file::OpenError::Refused(_)) {
+            ". Stop the bridge that owns history before removing the entry by hand"
+        } else {
+            ""
+        };
+        Refused::Unavailable(format!("{error}{guidance}"))
+    })
+}
+
 /// Why a tombstone beside a store could not be checked, and what removes it.
-/// Judged without following a link.
-fn unchecked_reason(path: &Path) -> &'static str {
+fn unchecked_reason(meta: &std::fs::Metadata) -> &'static str {
     use std::os::unix::fs::MetadataExt;
-    match path.symlink_metadata() {
-        Ok(m) if !m.is_file() => {
-            "the leftover of an old store is not a plain file; it must be removed \
-             by hand, then restart the bridge"
-        }
-        Ok(m) if m.nlink() > 1 => {
-            "the leftover of an old store could not be checked; restarting the bridge \
-             removes only this name, and another link may keep its rows"
-        }
-        _ => {
-            "the leftover of an old store could not be checked; restart the bridge \
-             to finish removing it"
-        }
+
+    if meta.nlink() > 1 {
+        "history.db.deleting could not be checked. Stop the bridge that owns history or wait \
+         for it to exit, then restart the bridge to retry removal. Another link may keep its \
+         rows. If removal keeps failing, stop the bridge and remove the leftover by hand"
+    } else {
+        "history.db.deleting could not be checked. Stop the bridge that owns history or wait \
+         for it to exit, then restart the bridge to retry removal. If removal keeps failing, \
+         stop the bridge and remove the leftover by hand"
     }
 }
 
@@ -296,8 +305,19 @@ impl ControlGate {
         store_present: bool,
     ) -> Result<(Scan, Leftover), Refused> {
         let path = location.dir().join(super::control_files::TOMBSTONE);
-        if path.symlink_metadata().is_err() {
-            return Ok((empty_scan(), Leftover::Absent));
+        check_tombstone_sidecars(&path)?;
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((empty_scan(), Leftover::Absent));
+            }
+            Err(error) => return Err(Refused::Unavailable(error.to_string())),
+        };
+        if !meta.is_file() {
+            return Err(Refused::Unavailable(
+                super::control_files::FilesError::UnsafeLeftover(super::control_files::TOMBSTONE)
+                    .to_string(),
+            ));
         }
         match self.scan_file(ticket, &path) {
             Ok(scan) => {
@@ -309,7 +329,7 @@ impl ControlGate {
                 Ok((empty_scan(), Leftover::Unchecked))
             }
             Err(Refused::Busy | Refused::Unavailable(_)) => {
-                Err(Refused::Unavailable(unchecked_reason(&path).into()))
+                Err(Refused::Unavailable(unchecked_reason(&meta).into()))
             }
             Err(other) => Err(other),
         }
@@ -332,12 +352,14 @@ impl ControlGate {
         let tomb = location.dir().join(super::control_files::TOMBSTONE);
         let approx_bytes = [&db, &tomb]
             .iter()
-            .map(|p| std::fs::metadata(p).map_or(0, |m| m.len()))
+            .map(|p| std::fs::symlink_metadata(p).map_or(0, |m| m.len()))
             .sum();
         let store = self.scan_file(&ticket, &db)?;
         let (left, leftover) =
             self.scan_tombstone(&ticket, location, db.symlink_metadata().is_ok())?;
         let rows = |s: &Scan| u64::try_from(s.checksum.repeat_sum).unwrap_or(0);
+        // Legacy live stores and tombstones can contain separate copies of
+        // the same rows. Both files are checked and both copies can be removed.
         let count = rows(&store) + rows(&left);
         let token = self.0.tokens.issue(Token {
             generation,

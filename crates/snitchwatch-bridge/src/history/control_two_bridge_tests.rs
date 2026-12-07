@@ -21,7 +21,13 @@ fn a_second_bridge_records_nothing_and_never_finishes_the_first_ones_removal() {
         second.slot().get().is_none(),
         "the second bridge records nothing"
     );
-    assert!(matches!(second.preview(), Err(Refused::Unavailable(_))));
+    let Err(Refused::Unavailable(reason)) = second.preview() else {
+        panic!("the second bridge was allowed to preview history");
+    };
+    assert!(
+        reason.contains("wait for it to exit, then restart"),
+        "{reason}"
+    );
     assert!(matches!(second.disable(), Err(Refused::Unavailable(_))));
     assert!(
         tombstone.exists(),

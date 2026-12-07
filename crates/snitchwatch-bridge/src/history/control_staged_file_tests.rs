@@ -363,6 +363,25 @@ fn recovery_still_rolls_back_a_hot_journal_when_a_staged_name_cannot_be_unlinked
 }
 
 #[test]
+fn partial_staged_cleanup_attempts_the_directory_sync() {
+    let rig = disabled_store();
+    let dir = rig.location.dir();
+    plant_all(dir);
+    let error = with_fault(Fault::StagedUnlinkAndSync, || open(dir).finish_leftover()).unwrap_err();
+    let reason = error.to_string();
+    assert!(reason.contains(STAGED[1]), "{reason}");
+    assert!(
+        reason.contains("may reappear after a power loss"),
+        "{reason}"
+    );
+    assert!(reason.contains("the history directory"), "{reason}");
+    assert!(!dir.join(STAGED[0]).exists());
+    assert_eq!(fs::read_to_string(dir.join(STAGED[1])).unwrap(), CANARY);
+    open(dir).finish_leftover().unwrap();
+    assert_no_staged(dir);
+}
+
+#[test]
 fn a_retried_delete_unlinks_the_tombstone_despite_a_staged_name_that_is_not_plain() {
     let (rig, _) = failed_delete_at(Step::Renamed);
     let token = rig.gate.preview().unwrap().token;
@@ -389,7 +408,7 @@ fn a_linked_tombstone_is_reported_before_a_staged_name_that_is_not_plain() {
     fs::create_dir(dir.join(STAGED[0])).unwrap();
     let result = open(dir).finish_leftover();
     assert!(
-        matches!(result, Err(FilesError::Linked("history.db.deleting"))),
+        matches!(&result, Err(error) if error.tombstone_linked()),
         "{result:?}"
     );
     assert!(!tombstone.exists());

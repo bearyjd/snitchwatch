@@ -192,7 +192,7 @@ fn sidecar_problem(facts: &FileFacts, euid: u32) -> Option<&'static str> {
     }
 }
 
-fn refuse_unsafe_sidecars(path: &Path) -> Result<(), OpenError> {
+pub(crate) fn refuse_unsafe_sidecars(path: &Path) -> Result<(), OpenError> {
     use std::os::unix::fs::MetadataExt;
     let euid = effective_uid();
     for suffix in SIDECAR_SUFFIXES {

@@ -54,7 +54,11 @@ fn identity(meta: &fs::Metadata) -> FileId {
 impl StoreDir {
     /// Opens the plain file `name` without following a link or waiting on a
     /// FIFO.
-    fn open_at(&self, name: &'static str, flags: libc::c_int) -> Result<fs::File, FilesError> {
+    pub(super) fn open_at(
+        &self,
+        name: &'static str,
+        flags: libc::c_int,
+    ) -> Result<fs::File, FilesError> {
         let c = cname(name);
         let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
         // SAFETY: valid fd and NUL-terminated name; the mode is passed as the
@@ -101,9 +105,7 @@ impl StoreDir {
     /// closed before this returns: closing it once SQLite has the file open
     /// would drop SQLite's locks.
     pub(in crate::history) fn create_staged(&self) -> Result<FileId, FilesError> {
-        if let (_, Some(name)) = self.unlink_staged()? {
-            return Err(FilesError::StagedLinked(name));
-        }
+        self.remove_staged()?;
         let file = self.open_at(STAGED, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
         // Whatever the umask left.
         file.set_permissions(fs::Permissions::from_mode(0o600))
@@ -150,13 +152,7 @@ impl StoreDir {
     /// Removes a staged store that will not be used. Best effort: what stays
     /// is removed by the next start.
     pub(in crate::history) fn discard_staged(&self) {
-        let removed = self.unlink_staged().and_then(|(any, _)| {
-            if any {
-                self.sync()?;
-            }
-            Ok(())
-        });
-        if let Err(error) = removed {
+        if let Err(error) = self.remove_staged() {
             tracing::warn!(%error, "a staged history store could not be removed");
         }
     }
@@ -286,8 +282,12 @@ pub(in crate::history) enum Fault {
     OutcomeUnknown,
     /// Syncing the directory after the rename fails.
     DirSync,
+    /// Syncing the directory after cleanup fails.
+    CleanupSync,
     /// Unlinking a staged name fails.
     StagedUnlink,
+    /// The staged journal unlink and the sync after partial cleanup both fail.
+    StagedUnlinkAndSync,
     /// The first try to record on the replaced store fails.
     FirstResume,
 }

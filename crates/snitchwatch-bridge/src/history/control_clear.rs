@@ -64,22 +64,12 @@ struct Checked {
 const LEFT_ALONE: &str = "history.db is not the store that was checked; it was left as it was \
     and recording stays off";
 
-/// A delete that failed past the rename: the rows are still on disk if the
-/// tombstone was not unlinked, otherwise only the settings are left.
-fn incomplete(tombstone_removed: bool, refused: &Refused) -> Refused {
-    if tombstone_removed {
-        Refused::Incomplete(format!("settings could not be removed: {refused}"))
-    } else {
-        Refused::DataLeft(format!("{refused}; recording stays off"))
-    }
-}
-
 /// A retry that could not finish a leftover: the rows are still on disk when
 /// the tombstone is, or when another link keeps them. Nothing here knows
 /// whether recording is on, so it says nothing about it.
 fn leftover_failed(location: &Location, e: FilesError) -> Refused {
     let tombstone = location.dir().join(super::control_files::TOMBSTONE);
-    if matches!(e, FilesError::Linked(_)) || tombstone.symlink_metadata().is_ok() {
+    if e.tombstone_linked() || tombstone.symlink_metadata().is_ok() {
         Refused::DataLeft(e.to_string())
     } else {
         files(e)
@@ -178,25 +168,28 @@ impl ControlGate {
             return self.clear_files(location, token, was_recording, observe);
         }
         // Once the store is out of place the user's request cannot be undone.
-        let reached = Cell::new((false, false));
-        let watch = |step: Step| {
-            let (renamed, unlinked) = reached.get();
-            reached.set((
-                renamed || step == Step::Renamed,
-                unlinked || step == Step::TombstoneRemoved,
-            ));
+        let reached = Cell::new(Step::Begin);
+        let watch = |step| {
+            reached.set(step);
             observe(step);
         };
         let done = previewed(location, token, false)
-            .and_then(|(dir, _)| dir.remove_store(&watch).map_err(files))
-            .and_then(|()| remove_settings(location));
+            .and_then(|(dir, _)| {
+                dir.remove_store(&watch)
+                    .map_err(|error| removal_failed(error, Kind::Delete, reached.get()))
+            })
+            .and_then(|()| {
+                remove_settings(location).map_err(|error| {
+                    Refused::Incomplete(format!("settings could not be removed: {error}"))
+                })
+            });
         match done {
-            Err(refused) if reached.get().0 => {
+            Err(refused) if reached.get() != Step::Begin => {
                 // Delete means off: settings were saved off (consent revoked)
                 // before anything closed, so keep them, respawn nothing and
                 // say what failed.
                 tracing::error!(%refused, "a delete failed after the store was removed");
-                Err(incomplete(reached.get().1, &refused))
+                Err(refused)
             }
             Err(refused) => Err(self.undo(location, changed, was_recording, refused)),
             ok => ok,
@@ -435,23 +428,41 @@ fn remove_settings(location: &Location) -> Result<(), Refused> {
         .map_err(files)
 }
 
-/// A clear that is not recording and keeps nothing: the store is removed.
-/// Past the rename its rows are still on disk if this fails.
+/// A clear with recording off and no rows to keep removes the store.
 fn remove_unrecorded(dir: &StoreDir, observe: &dyn Fn(Step)) -> Result<(), Refused> {
-    let renamed = Cell::new(false);
-    let removed = dir.remove_store(&|step| {
-        renamed.set(renamed.get() || step == Step::Renamed);
+    let reached = Cell::new(Step::Begin);
+    dir.remove_store(&|step| {
+        reached.set(step);
         observe(step);
-    });
-    removed.map_err(|e| {
-        let refused = files(e);
-        if renamed.get() {
-            tracing::error!(%refused, "a clear failed after the store was removed");
-            Refused::DataLeft(refused.to_string())
-        } else {
-            refused
-        }
     })
+    .map_err(|error| {
+        let refused = removal_failed(error, Kind::Clear, reached.get());
+        if reached.get() != Step::Begin {
+            tracing::error!(%refused, "a clear failed after the store was removed");
+        }
+        refused
+    })
+}
+
+fn removal_failed(error: FilesError, kind: Kind, reached: Step) -> Refused {
+    if reached == Step::Begin {
+        return files(error);
+    }
+    if error.tombstone_linked() || reached == Step::Renamed {
+        let recording = if kind == Kind::Delete {
+            "; recording stays off"
+        } else {
+            ""
+        };
+        return Refused::DataLeft(format!("{error}{recording}"));
+    }
+    if kind == Kind::Delete {
+        return Refused::Incomplete(error.to_string());
+    }
+    if error.unlink_not_durable() {
+        return Refused::ClearedNotDurable(error.to_string());
+    }
+    Refused::Unavailable(format!("history was cleared, but {error}"))
 }
 
 /// A clear that replaced the store while another name still keeps the old

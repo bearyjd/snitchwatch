@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::control::{Limits, Refused};
 use super::control_clear_tests::{feed_canary, rows, wait_rows};
-use super::control_files::Step;
+use super::control_files::{with_fault, Fault, Step};
 use super::control_leftover_tests::failed_delete_at;
 use super::control_staged_file_tests::{assert_no_staged, plant_all};
 use super::control_tests::{gate_rig, GateRig};
@@ -130,7 +130,9 @@ fn a_tombstone_that_cannot_be_scanned_beside_a_store_gets_no_token() {
         fs::write(dir.join(TOMBSTONE), [7u8; 4096]).unwrap();
     });
     assert!(
-        reason.contains("restart the bridge to finish removing it"),
+        reason.contains("then restart the bridge to retry removal")
+            && reason.contains("If removal keeps failing")
+            && reason.contains("remove the leftover by hand"),
         "{reason}"
     );
     // A second link: a restart removes only this name.
@@ -138,7 +140,7 @@ fn a_tombstone_that_cannot_be_scanned_beside_a_store_gets_no_token() {
         fs::write(dir.join(TOMBSTONE), b"old").unwrap();
         fs::hard_link(dir.join(TOMBSTONE), dir.join("other-name")).unwrap();
     });
-    assert!(reason.contains("another link may keep"), "{reason}");
+    assert!(reason.contains("Another link may keep"), "{reason}");
     // Not a plain file: a restart leaves it where it is.
     let not_plain: [fn(&std::path::Path); 2] = [
         |dir| fs::create_dir(dir.join(TOMBSTONE)).unwrap(),
@@ -152,15 +154,109 @@ fn a_tombstone_that_cannot_be_scanned_beside_a_store_gets_no_token() {
 }
 
 #[test]
+fn a_tombstone_without_a_live_store_reports_manual_removal_if_unsafe() {
+    let rig = gate_rig(Limits::default());
+    rig.gate.disable().unwrap();
+    let dir = rig.location.dir();
+    fs::remove_file(rig.location.db_path()).unwrap();
+    fs::create_dir(dir.join(TOMBSTONE)).unwrap();
+
+    let Err(Refused::Unavailable(reason)) = rig.gate.preview() else {
+        panic!("unsafe tombstone was accepted");
+    };
+    assert!(reason.contains(TOMBSTONE), "{reason}");
+    assert!(reason.contains("by hand"), "{reason}");
+    assert!(dir.join(TOMBSTONE).is_dir());
+}
+
+#[test]
+fn an_unsafe_tombstone_sidecar_is_reported_even_without_the_tombstone() {
+    let rig = gate_rig(Limits::default());
+    let dir = rig.location.dir();
+    let stray = dir.join("history.db.deleting-backup");
+    fs::write(&stray, b"keep").unwrap();
+    let sidecar = dir.join("history.db.deleting-wal");
+    std::os::unix::fs::symlink(&stray, &sidecar).unwrap();
+
+    let Err(Refused::Unavailable(reason)) = rig.gate.preview() else {
+        panic!("unsafe tombstone sidecar was accepted");
+    };
+    assert!(reason.contains("history.db.deleting-wal"), "{reason}");
+    assert!(reason.contains("by hand"), "{reason}");
+    assert!(sidecar.is_symlink());
+
+    fs::remove_file(&sidecar).unwrap();
+    let preview = rig.gate.preview().unwrap();
+    rig.gate.delete(preview.token).unwrap();
+    assert_eq!(fs::read(stray).unwrap(), b"keep");
+}
+
+#[test]
+fn tombstone_unlink_without_directory_sync_reports_the_durability_failure() {
+    for delete in [true, false] {
+        let rig = gate_rig(Limits::default());
+        feed_canary(&rig, 1);
+        wait_rows(&rig, 1);
+        if !delete {
+            rig.gate.disable().unwrap();
+        }
+        let token = rig.gate.preview().unwrap().token;
+        let result = with_fault(Fault::CleanupSync, || {
+            if delete {
+                rig.gate.delete(token)
+            } else {
+                rig.gate.clear(token)
+            }
+        });
+        let reason = match (&result, delete) {
+            (Err(Refused::Incomplete(reason)), true)
+            | (Err(Refused::ClearedNotDurable(reason)), false) => reason,
+            _ => panic!("{result:?}"),
+        };
+        assert!(
+            reason.contains("may reappear after a power loss"),
+            "{reason}"
+        );
+        assert!(!rig.location.dir().join(TOMBSTONE).exists());
+        assert!(!rig.location.db_path().exists());
+        assert!(rig.gate.slot().get().is_none());
+    }
+}
+
+#[test]
+fn retry_reports_the_remaining_link_even_if_the_cleanup_sync_fails() {
+    let (rig, _) = failed_delete_at(Step::Renamed);
+    let dir = rig.location.dir();
+    let linked = dir.join("other-name");
+    fs::hard_link(dir.join(TOMBSTONE), &linked).unwrap();
+    let token = rig.gate.preview().unwrap().token;
+    let result = with_fault(Fault::CleanupSync, || rig.gate.delete(token));
+    let Err(Refused::DataLeft(reason)) = &result else {
+        panic!("{result:?}");
+    };
+    assert!(reason.contains("another link"), "{reason}");
+    assert!(
+        reason.contains("may reappear after a power loss"),
+        "{reason}"
+    );
+    assert!(!dir.join(TOMBSTONE).exists());
+    assert!(linked.is_file());
+}
+
+#[test]
 fn a_retry_blocked_by_a_non_plain_tombstone_does_not_claim_recording_is_off() {
     let rig = gate_rig(Limits::default());
     feed_canary(&rig, 1);
     wait_rows(&rig, 1);
-    // No store, and a tombstone that is not a file: nothing can be scanned.
+    // Preview issued a retry token for a damaged leftover. At confirmation
+    // the leftover is a directory, which cleanup must refuse.
     let dir = rig.location.dir();
     fs::remove_file(rig.location.db_path()).unwrap();
-    fs::create_dir(dir.join(TOMBSTONE)).unwrap();
+    let tombstone = dir.join(TOMBSTONE);
+    fs::write(&tombstone, [7u8; 4096]).unwrap();
     let token = rig.gate.preview().unwrap().token;
+    fs::remove_file(&tombstone).unwrap();
+    fs::create_dir(&tombstone).unwrap();
     let result = rig.gate.delete(token);
     let Err(Refused::DataLeft(reason)) = &result else {
         panic!("{result:?}");
