@@ -1,14 +1,6 @@
 //! What a ping says the bridge never received (history PR 7): the lower bound
 //! `max(0, Δrule_hits - received)` and whether the daemon's counters reset.
 
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
-use std::time::Duration;
-
-use crate::history::capture::{Capture, CaptureConfig};
-use crate::history::durable::tests::{rig, Rig};
-use crate::history::ledger::{read_gaps, Gap, GapCause};
-
 use super::*;
 use snitchwatch_proto::protocol::{Event, Rule};
 
@@ -117,46 +109,8 @@ fn restored() -> RuleHits {
     hits
 }
 
-fn persisted_upstream_gaps(losses: &[UpstreamLoss]) -> Vec<Gap> {
-    let Rig {
-        _root,
-        location,
-        engine,
-        clock,
-        registry,
-        ..
-    } = rig(T1 + 500);
-    let mut config = CaptureConfig::for_budget(engine.budget());
-    config.heartbeat_every = Duration::from_secs(3600);
-    let capture = Capture::spawn(engine, Arc::new(registry), config).unwrap();
-    for loss in losses {
-        clock.store(loss.at_ms.unwrap(), Ordering::SeqCst);
-        capture.observe_upstream_loss(*loss);
-    }
-    clock.store(T2 + 100, Ordering::SeqCst);
-    capture.shutdown();
-    let db = rusqlite::Connection::open(location.db_path()).unwrap();
-    read_gaps(&db)
-        .unwrap()
-        .into_iter()
-        .filter(|gap| gap.cause == GapCause::UpstreamLoss)
-        .collect()
-}
-
 #[test]
-fn a_fast_daemon_replacement_leaves_one_uncertain_loss_in_history() {
-    let mut hits = RuleHits::default();
-    let (_, first) = hits.record_with_loss(&events(10), 3, 10, T1 + 500, |_| true);
-    let (_, loss) = hits.record_with_loss(&events(20), 4, 20, T2, |_| true);
-    assert_eq!((loss.missing, loss.restarted), (0, true));
-    let gaps = persisted_upstream_gaps(&[first, loss]);
-    assert_eq!(gaps.len(), 1, "{gaps:?}");
-    assert_eq!(gaps[0].count, 1);
-    assert!(gaps[0].is_uncertain());
-}
-
-#[test]
-fn the_first_ping_uses_the_restored_baseline_and_persists_the_missing_count() {
+fn the_first_ping_uses_the_restored_baseline_once() {
     let mut hits = restored();
     let (_, loss) = hits.record_with_loss(&events(3), 3_605, 108, T2, |_| true);
     assert_eq!(
@@ -169,10 +123,6 @@ fn the_first_ping_uses_the_restored_baseline_and_persists_the_missing_count() {
             observation: Some(1),
         }
     );
-    let gaps = persisted_upstream_gaps(&[loss]);
-    assert_eq!(gaps.len(), 1, "{gaps:?}");
-    assert_eq!(gaps[0].count, 5);
-    assert!(gaps[0].end_ms >= T2);
     let (_, next) = hits.record_with_loss(&events(1), 3_606, 109, T2 + 1_000, |_| true);
     assert_eq!(next.missing, 0, "the restored deficit is emitted once");
 }

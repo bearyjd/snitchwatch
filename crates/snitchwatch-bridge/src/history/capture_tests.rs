@@ -8,9 +8,12 @@ use std::sync::Arc;
 use rusqlite::Connection as Db;
 use snitchwatch_proto::protocol::{Connection, Event, Operator, Rule};
 
+use crate::cache::rule_hits::{DaemonBaseline, RuleHits, Saved, UpstreamLoss};
+
 use super::super::admission::AdmissionConfig;
 use super::super::budget::Budget;
 use super::super::durable::tests::{engine_at, manual_clock};
+use super::super::ledger::{read_gaps, Gap, GapCause};
 use super::super::pins::PinRegistry;
 use super::super::record::{Action, AnsweredBy};
 use super::super::test_support::{state_dir, tempdir};
@@ -311,6 +314,59 @@ fn rig_with(tweak: impl FnOnce(CaptureConfig) -> CaptureConfig) -> Rig {
 
 fn rig() -> Rig {
     rig_with(|c| c)
+}
+
+fn persisted_upstream_gaps(losses: &[UpstreamLoss]) -> Vec<Gap> {
+    let rig = rig();
+    for loss in losses {
+        rig.clock.store(loss.at_ms.unwrap(), Ordering::SeqCst);
+        rig.capture.observe_upstream_loss(*loss);
+    }
+    rig.clock.fetch_add(100, Ordering::SeqCst);
+    let done = rig.finish();
+    let db = Db::open(done.location.db_path()).unwrap();
+    read_gaps(&db)
+        .unwrap()
+        .into_iter()
+        .filter(|gap| gap.cause == GapCause::UpstreamLoss)
+        .collect()
+}
+
+#[test]
+fn a_fast_daemon_replacement_leaves_one_uncertain_loss_in_history() {
+    let mut hits = RuleHits::default();
+    let (_, first) = hits.record_with_loss(&[], 3, 10, 10_500, |_| true);
+    let delivered = vec![Event::default(); 20];
+    let (_, loss) = hits.record_with_loss(&delivered, 4, 20, 15_000, |_| true);
+    let gaps = persisted_upstream_gaps(&[first, loss]);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps[0].count, 1);
+    assert!(gaps[0].is_uncertain());
+}
+
+#[test]
+fn the_first_ping_persists_missing_events_from_the_restored_baseline() {
+    let mut hits = RuleHits::default();
+    hits.trust_daemon_counters(true);
+    hits.restore(
+        Saved {
+            since_unix_ms: 2_000,
+            daemon: Some(DaemonBaseline {
+                ping_unix_ms: 10_000,
+                uptime: 8,
+                rule_hits: 100,
+            }),
+            ..Saved::default()
+        },
+        11_000,
+    );
+    let delivered = vec![Event::default(); 3];
+    let (_, loss) = hits.record_with_loss(&delivered, 13, 108, 15_000, |_| true);
+    assert_eq!(loss.missing, 5);
+    let gaps = persisted_upstream_gaps(&[loss]);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps[0].count, 5);
+    assert!(gaps[0].end_ms >= 15_000);
 }
 
 #[derive(Debug)]
