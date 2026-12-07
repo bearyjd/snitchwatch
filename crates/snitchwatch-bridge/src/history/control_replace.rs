@@ -86,11 +86,6 @@ impl StoreDir {
         Ok(Some((id, st.st_nlink)))
     }
 
-    /// Whether `history.db` is the plain file `id`.
-    pub(in crate::history) fn is_live(&self, id: FileId) -> bool {
-        matches!(self.file_at(DB_FILE), Ok(Some((found, _))) if found == id)
-    }
-
     /// Whether something other than the `checked` store has taken the live
     /// name. What cannot be looked at, or is not a plain file, counts.
     pub(in crate::history) fn taken_by_another(&self, checked: Option<FileId>) -> bool {
@@ -177,18 +172,10 @@ impl StoreDir {
         confirm: &dyn Fn() -> Result<(), FilesError>,
         observe: &dyn Fn(Step),
     ) -> Result<Replaced, FilesError> {
-        // Checked immediately before the rename: a journal left beside either
-        // file would be applied to the new store and corrupt it.
-        for name in SIDECARS.into_iter().chain(STAGED_SIDECARS) {
-            if self.require_plain(name)? {
-                return Err(FilesError::Sidecar(name));
-            }
-        }
-        if self.plain(TOMBSTONE)?.is_some() {
-            return Err(FilesError::Sidecar(TOMBSTONE));
-        }
-        self.require_staged(id)?;
+        self.require_ready_to_replace(id)?;
         confirm()?;
+        // The SQLite read-back can take time. Recheck before the rename.
+        self.require_ready_to_replace(id)?;
         // Last before the rename: only the file that was rechecked may go.
         let linked = match checked {
             None => false,
@@ -223,6 +210,19 @@ impl StoreDir {
                 reason: e.to_string(),
             },
         })
+    }
+
+    fn require_ready_to_replace(&self, id: FileId) -> Result<(), FilesError> {
+        // A journal left beside either file could be applied to the new store.
+        for name in SIDECARS.into_iter().chain(STAGED_SIDECARS) {
+            if self.require_plain(name)? {
+                return Err(FilesError::Sidecar(name));
+            }
+        }
+        if self.plain(TOMBSTONE)?.is_some() {
+            return Err(FilesError::Sidecar(TOMBSTONE));
+        }
+        self.require_staged(id)
     }
 
     fn rename_staged(&self, had_store: bool) -> io::Result<()> {

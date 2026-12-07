@@ -195,14 +195,22 @@ fn clear_then_spoil(spoil: impl Fn(&std::path::Path)) -> (GateRig, Result<(), Re
 }
 
 /// The clear happened; what it kept can no longer be vouched for.
-fn assert_changed_afterwards(rig: &GateRig, result: &Result<(), Refused>, case: &str) {
+fn assert_unconfirmed_afterwards(
+    rig: &GateRig,
+    result: &Result<(), Refused>,
+    case: &str,
+    detail: &str,
+) {
     let Err(Refused::Unavailable(reason)) = result else {
         panic!("{case}: {result:?}");
     };
     assert!(reason.contains("history was cleared"), "{case}: {reason}");
-    assert!(reason.contains("changed afterwards"), "{case}: {reason}");
+    assert!(reason.contains(detail), "{case}: {reason}");
     assert!(reason.contains("recording stays off"), "{case}: {reason}");
-    assert!(!reason.contains("were kept"), "{case}: {reason}");
+    assert!(
+        !reason.contains("rows accepted since the preview"),
+        "{case}: {reason}"
+    );
     assert!(rig.gate.slot().get().is_none(), "{case}");
 }
 
@@ -212,7 +220,7 @@ fn a_new_store_destroyed_after_the_replace_claims_no_kept_rows() {
     let (rig, result) = clear_then_spoil(|path| {
         fs::write(path, vec![b'x'; 4096]).unwrap();
     });
-    assert_changed_afterwards(&rig, &result, "destroyed");
+    assert_unconfirmed_afterwards(&rig, &result, "destroyed", "could not verify");
 }
 
 #[test]
@@ -225,7 +233,7 @@ fn another_store_under_the_name_after_the_replace_claims_no_kept_rows() {
         fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o500)).unwrap();
     });
     chmod(&rig, 0o700);
-    assert_changed_afterwards(&rig, &result, "another file");
+    assert_unconfirmed_afterwards(&rig, &result, "another file", "changed afterwards");
 }
 
 #[test]
@@ -237,5 +245,5 @@ fn a_kept_row_removed_after_the_replace_is_not_claimed() {
         fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o500)).unwrap();
     });
     chmod(&rig, 0o700);
-    assert_changed_afterwards(&rig, &result, "rows removed");
+    assert_unconfirmed_afterwards(&rig, &result, "rows removed", "changed afterwards");
 }

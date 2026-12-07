@@ -317,6 +317,32 @@ fn recording_that_cannot_resume_after_the_replace_says_the_history_was_cleared()
 }
 
 #[test]
+fn a_failed_read_back_does_not_report_that_the_cleared_store_changed() {
+    let (rig, token) = previewed_with_one_to_carry();
+    let lock = std::cell::RefCell::new(None);
+    let result = rig.gate.clear_observed(token, &|at| {
+        if at == Step::Replaced {
+            let conn = rusqlite::Connection::open(rig.location.db_path()).unwrap();
+            conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            lock.replace(Some(conn));
+            chmod(&rig, 0o500);
+        }
+    });
+    drop(lock);
+    chmod(&rig, 0o700);
+
+    let Err(Refused::Unavailable(reason)) = &result else {
+        panic!("{result:?}");
+    };
+    assert!(reason.contains("history was cleared"), "{reason}");
+    assert!(reason.contains("could not verify"), "{reason}");
+    assert!(!reason.contains("changed"), "{reason}");
+    assert!(reason.contains("recording stays off"), "{reason}");
+    assert!(rig.gate.slot().get().is_none());
+    assert_replaced(&rig);
+}
+
+#[test]
 fn recording_resumes_on_a_second_try_when_the_first_fails() {
     let (rig, token) = previewed_with_one_to_carry();
     with_fault(Fault::FirstResume, || rig.gate.clear(token)).unwrap();

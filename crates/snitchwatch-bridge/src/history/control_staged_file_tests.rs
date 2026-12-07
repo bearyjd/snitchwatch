@@ -57,6 +57,42 @@ fn disabled_store() -> GateRig {
 }
 
 #[test]
+fn replacement_rechecks_staged_identity_and_sidecars_after_confirmation() {
+    const SIDE_CARS: [&str; 2] = ["history.db-journal", "history.db.new-journal"];
+    for changed in [STAGED[0], SIDE_CARS[0], SIDE_CARS[1]] {
+        let rig = disabled_store();
+        let path = rig.location.dir();
+        let before = fs::read(rig.location.db_path()).unwrap();
+        let dir = open(path);
+        let checked = dir.file_at("history.db").unwrap().map(|(id, _)| id);
+        let staged = dir.create_staged().unwrap();
+        let result = dir.replace_store(
+            staged,
+            checked,
+            &|| {
+                let sentinel = path.join("sentinel");
+                fs::write(&sentinel, CANARY).unwrap();
+                fs::rename(sentinel, path.join(changed)).unwrap();
+                Ok(())
+            },
+            &|step| assert_ne!(step, Step::Replaced),
+        );
+        match changed {
+            name if name == STAGED[0] => {
+                assert!(matches!(result, Err(FilesError::NotStaged(name)) if name == changed));
+            }
+            _ => assert!(matches!(result, Err(FilesError::Sidecar(name)) if name == changed)),
+        }
+        assert_eq!(
+            fs::read(rig.location.db_path()).unwrap(),
+            before,
+            "{changed}"
+        );
+        assert_eq!(fs::read_to_string(path.join(changed)).unwrap(), CANARY);
+    }
+}
+
+#[test]
 fn a_start_removes_a_leftover_staged_store_and_leaves_the_store_alone() {
     let GateRig {
         root: _root,

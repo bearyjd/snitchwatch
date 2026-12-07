@@ -371,12 +371,25 @@ fn not_resumed(location: &Location, new: NewStore<'_>, reason: String) -> Refuse
                 .ok()
         });
     let kept = new.kept;
-    if new.dir.is_live(new.id) && held.map(usize::try_from) == Some(Ok(kept)) {
-        return Refused::ClearedNotResumed { kept, reason };
-    }
+    let changed = match new.dir.file_at(DB_FILE) {
+        Ok(Some((id, _))) if id == new.id => match held {
+            Some(rows) if usize::try_from(rows) == Ok(kept) => {
+                return Refused::ClearedNotResumed { kept, reason };
+            }
+            Some(_) => true,
+            None => false,
+        },
+        Ok(_) | Err(FilesError::NotPlain(_)) => true,
+        Err(_) => false,
+    };
+    let detail = if changed {
+        format!("{DB_FILE} changed afterwards")
+    } else {
+        "the bridge could not verify which rows were kept".into()
+    };
     Refused::Unavailable(format!(
-        "history was cleared, but {DB_FILE} changed afterwards; recording could not be \
-         resumed: {reason}; recording stays off"
+        "history was cleared, but {detail}; recording could not be resumed: {reason}; \
+         recording stays off"
     ))
 }
 
