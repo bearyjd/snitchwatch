@@ -18,7 +18,7 @@ separately built Flatpak to ship to users.
 - A Host Firewall page inspects firewalld zones, bindings, services, ports, rich rules, and policies.
   Compare Live and Saved settings, then preview and apply a single zone-scoped service or port edit.
   Snitchwatch rechecks the preview before writing and reads the result back from firewalld. Live inspection
-  remains available on its own. Opening Saved settings can prompt for administrator approval.
+  remains available on its own. Loading Saved settings can prompt for administrator approval.
   [#452](https://github.com/bearyjd/snitchwatch/pull/452)
 
 ### Connection history

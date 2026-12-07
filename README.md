@@ -128,10 +128,11 @@ Kirigami shell" below). The earlier Tauri shell was retired in #379.
 On current source builds, open **Host Firewall** from the navigation drawer to
 inspect firewalld zones, their interface and source assignments, and configured
 services, ports, rules and policies. **Live** is the configuration firewalld
-currently uses. **Saved** is its on-disk configuration. You can preview and
-confirm adding or removing a service or port in the selected zone and scope.
-Firewalld can prompt for administrator authorization. Saved edits take effect
-when firewalld loads that configuration.
+currently uses. Select **Load Saved** to read the on-disk configuration. You can
+preview and confirm adding or removing a service or port in the selected zone
+and scope. Firewalld can prompt for administrator authorization when loading
+Saved settings or applying changes. Saved edits take effect when firewalld
+loads that configuration.
 
 ### Connection history
 
