@@ -6,11 +6,13 @@
 //! only when it **finishes**, after the events it carried are queued: a crash
 //! in between must still find the earlier guard holding the watermark.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::capture::{Capture, Shared};
+use super::control::CaptureSlot;
 use super::gaps::PingBegun;
 use crate::cache::rule_hits::UpstreamLoss;
+use crate::daemon_liveness::Reachability;
 
 /// One ping between [`Capture::begin_ping`] and [`PingTicket::finish`]. A
 /// ticket dropped unfinished (the handler was cancelled) finishes itself,
@@ -50,7 +52,7 @@ impl Capture {
     }
 
     /// Recheck the watchdog's down sample under the lock that begins pings.
-    pub(crate) fn daemon_down_if(&self, still_down: impl FnOnce() -> bool) -> bool {
+    fn daemon_down_if(&self, still_down: impl FnOnce() -> bool) -> bool {
         self.shared.with_losses(|losses, registry| {
             if !still_down() {
                 return false;
@@ -83,5 +85,57 @@ impl Capture {
     /// events to wait for. In memory only.
     pub fn observe_upstream_loss(&self, loss: UpstreamLoss) {
         self.begin_ping(loss, 0).finish();
+    }
+}
+
+impl CaptureSlot {
+    pub(crate) fn watch_daemon_outages(self) -> OutageWatch {
+        OutageWatch::new(self)
+    }
+}
+
+pub(crate) struct OutageWatch {
+    slot: CaptureSlot,
+    /// An outage can open a gap after the watchdog has seen real activity.
+    seen_up: bool,
+    /// The capture that accepted the down edge for the current outage.
+    down_capture: Weak<Capture>,
+}
+
+impl OutageWatch {
+    fn new(slot: CaptureSlot) -> Self {
+        Self {
+            slot,
+            seen_up: false,
+            down_capture: Weak::new(),
+        }
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        reachability: Reachability,
+        still_down: impl FnOnce() -> bool,
+    ) {
+        if reachability != Reachability::Down {
+            self.seen_up |= reachability == Reachability::Up;
+            let previous = std::mem::take(&mut self.down_capture);
+            if let Some(capture) = previous.upgrade() {
+                if self
+                    .slot
+                    .get()
+                    .is_some_and(|current| Arc::ptr_eq(&capture, &current))
+                {
+                    capture.daemon_up();
+                }
+            }
+        } else if self.seen_up {
+            let Some(capture) = self.slot.get() else {
+                return;
+            };
+            let current = Arc::downgrade(&capture);
+            if !current.ptr_eq(&self.down_capture) && capture.daemon_down_if(still_down) {
+                self.down_capture = current;
+            }
+        }
     }
 }

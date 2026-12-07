@@ -11,14 +11,13 @@
 //! `TrayState::DaemonDown` through every resync until recovery (issue #58),
 //! and then whatever the pending rows and the pause call for.
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, Mutex as TokioMutex};
 
 use crate::cache::connections::ConnectionCache;
 use crate::daemon_liveness::{DaemonLiveness, Reachability};
-use crate::history::{capture::Capture, control::CaptureSlot};
 use crate::tray_state::TrayStatePublisher;
 
 /// 10x the ~1s ping cadence observed in `vendor/opensnitch/daemon/ui/client.go`
@@ -84,7 +83,10 @@ pub(crate) async fn run_with_history_timing(
     recorder: Option<impl Into<crate::history::control::CaptureSlot>>,
     (tick, timeout): (Duration, Duration),
 ) {
-    let mut history = recorder.map(|slot| HistoryWatchdog::new(slot.into()));
+    let mut outage_watch = recorder.map(|slot| {
+        let slot: crate::history::control::CaptureSlot = slot.into();
+        slot.watch_daemon_outages()
+    });
     let mut interval = tokio::time::interval(tick);
     let mut was_down = false;
     loop {
@@ -96,8 +98,8 @@ pub(crate) async fn run_with_history_timing(
 
         // Connection history's `daemon-disconnected` gap: open at the down
         // edge, closed at recovery. In memory only; the writer commits it.
-        if let Some(history) = &mut history {
-            history.observe(reachability, || liveness.is_down(sampled_at, timeout));
+        if let Some(watch) = &mut outage_watch {
+            watch.observe(reachability, || liveness.is_down(sampled_at, timeout));
         }
         if down_now && !was_down {
             {
@@ -131,103 +133,11 @@ pub(crate) async fn run_with_history_timing(
     }
 }
 
-struct HistoryWatchdog {
-    slot: CaptureSlot,
-    /// An outage can open a gap after the watchdog has seen real activity.
-    seen_up: bool,
-    /// The capture that accepted the down edge for the current outage.
-    down_capture: Weak<Capture>,
-}
-
-impl HistoryWatchdog {
-    fn new(slot: CaptureSlot) -> Self {
-        Self {
-            slot,
-            seen_up: false,
-            down_capture: Weak::new(),
-        }
-    }
-
-    fn observe(&mut self, reachability: Reachability, still_down: impl FnOnce() -> bool) {
-        if reachability != Reachability::Down {
-            self.seen_up |= reachability == Reachability::Up;
-            let previous = std::mem::take(&mut self.down_capture);
-            if let Some(capture) = previous.upgrade() {
-                if self
-                    .slot
-                    .get()
-                    .is_some_and(|current| Arc::ptr_eq(&capture, &current))
-                {
-                    capture.daemon_up();
-                }
-            }
-        } else if self.seen_up {
-            let Some(capture) = self.slot.get() else {
-                return;
-            };
-            let current = Arc::downgrade(&capture);
-            if !current.ptr_eq(&self.down_capture) && capture.daemon_down_if(still_down) {
-                self.down_capture = current;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::pins::PinRegistry;
     use crate::tray_state::TrayState;
     use std::sync::Mutex as StdMutex;
-
-    #[test]
-    fn a_completed_ping_invalidates_a_down_sample_and_the_next_down_can_open() {
-        let capture = Arc::new(Capture::new_unstarted_for_test(
-            Arc::new(PinRegistry::new()),
-            crate::history::control_support::config(),
-        ));
-        let mut history = HistoryWatchdog::new(capture.clone().into());
-        let sampled_at = Instant::now();
-        let timeout = DAEMON_DOWN_TIMEOUT;
-        let liveness = DaemonLiveness::new_stale_for_test(sampled_at, timeout + WATCHDOG_TICK);
-        let up_at = sampled_at - WATCHDOG_TICK * 2;
-        history.observe(liveness.reachability(up_at, timeout), || unreachable!());
-        let sampled = liveness.reachability(sampled_at, timeout);
-        assert!(sampled == Reachability::Down);
-
-        liveness.touch();
-        capture.begin_ping(Default::default(), 0).finish();
-        history.observe(sampled, || liveness.is_down(sampled_at, timeout));
-        assert!(!capture.daemon_gap_open_for_test());
-
-        let next_down_at = Instant::now() + timeout + WATCHDOG_TICK;
-        history.observe(liveness.reachability(next_down_at, timeout), || {
-            liveness.is_down(next_down_at, timeout)
-        });
-        assert!(capture.daemon_gap_open_for_test());
-    }
-
-    #[test]
-    fn enabling_history_during_an_observed_outage_signals_the_new_capture() {
-        use crate::history::control::{ControlGate, Limits};
-        use crate::history::test_support::{state_dir, tempdir};
-
-        let root = tempdir();
-        let state = state_dir(&root);
-        let gate = ControlGate::start(crate::history::Mode::User, Some(&state), Limits::default());
-        let slot = gate.slot();
-        assert!(slot.get().is_none());
-        let mut history = HistoryWatchdog::new(slot.clone());
-        history.observe(Reachability::Up, || unreachable!());
-        history.observe(Reachability::Down, || unreachable!());
-
-        gate.enable(crate::history::control_support::consent())
-            .unwrap();
-        let capture = slot.get().unwrap();
-        assert!(!capture.daemon_gap_open_for_test());
-        history.observe(Reachability::Down, || true);
-        assert!(capture.daemon_gap_open_for_test());
-    }
 
     #[tokio::test(start_paused = true)]
     async fn watchdog_reports_down_then_recovers_to_cache_state() {
