@@ -284,6 +284,7 @@ fn lost(missing: u64, restarted: bool, since_ms: i64) -> UpstreamLoss {
         restarted,
         since_ms: Some(since_ms),
         at_ms: None,
+        observation: None,
     }
 }
 
@@ -407,6 +408,7 @@ fn an_upstream_loss_after_an_outage_starts_where_the_daemon_came_back() {
             restarted: false,
             since_ms: Some(1000),
             at_ms: Some(4500),
+            observation: None,
         };
         locked(&losses).upstream_loss(&rig.registry, first_ping);
         rig.set(5000);

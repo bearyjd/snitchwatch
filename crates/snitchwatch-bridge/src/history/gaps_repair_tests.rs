@@ -28,6 +28,7 @@ fn ping(missing: u64, since: Option<i64>, at: i64) -> UpstreamLoss {
         restarted: false,
         since_ms: since,
         at_ms: Some(at),
+        observation: None,
     }
 }
 
@@ -525,6 +526,70 @@ fn guards_do_not_pile_up_behind_pings_with_an_unmatched_since() {
     assert_eq!(rig.registry.len(), 0, "close releases every guard");
 }
 
+#[test]
+fn overlapping_pings_after_a_clock_rewind_let_the_watermark_advance() {
+    let mut rig = rig(4000);
+    rig.engine
+        .begin_session(&rig.registry, &rig.limits)
+        .unwrap();
+    let (losses, mut clock) = (losses(), ClockWatch::new());
+    locked(&losses).upstream_loss(&rig.registry, ping(0, None, 4000));
+
+    // A captured its timestamp at 5000. After the rewind, B begins first.
+    rig.set(2000);
+    let b = locked(&losses).begin_ping(&rig.registry, ping(0, Some(5000), 2000), 0);
+    rig.set(2100);
+    let a = locked(&losses).begin_ping(&rig.registry, ping(0, Some(4000), 5000), 0);
+    locked(&losses).finish_ping(&rig.registry, b);
+    rig.set(2200);
+    beat_ok(&mut rig, &losses, &mut clock, 0);
+    assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(2000));
+
+    locked(&losses).finish_ping(&rig.registry, a);
+    rig.set(3000);
+    locked(&losses).upstream_loss(&rig.registry, ping(0, Some(2000), 3000));
+    beat_ok(&mut rig, &losses, &mut clock, 800);
+    assert_eq!(rig.registry.len(), 1);
+    assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(3000));
+}
+
+#[test]
+fn the_latest_observed_ping_keeps_its_guard_when_handlers_begin_in_reverse_order() {
+    for (a_at, b_at) in [(2000, 3000), (5000, 2000)] {
+        let mut rig = rig(1000);
+        rig.engine
+            .begin_session(&rig.registry, &rig.limits)
+            .unwrap();
+        let mut hits = crate::cache::rule_hits::RuleHits::default();
+        let mut losses = Losses::new();
+        let (_, first) = hits.record_with_loss(&[], 1, 0, 1000, |_| true);
+        losses.upstream_loss(&rig.registry, first);
+
+        let (_, a_loss) = hits.record_with_loss(&[], 2, 0, a_at, |_| true);
+        let (_, b_loss) = hits.record_with_loss(&[], 3, 0, b_at, |_| true);
+        rig.set(b_at);
+        let b = losses.begin_ping(&rig.registry, b_loss, 0);
+        rig.set(b_at + 100);
+        let a = losses.begin_ping(&rig.registry, a_loss, 0);
+        losses.finish_ping(&rig.registry, b);
+        rig.engine.heartbeat(&rig.registry).unwrap();
+        assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(1000));
+
+        losses.finish_ping(&rig.registry, a);
+
+        rig.set(b_at + 200);
+        rig.engine.heartbeat(&rig.registry).unwrap();
+        assert_eq!(rig.registry.len(), 1, "A={a_at}, B={b_at}");
+        assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(b_at));
+
+        let (_, c_loss) = hits.record_with_loss(&[], 4, 3, b_at + 200, |_| true);
+        let c = losses.begin_ping(&rig.registry, c_loss, 0);
+        let previous = c.previous.as_ref().expect("C must take B's exact guard");
+        assert_eq!(rig.registry.arrival_of(previous), Some(b_at));
+        losses.finish_ping(&rig.registry, c);
+    }
+}
+
 /// L2: the watchdog's up edge after a ping already closed the outage leaves
 /// no `back_at` behind to split the next ping's loss.
 #[test]
@@ -616,4 +681,52 @@ fn the_next_ping_leaves_a_ping_in_flights_only_pin() {
     assert_covered(&after, 1000, 3500, "a crash before A queued its events");
     locked(&losses).finish_ping(&rig.registry, a);
     assert_eq!(rig.registry.len(), 1, "then only B's guard remains");
+}
+
+#[test]
+fn loss_after_an_in_flight_ping_keeps_its_own_predecessor_pin_until_commit() {
+    let mut rig = rig(1000);
+    rig.engine
+        .begin_session(&rig.registry, &rig.limits)
+        .unwrap();
+    let (losses, mut clock) = (losses(), ClockWatch::new());
+    // A's exact lookup key is 1500, but its pin is at the earlier arrival.
+    let a = locked(&losses).begin_ping(&rig.registry, ping(0, None, 1500), 0);
+    rig.set(2000);
+    locked(&losses).upstream_loss(&rig.registry, ping(3, Some(1500), 2000));
+    rig.engine.heartbeat(&rig.registry).unwrap();
+    assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(1000));
+    assert!(rows(&rig).is_empty());
+
+    locked(&losses).finish_ping(&rig.registry, a);
+    rig.set(3000);
+    rig.engine.fault_before_commit_for_test(fail_nth(0));
+    assert!(beat(
+        &mut rig.engine,
+        &rig.registry,
+        &rig.limits,
+        &losses,
+        &mut clock,
+        0,
+    )
+    .is_err());
+    assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(1000));
+    assert!(rows(&rig).is_empty());
+
+    rig.set(4000);
+    beat_ok(&mut rig, &losses, &mut clock, 1000);
+    assert_eq!(read_watermark(rig.engine.connection()).unwrap(), Some(2000));
+    assert_eq!(rig.registry.len(), 1);
+    assert_eq!(
+        rows(&rig),
+        [Gap {
+            start_ms: 1000,
+            end_ms: 4000,
+            start_exact: false,
+            cause: GapCause::UpstreamLoss,
+            count: 3,
+        }]
+    );
+    let after = rows_after_a_crash(&rig, 4500);
+    assert_covered(&after, 1000, 4500, "committed loss and crash recovery");
 }

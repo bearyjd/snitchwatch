@@ -89,6 +89,7 @@ fn crash_child() {
                     restarted: false,
                     since_ms: None,
                     at_ms: Some(1500),
+                    observation: None,
                 },
             );
             ms.store(2000, std::sync::atomic::Ordering::SeqCst);
@@ -99,6 +100,7 @@ fn crash_child() {
                     restarted: false,
                     since_ms: Some(1500),
                     at_ms: Some(2000),
+                    observation: None,
                 },
             );
             _held_pin = None;
