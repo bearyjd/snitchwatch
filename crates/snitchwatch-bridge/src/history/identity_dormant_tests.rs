@@ -1,6 +1,5 @@
-//! PR 4a stays dormant: the identity functions are called nowhere outside
-//! their own module and tests, so a bridge started without history enabled
-//! never builds one (the no-`history/`-directory half is `tests.rs`,
+//! History identities are built by capture and the authenticated evidence
+//! reader, with no use outside their explicitly listed owners (the no-`history/`-directory half is `tests.rs`,
 //! `history_that_was_never_enabled_creates_nothing`).
 
 use std::fs;
@@ -15,13 +14,15 @@ const IDENTITY: [&str; 6] = [
     "RuleClass::of",
 ];
 
-const OWNERS: [&str; 9] = [
+const OWNERS: [&str; 11] = [
     "capture.rs",
     "capture_tests.rs",
     "hook_tests.rs",
     "snapshots.rs",
     "snapshots_tests.rs",
     "rule_identity.rs",
+    "reader_evidence.rs",
+    "reader_evidence_tests.rs",
     "rule_identity_fuzz_tests.rs",
     "rule_identity_tests.rs",
     "identity_dormant_tests.rs",

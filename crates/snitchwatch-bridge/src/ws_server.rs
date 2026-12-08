@@ -24,11 +24,11 @@ use crate::profiles::ProfilesManager;
 use crate::ws_messages::{ClientMessage, DaemonPolicy, ServerMessage};
 use anyhow::Context;
 use axum::{
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    Extension, Router,
     extract::State,
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
     response::IntoResponse,
     routing::get,
-    Extension, Router,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -78,6 +78,7 @@ pub struct WsServer {
     token: Token,
     handles: WsHandles,
     history_gate: Option<crate::history::control::ControlGate>,
+    history_rules: Option<crate::cache::rules::SharedRulesCache>,
 }
 
 impl WsServer {
@@ -87,6 +88,7 @@ impl WsServer {
             token,
             handles,
             history_gate: None,
+            history_rules: None,
         }
     }
 
@@ -96,6 +98,12 @@ impl WsServer {
         gate: Option<crate::history::control::ControlGate>,
     ) -> Self {
         self.history_gate = gate;
+        self
+    }
+
+    /// Supplies the daemon rule cache for a comparison with recorded history.
+    pub fn with_history_rules(mut self, rules: crate::cache::rules::SharedRulesCache) -> Self {
+        self.history_rules = Some(rules);
         self
     }
 
@@ -161,7 +169,7 @@ impl WsServer {
         info!(socket = ?self.socket_path, "WS+HTTP server starting");
         let (history_control, pending) = self
             .history_gate
-            .map(history_control::Service::channel)
+            .map(|gate| history_control::Service::channel(gate, self.history_rules))
             .unzip();
         let state = AppState {
             handles: self.handles,
@@ -267,6 +275,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
     let mut capabilities = crate::bridge_capabilities::advertised();
     if history_client.is_some() {
         capabilities.push(crate::bridge_capabilities::HISTORY_CONTROL_V1.to_owned());
+        capabilities.push(crate::bridge_capabilities::HISTORY_V1.to_owned());
     }
     let authenticated = ServerMessage::Authenticated { capabilities };
     if !send_frame(
@@ -351,7 +360,7 @@ async fn pump_authenticated<S, R>(
     handles: WsHandles,
     version_rx: watch::Receiver<Option<crate::daemon_config::DaemonVersion>>,
     peer_uid: Option<u32>,
-    history_client: Option<history_control::Connection>,
+    mut history_client: Option<history_control::Connection>,
 ) where
     S: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
@@ -372,10 +381,24 @@ async fn pump_authenticated<S, R>(
     // Stable while `_session` is held: the generation only advances when the
     // last authenticated session ends.
     let generation = handles.presence.current_generation();
+    let history_generation = history_client
+        .as_ref()
+        .map(history_control::Connection::generation);
+    let pages = history_client
+        .as_mut()
+        .and_then(history_control::Connection::take_pages);
     let outbound = async {
         let _guard = outbound_guard;
         let _export_guard = export_outbound_guard;
-        forward_outbound(sender, broadcast_rx, reply_rx, exports.clone()).await;
+        forward_outbound(
+            sender,
+            broadcast_rx,
+            reply_rx,
+            exports.clone(),
+            pages,
+            history_generation,
+        )
+        .await;
     };
     let inbound = async {
         let _guard = inbound_guard;
@@ -416,7 +439,14 @@ async fn pump_authenticated<S, R>(
                         // Never log submitted fields or decoder errors: a
                         // malformed ticket may otherwise appear in diagnostics.
                         warn!("client message rejected by protocol validation");
-                        if error.history_control {
+                        if error.history_api {
+                            if let Some(request_id) = error.request_id {
+                                let _ = reply_to.try_send(ServerMessage::HistoryResult {
+                                    request_id,
+                                    outcome: crate::ws_messages::HistoryOutcome::InvalidRequest,
+                                });
+                            }
+                        } else if error.history_control {
                             if let Some(request_id) = error.request_id {
                                 let _ = reply_to.try_send(ServerMessage::HistoryControlResult {
                                     request_id,
@@ -463,18 +493,39 @@ async fn forward_outbound<S>(
     mut broadcast_rx: broadcast::Receiver<ServerMessage>,
     mut reply_rx: mpsc::Receiver<ServerMessage>,
     exports: crate::analysis_export::ExportSession,
+    mut pages: Option<mpsc::Receiver<history_control::PendingPage>>,
+    history_generation: Option<std::sync::Arc<crate::history::lifecycle::Generation>>,
 ) where
     S: futures_util::Sink<Message> + Unpin,
 {
+    use crate::ws_messages::{HistoryControlToken, HistoryOutcome};
     use futures_util::SinkExt;
+
+    const HISTORY_SEND_SLICE: std::time::Duration = std::time::Duration::from_millis(250);
+
     let forward = async {
+        let mut observed = history_generation
+            .as_ref()
+            .map_or(0, |generation| generation.current());
         loop {
             let msg = tokio::select! {
+                current = async {
+                    let Some(generation) = &history_generation else {
+                        return std::future::pending().await;
+                    };
+                    generation.changed_from(observed).await;
+                    generation.current()
+                } => {
+                    observed = current;
+                    ServerMessage::HistoryInvalidated { generation: HistoryControlToken(current) }
+                }
                 received = broadcast_rx.recv() => match received {
                     Ok(ServerMessage::CuratedBroadOptInPrepared { .. }
                         | ServerMessage::CuratedDefaultsRequestResult { .. }
                         | ServerMessage::CacheSummaryExport { .. }
                         | ServerMessage::CacheSummaryExportRefused { .. }
+                        | ServerMessage::HistoryInvalidated { .. }
+                        | ServerMessage::HistoryResult { .. }
                         | ServerMessage::HistoryControlResult { .. }) => {
                         warn!("private response rejected from broadcast channel");
                         continue;
@@ -482,13 +533,43 @@ async fn forward_outbound<S>(
                     Ok(msg) => msg,
                     Err(_) => break,
                 },
-                Some(msg) = reply_rx.recv() => {
+                Some(mut msg) = reply_rx.recv() => {
                     if matches!(msg, ServerMessage::CacheSummaryExport { .. }) {
                         warn!("artifact rejected from generic reply channel");
                         continue;
                     }
+                    if let ServerMessage::HistoryResult { outcome, .. } = &mut msg {
+                        if let HistoryOutcome::Status { status } | HistoryOutcome::Updated { status } = outcome {
+                            if history_generation.as_ref().is_some_and(|generation| generation.current() != status.generation.0) {
+                                *outcome = HistoryOutcome::Superseded;
+                            }
+                        }
+                    }
                     msg
                 },
+                pending = history_control::receive_page(&mut pages) => {
+                    let Some(pending) = pending else { break; };
+                    let stale = pending.generation.current() != pending.expected;
+                    let cancelled = pending.cancel.is_cancelled() || pending.slot.overdue();
+                    if stale || cancelled {
+                        ServerMessage::HistoryResult {
+                            request_id: pending.request_id,
+                            outcome: if stale { HistoryOutcome::Superseded } else { HistoryOutcome::Cancelled },
+                        }
+                    } else {
+                        let Some(wire) = pending.slot.take() else { continue; };
+                        let deadline = pending.expires.min(tokio::time::Instant::now() + HISTORY_SEND_SLICE);
+                        let sent = tokio::select! {
+                            biased;
+                            _ = pending.cancel.cancelled() => false,
+                            _ = pending.generation.changed_from(pending.expected) => false,
+                            result = tokio::time::timeout_at(deadline,
+                                sender.send(Message::Text(wire.to_string()))) => matches!(result, Ok(Ok(()))),
+                        };
+                        if !sent { break; }
+                        continue;
+                    }
+                }
                 pending = exports.next_reply() => {
                     let Some(pending) = pending else { break; };
                     if !pending.is_current() { continue; }
@@ -514,7 +595,34 @@ async fn forward_outbound<S>(
                     continue;
                 }
             };
-            if sender.send(Message::Text(json)).await.is_err() {
+            let sent = match (&history_generation, &msg) {
+                (
+                    Some(generation),
+                    ServerMessage::HistoryResult {
+                        outcome:
+                            HistoryOutcome::Status { status } | HistoryOutcome::Updated { status },
+                        ..
+                    },
+                ) => {
+                    tokio::select! {
+                        biased;
+                        _ = generation.changed_from(status.generation.0) => false,
+                        result = tokio::time::timeout(HISTORY_SEND_SLICE, sender.send(Message::Text(json))) => matches!(result, Ok(Ok(()))),
+                    }
+                }
+                (
+                    _,
+                    ServerMessage::HistoryInvalidated { .. }
+                    | ServerMessage::HistoryResult { .. }
+                    | ServerMessage::HistoryControlResult { .. },
+                ) => matches!(
+                    tokio::time::timeout(HISTORY_SEND_SLICE, sender.send(Message::Text(json)))
+                        .await,
+                    Ok(Ok(()))
+                ),
+                _ => sender.send(Message::Text(json)).await.is_ok(),
+            };
+            if !sent {
                 break;
             }
         }

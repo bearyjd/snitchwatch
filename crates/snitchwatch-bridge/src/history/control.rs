@@ -30,7 +30,7 @@ use super::lifecycle::{AcceptanceSeq, Generation};
 use super::pins::PinRegistry;
 use super::reader_registry::{ControlGuard, ReaderRegistry};
 use super::writer::Engine;
-use super::{load_state, locate, open_store, settings, Location, Mode, Settings, State};
+use super::{Location, Mode, Settings, State, load_state, locate, open_store, settings};
 
 /// Why a control operation did nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -43,6 +43,8 @@ pub enum Refused {
     Unavailable(String),
     #[error("settings could not be saved: {0}")]
     Settings(String),
+    #[error("retention reduction needs scoped eviction")]
+    RetentionNeedsEviction,
     /// The token is unknown, expired, from another connection or generation,
     /// or the connection has closed.
     #[error("the preview is no longer valid; preview again")]
@@ -355,7 +357,7 @@ impl ControlGate {
                     Ok(None) => {
                         return Err(Refused::Unavailable(
                             "history has never been enabled; nothing to change".into(),
-                        ))
+                        ));
                     }
                     Err(reason) => return Err(Refused::Unavailable(reason)),
                 }
@@ -424,6 +426,52 @@ impl ControlGate {
             self.0.slot.set(None);
             capture.quiesce_writer(true);
         }
+        drop(guard);
+        Ok(())
+    }
+    /// Persist a retention adjustment without silently discarding existing
+    /// history. A reduction on a store with data requires the scoped eviction
+    /// transaction; refuse it before changing settings or closing admission.
+    pub(crate) fn update_retention(&self, days: u16, budget_mib: u16) -> Result<(), Refused> {
+        let _op = self.begin()?;
+        let location = self.owned_location()?;
+        let Some(prior) = settings::load_read_only(&location)
+            .map_err(|error| Refused::Settings(error.to_string()))?
+        else {
+            return Err(Refused::Unavailable("history settings do not exist".into()));
+        };
+        let next = Settings {
+            retention_days: days,
+            budget_mib,
+            ..prior.clone()
+        };
+        next.validate()
+            .map_err(|error| Refused::Settings(error.to_string()))?;
+        if next == prior {
+            return Ok(());
+        }
+        if days < prior.retention_days || budget_mib < prior.budget_mib {
+            match location.db_path().symlink_metadata() {
+                Ok(_) => {
+                    return Err(Refused::RetentionNeedsEviction);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Refused::Settings(error.to_string())),
+            }
+        }
+        let guard = self.quiesce()?;
+        self.check_owner()?;
+        let capture = self.0.slot.get();
+        settings::save(&location, &next).map_err(|error| Refused::Settings(error.to_string()))?;
+        if let Err(refused) = self.close(&guard, capture.as_ref()) {
+            restore_settings(&location, Some(prior));
+            return Err(refused);
+        }
+        if let Some(capture) = capture {
+            self.0.slot.set(None);
+            capture.quiesce_writer(false);
+        }
+        self.resume();
         drop(guard);
         Ok(())
     }

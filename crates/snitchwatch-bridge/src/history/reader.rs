@@ -31,6 +31,10 @@ use super::reader_sql::{
 use super::timeline::Segment;
 use super::{load_state_read_only, Location, State};
 
+#[path = "reader_evidence.rs"]
+mod evidence;
+pub use evidence::{read_evidence, RuleComparison, RuleEvidence};
+
 /// The safety bounds (D8). Constants, not settings (Decision 6): a struct
 /// whose `Default` is production, so a test can shrink a budget without a
 /// test-only branch in the read path.

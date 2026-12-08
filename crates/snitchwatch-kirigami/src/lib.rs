@@ -37,6 +37,7 @@ pub mod demo;
 pub mod deny_status;
 pub mod deny_status_model;
 pub mod firewall_controller;
+pub mod history_controller;
 pub mod geo;
 pub mod geo_model;
 pub(crate) mod host_firewall;

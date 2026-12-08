@@ -28,10 +28,13 @@ See the [changelog](CHANGELOG.md) for published release history.
   `historyPreview`, `historyClear` and `historyDelete`. Preview tokens
   belong to one connection. Replies distinguish a confirmed change from
   partial cleanup and an unknown outcome. [#462](https://github.com/bearyjd/snitchwatch/pull/462)
-- Complete PR 11 with the remaining status, paged query, enable and disable,
-  and retention messages under `historyV1`. The GUI work that follows covers
-  opt-in and health, the history browser and the explanation panel. Gap loss
-  totals are estimates. [Connection-history implementation plan](docs/superpowers/plans/2026-10-28-connection-history-implementation.md)
+- The r17 source adds `historyV1` status, consent, paging, and selected-event rule
+  evidence. The desktop shows redacted recorded and current rule snapshots,
+  supports page filters and bounded older-page search, and labels gap loss
+  totals as estimates. Tower needs a new bridge pin to ship this protocol.
+  [Connection-history implementation plan](docs/superpowers/plans/2026-10-28-connection-history-implementation.md)
+- The r17 Host Firewall comparison uses the Live and explicitly loaded Saved
+  snapshots to show differences in services, ports, and one-sided zones.
 
 ## Work that depends on the daemon or Tower
 

@@ -1,5 +1,5 @@
 //! Export frames are classified without materializing fields, then strictly decoded.
-use super::{valid_request_id, ClientMessage, IntentDecodeError};
+use super::{ClientMessage, IntentDecodeError, valid_request_id};
 use crate::analysis_export::{ExportError, ExportFilters};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -81,6 +81,7 @@ fn error(request_id: Option<String>, reason: ExportError) -> IntentDecodeError {
         modern: false,
         export: Some(reason),
         history_control: false,
+        history_api: false,
         request_id,
     }
 }

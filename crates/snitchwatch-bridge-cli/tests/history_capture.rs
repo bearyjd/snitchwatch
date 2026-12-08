@@ -433,8 +433,26 @@ async fn a_blocked_writer_does_not_delay_a_verdict_or_a_ping() {
     )
     .await;
     assert!(ping_took < VERDICT_BOUND, "a ping took {ping_took:?}");
-    let verdict = verdict_latency(&mut boot).await;
-    assert!(verdict < VERDICT_BOUND, "a verdict took {verdict:?}");
+    let ask = spawn_ask(&boot);
+    let row_id = pending_row_id(&mut boot.ws).await;
+    boot.ws
+        .send(Message::Text(
+            json!({
+                "action": "historyQuery", "requestId": "locked-reader", "limit": 200,
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    // The exclusive DB lock stays held while the WS pump handles both this
+    // history request and the prompt verdict.
+    send_verdict(&mut boot.ws, &row_id, "allow").await;
+    let rule = tokio::time::timeout(VERDICT_BOUND, ask)
+        .await
+        .expect("history blocked the verdict")
+        .unwrap()
+        .unwrap();
+    assert_eq!(rule.action, "allow");
 
     drop(block);
     // The writer is still alive afterwards.
@@ -485,5 +503,95 @@ async fn a_full_queue_does_not_delay_a_verdict_or_a_ping() {
         stored < i64::from(sent as i32),
         "some of the flood was dropped or lost, not all stored: {stored}"
     );
+    boot.bridge.shutdown();
+}
+
+async fn history_request(ws: &mut WebSocketStream<UnixStream>, request: Value) -> Value {
+    ws.send(Message::Text(request.to_string())).await.unwrap();
+    loop {
+        let reply = frame_with(ws, "historyResult").await;
+        if reply["requestId"] == request["requestId"] {
+            return reply;
+        }
+    }
+}
+
+#[tokio::test]
+async fn websocket_history_pages_continue_older_and_refuse_a_stale_generation() {
+    let mut boot = boot_enabled().await;
+    ping(
+        &mut boot.daemon,
+        vec![
+            event("/usr/bin/first", "first.example", "first"),
+            event("/usr/bin/second", "second.example", "second"),
+        ],
+    )
+    .await;
+    assert_eq!(rows_reach(&boot.db, 2).await, 2);
+    let first = history_request(
+        &mut boot.ws,
+        json!({
+            "action": "historyQuery", "requestId": "first", "limit": 1,
+        }),
+    )
+    .await;
+    assert_eq!(first["outcome"], "page", "{first}");
+    let cursor = first["page"]["next_cursor"].clone();
+    assert!(cursor["generation"].is_string(), "{first}");
+    assert_eq!(first["page"]["generation"], cursor["generation"]);
+    assert!(first["page"]["summary"]["estimated_lost"].is_u64());
+    let evidence = history_request(
+        &mut boot.ws,
+        json!({"action": "historyEvidence", "requestId": "evidence", "event": cursor}),
+    )
+    .await;
+    assert_eq!(evidence["outcome"], "evidence", "{evidence}");
+    assert_eq!(evidence["generation"], cursor["generation"]);
+    assert_eq!(evidence["evidence"]["comparison"], "rulesUnavailable");
+    assert_eq!(
+        evidence["evidence"]["recorded"]["name"],
+        first["page"]["events"][0]["rule_name"]
+    );
+    assert!(evidence["evidence"]["current"].is_null());
+
+    let second = history_request(
+        &mut boot.ws,
+        json!({
+            "action": "historyQuery", "requestId": "second", "limit": 1, "cursor": cursor,
+        }),
+    )
+    .await;
+    assert_eq!(second["outcome"], "page", "{second}");
+    assert_ne!(
+        first["page"]["events"][0]["id"],
+        second["page"]["events"][0]["id"]
+    );
+    let disabled = history_request(
+        &mut boot.ws,
+        json!({
+            "action": "historyDisable", "requestId": "disable",
+        }),
+    )
+    .await;
+    assert_eq!(disabled["outcome"], "updated", "{disabled}");
+    let stale = history_request(
+        &mut boot.ws,
+        json!({
+            "action": "historyQuery", "requestId": "stale", "limit": 1, "cursor": cursor,
+        }),
+    )
+    .await;
+    assert_eq!(stale["outcome"], "staleGeneration", "{stale}");
+    let stale_evidence = history_request(
+        &mut boot.ws,
+        json!({"action": "historyEvidence", "requestId": "stale-evidence", "event": cursor}),
+    )
+    .await;
+    assert_eq!(
+        stale_evidence["outcome"], "staleGeneration",
+        "{stale_evidence}"
+    );
+    assert!(stale_evidence.get("evidence").is_none());
+
     boot.bridge.shutdown();
 }

@@ -15,11 +15,11 @@
 
 use rusqlite::Connection;
 
-use super::ledger::{record_gap, Gap, LedgerLimits, LossCounter};
+use super::ledger::{Gap, LedgerLimits, LossCounter, record_gap};
 use super::pins::{PinError, PinId, PinRegistry};
 use super::record::insert_event;
 use super::session::{self, SessionEnd};
-use super::snapshots::{admit_snapshot, SnapshotLimits, SnapshotUsage};
+use super::snapshots::{SnapshotLimits, SnapshotUsage, admit_snapshot};
 use super::writer::{Engine, Item, TxnKind, TxnReport, WriteError};
 
 /// Items taken from the queue together with the pins that account for them.
@@ -147,7 +147,15 @@ impl Engine {
         registry: &PinRegistry,
         limits: &LedgerLimits,
     ) -> Result<Option<Gap>, DurableError> {
-        let now = registry.now();
+        self.begin_session_at(registry, limits, registry.now())
+    }
+
+    pub(super) fn begin_session_at(
+        &mut self,
+        registry: &PinRegistry,
+        limits: &LedgerLimits,
+        now: i64,
+    ) -> Result<Option<Gap>, DurableError> {
         let mut gap = None;
         self.durable_txn(registry, &[], TxnKind::Ledger, |conn, watermark| {
             gap = session::start_session(conn, limits, now, watermark)?;

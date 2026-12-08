@@ -97,6 +97,12 @@ pub fn apply(
         | ClientMessage::SetFilteringPaused { .. }
         | ClientMessage::RecheckDiagnostics
         // History requests are routed by the authenticated socket to their private worker.
+        | ClientMessage::HistoryStatus { .. }
+        | ClientMessage::HistoryQuery { .. }
+        | ClientMessage::HistoryEvidence { .. }
+        | ClientMessage::HistoryEnable { .. }
+        | ClientMessage::HistoryDisable { .. }
+        | ClientMessage::HistoryRetention { .. }
         | ClientMessage::HistoryPreview { .. }
         | ClientMessage::HistoryClear { .. }
         | ClientMessage::HistoryDelete { .. }

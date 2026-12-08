@@ -52,6 +52,7 @@ pub enum NotAdmitted {
 #[derive(Default)]
 struct TokenInner {
     cancelled: AtomicBool,
+    notification: tokio::sync::Notify,
     interrupt: Mutex<Option<rusqlite::InterruptHandle>>,
 }
 
@@ -65,8 +66,16 @@ impl CancelToken {
         self.0.cancelled.load(Ordering::SeqCst)
     }
 
+    pub(crate) async fn cancelled(&self) {
+        let cancelled = self.0.notification.notified();
+        if !self.is_cancelled() {
+            cancelled.await;
+        }
+    }
+
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
+        self.0.notification.notify_waiters();
         if let Some(handle) = locked(&self.0.interrupt).as_ref() {
             handle.interrupt();
         }
@@ -298,6 +307,7 @@ impl ReaderRegistry {
         ConnectionReads {
             registry: self.clone(),
             current: Mutex::new(None),
+            closed: AtomicBool::new(false),
         }
     }
 }
@@ -307,6 +317,7 @@ impl ReaderRegistry {
 pub struct ConnectionReads {
     registry: ReaderRegistry,
     current: Mutex<Option<CancelToken>>,
+    closed: AtomicBool,
 }
 
 impl ConnectionReads {
@@ -315,6 +326,9 @@ impl ConnectionReads {
     /// can be [`NotAdmitted::Busy`]: it is refused, never queued.
     pub fn begin(&self) -> Result<ReaderTicket, NotAdmitted> {
         let mut current = locked(&self.current);
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(NotAdmitted::ControlOperation);
+        }
         if let Some(previous) = current.take() {
             previous.cancel();
         }
@@ -324,11 +338,22 @@ impl ConnectionReads {
     }
 }
 
-impl Drop for ConnectionReads {
-    fn drop(&mut self) {
+impl ConnectionReads {
+    pub(crate) fn cancel_current(&self) {
         if let Some(token) = locked(&self.current).take() {
             token.cancel();
         }
+    }
+
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.cancel_current();
+    }
+}
+
+impl Drop for ConnectionReads {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

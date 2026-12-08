@@ -19,6 +19,7 @@ pub mod caps;
 pub mod capture;
 mod capture_stats;
 pub mod control;
+pub(crate) mod control_wire;
 mod control_clear;
 mod control_files;
 mod control_lock;
@@ -44,6 +45,8 @@ mod reader_ceiling_tests;
 mod reader_coverage_tests;
 #[cfg(test)]
 mod reader_cut_tests;
+#[cfg(test)]
+mod reader_evidence_tests;
 #[cfg(test)]
 mod reader_fit_tests;
 #[cfg(test)]
