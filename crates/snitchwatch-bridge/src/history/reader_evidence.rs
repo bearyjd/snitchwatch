@@ -114,7 +114,12 @@ fn compare_rule(
             return (None, RuleComparison::RulesUnavailable);
         };
         let Some(rule) = rules.get(name) else {
-            return (None, RuleComparison::NotPresent);
+            let comparison = if cache.left_out().contains_key(name) {
+                RuleComparison::DefinitionUnavailable
+            } else {
+                RuleComparison::NotPresent
+            };
+            return (None, comparison);
         };
         identify(rule)
     };

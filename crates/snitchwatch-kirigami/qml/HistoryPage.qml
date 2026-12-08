@@ -75,6 +75,20 @@ Kirigami.ScrollablePage {
         }
     }
 
+    function coverageNotes(standing) {
+        if (!standing)
+            return "";
+        const notes = ["History excludes traffic suppressed by no-log rules."];
+        if (standing.stock_default_unobservable === "Yes")
+            notes.push("The daemon may omit connections decided by its default action.");
+        if (standing.no_gui_prompts === "Yes")
+            notes.push("At least one prompt arrived without a GUI during this recording session.");
+        if (standing.no_gui_prompts === "Unavailable" || standing.stock_default_unobservable === "Unavailable")
+            notes.push("Current-session prompt or daemon reporting coverage is unavailable.");
+        notes.push("Prompt coverage and reporting capabilities for earlier sessions may be unknown.");
+        return notes.join(" ");
+    }
+
     function when(value) {
         return Number.isFinite(value) ? new Date(value).toLocaleString() : "Unknown time";
     }
@@ -294,8 +308,7 @@ Kirigami.ScrollablePage {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 visible: Boolean(page.records && page.records.standing)
-                text: "No-log traffic is not observable. A stock daemon can omit default-handled "
-                    + "traffic. Prompt coverage and reporting capabilities for earlier sessions may be unknown."
+                text: page.coverageNotes(page.records ? page.records.standing : null)
             }
 
             Repeater {
@@ -412,44 +425,47 @@ Kirigami.ScrollablePage {
         parent: Controls.Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(parent ? parent.width - 2 * Kirigami.Units.largeSpacing : 480, 650)
-        footer: Controls.DialogButtonBox {
-            GuardedButton {
-                text: "Cancel"
-                onClicked: consent.reject()
-            }
-            GuardedButton {
-                text: "Enable recording"
-                enabled: page.controller.available && !page.controller.busy && Boolean(page.status)
-                onClicked: {
-                    consent.accept();
-                    page.controller.enable();
+        height: Math.min(parent ? parent.height - 2 * Kirigami.Units.largeSpacing : 480, 440)
+
+        contentItem: ColumnLayout {
+            Controls.ScrollView {
+                id: consentScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: availableWidth
+                Accessible.name: "Connection history storage disclosure"
+                Controls.Label {
+                    id: consentText
+                    objectName: "historyConsentText"
+                    width: consentScroll.availableWidth
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: "The bridge stores connection times, raw application paths and destination hosts, "
+                        + "IP addresses, ports, verdicts, prompt outcomes, rule snapshots, sessions and gaps. Raw paths and hosts can contain private information. "
+                        + "Traffic the daemon does not report, including connections suppressed by no-log rules, "
+                        + "cannot be recorded. Some rule conditions and list contents are not retained.\n\n"
+                        + "The database is unencrypted and protected by file permissions. The bridge’s account "
+                        + "and administrators can access it on disk. Authorized Snitchwatch GUI users can read it "
+                        + "through the bridge. Exclude its parent directory from backups if you do not want "
+                        + "backups to retain history.\n\n"
+                        + "Database: " + (page.status ? (page.status.databasePath || "Unavailable") : "Unavailable")
                 }
             }
-        }
-
-        contentItem: Controls.ScrollView {
-            id: consentScroll
-            clip: true
-            contentWidth: availableWidth
-            Accessible.name: "Connection history storage disclosure"
-            implicitHeight: Math.min(consentText.implicitHeight, consent.parent
-                ? Math.max(Kirigami.Units.gridUnit * 6, consent.parent.height * 0.60)
-                : Kirigami.Units.gridUnit * 16)
-            Controls.Label {
-                id: consentText
-                objectName: "historyConsentText"
-                width: consentScroll.availableWidth
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: "The bridge stores connection times, raw application paths and destination hosts, "
-                    + "IP addresses, ports, verdicts, prompt outcomes, rule snapshots, sessions and gaps. Raw paths and hosts can contain private information. "
-                    + "Traffic the daemon does not report, including connections suppressed by no-log rules, "
-                    + "cannot be recorded. Some rule conditions and list contents are not retained.\n\n"
-                    + "The database is unencrypted and protected by file permissions. The bridge’s account "
-                    + "and administrators can access it on disk. Authorized Snitchwatch GUI users can read it "
-                    + "through the bridge. Exclude its parent directory from backups if you do not want "
-                    + "backups to retain history.\n\n"
-                    + "Database: " + (page.status ? (page.status.databasePath || "Unavailable") : "Unavailable")
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                GuardedButton {
+                    text: "Cancel"
+                    onClicked: consent.reject()
+                }
+                GuardedButton {
+                    text: "Enable recording"
+                    enabled: page.controller.available && !page.controller.busy && Boolean(page.status)
+                    onClicked: {
+                        consent.accept();
+                        page.controller.enable();
+                    }
+                }
             }
         }
     }

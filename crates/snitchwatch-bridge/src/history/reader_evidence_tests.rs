@@ -73,6 +73,13 @@ fn evidence_keeps_the_recorded_rule_after_edit_and_removal() {
     assert_eq!(removed.comparison, RuleComparison::NotPresent);
     assert_eq!(removed.recorded, original.recorded);
     assert!(removed.current.is_none());
+    rules
+        .lock()
+        .unwrap()
+        .set_left_out([("block-example".to_owned(), 20_000)].into());
+    let omitted = get();
+    assert_eq!(omitted.comparison, RuleComparison::DefinitionUnavailable);
+    assert_eq!(omitted.recorded, original.recorded);
 
     assert!(read_evidence(
         Cursor {

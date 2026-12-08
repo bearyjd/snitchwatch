@@ -89,6 +89,10 @@ Kirigami.ApplicationWindow {
                     throw new Error("Application, destination, time and verdict filters must combine");
                 if (page.searchLimit !== 8 || page.records.events.length !== 0)
                     throw new Error("The page must retain a bounded search without fabricating rows");
+                const standing = page.coverageNotes({stock_default_unobservable: "Yes", no_gui_prompts: "Yes"});
+                if (!standing.includes("default action") || !standing.includes("prompt arrived without a GUI")
+                    || !standing.includes("earlier sessions"))
+                    throw new Error("Current coverage must retain known gaps and older-session uncertainty");
                 console.warn("HISTORY_COMPLETE");
             } catch (error) {
                 console.warn("HISTORY_FAILED: " + error);
@@ -123,4 +127,5 @@ Kirigami.ApplicationWindow {
     assert!(captured.contains("HISTORY_COMPLETE"), "{captured}");
     assert!(!captured.contains("TypeError"), "{captured}");
     assert!(!captured.contains("ReferenceError"), "{captured}");
+    assert!(!captured.contains("Binding loop detected"), "{captured}");
 }
