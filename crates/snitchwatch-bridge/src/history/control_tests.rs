@@ -11,7 +11,7 @@ use super::control_preview::{Preview, PreviewSession, PreviewSessionGuard, Token
 use super::control_support::{consent, count, event};
 use super::reader_registry::NotAdmitted;
 use super::test_support::{state_dir, tempdir};
-use super::{enable, locate, Location, Mode};
+use super::{Location, Mode, enable, locate};
 
 /// One connection for the gate fixtures that preview and confirm as a client.
 pub(crate) struct TestControlGate {
@@ -170,9 +170,11 @@ fn a_disable_blocked_in_the_writer_join_holds_nothing_hostage() {
         capture.stats().dropped_queue > 0
     });
     let started = Instant::now();
-    assert!(capture
-        .begin_decision(&super::control_support::conn("/a", "h"))
-        .is_none());
+    assert!(
+        capture
+            .begin_decision(&super::control_support::conn("/a", "h"))
+            .is_none()
+    );
     assert!(started.elapsed() < Duration::from_millis(500));
     blocker.execute_batch("ROLLBACK;").unwrap();
     op.join().unwrap().unwrap();
@@ -193,9 +195,11 @@ fn a_reader_that_will_not_stop_fails_the_disable_closed() {
     assert_eq!(rig.gate.generation().current(), before, "nothing advanced");
     assert_eq!(settings_json(&rig), settings, "nothing saved");
     let capture = rig.gate.slot().get().expect("still recording");
-    assert!(capture
-        .begin_decision(&super::control_support::conn("/a", "h"))
-        .is_some());
+    assert!(
+        capture
+            .begin_decision(&super::control_support::conn("/a", "h"))
+            .is_some()
+    );
     drop(stuck);
     assert!(rig.gate.readers().try_acquire().is_ok(), "readers reopened");
 }
@@ -210,9 +214,41 @@ fn a_settings_failure_restores_recording() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(matches!(result, Err(Refused::Settings(_))), "{result:?}");
     let capture = rig.gate.slot().get().expect("recording continues");
-    assert!(capture
-        .begin_decision(&super::control_support::conn("/a", "h"))
-        .is_some());
+    assert!(
+        capture
+            .begin_decision(&super::control_support::conn("/a", "h"))
+            .is_some()
+    );
     assert!(settings_json(&rig).contains("\"enabled\":true"));
     let _ = &rig.state;
+}
+
+#[test]
+fn retention_expansion_keeps_rows_and_refused_shrink_leaves_state_unchanged() {
+    let rig = gate_rig(Limits::default());
+    rig.gate.slot().get().unwrap().observe(&[&event(
+        "/usr/bin/retained",
+        "retained.example",
+        super::control_wire::now_ms(),
+    )]);
+    let original = rig.gate.generation().current();
+    rig.gate.update_retention(90, 256).unwrap();
+    let expanded = super::settings::load_read_only(&rig.location)
+        .unwrap()
+        .unwrap();
+    assert_eq!((expanded.retention_days, expanded.budget_mib), (90, 256));
+    assert_eq!(rig.gate.generation().current(), original + 1);
+    assert_eq!(count(&rig.location, "SELECT count(*) FROM events"), 1);
+    assert!(matches!(
+        rig.gate.update_retention(7, 16),
+        Err(Refused::RetentionNeedsEviction)
+    ));
+    assert_eq!(rig.gate.generation().current(), original + 1);
+    assert_eq!(
+        super::settings::load_read_only(&rig.location)
+            .unwrap()
+            .unwrap(),
+        expanded
+    );
+    assert_eq!(count(&rig.location, "SELECT count(*) FROM events"), 1);
 }

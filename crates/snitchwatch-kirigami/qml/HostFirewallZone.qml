@@ -59,14 +59,14 @@ ColumnLayout {
     ]
 
     function zoneDifferences() {
-        if (!canCompare || !liveZone || !savedZone)
+        if (!canCompare)
             return [];
-        return comparedFields.map(field => {
-            const key = field[0];
-            const live = fieldValues(liveZone, key);
-            const saved = fieldValues(savedZone, key);
-            return { label: field[1], live: live.filter(value => !saved.includes(value)),
-                saved: saved.filter(value => !live.includes(value)) };
+        return comparedFields.filter(field => (liveZone && savedZone)
+            || field[0] === "services" || field[0] === "ports").map(field => {
+            const live = new Set(fieldValues(liveZone, field[0]));
+            const saved = new Set(fieldValues(savedZone, field[0]));
+            return { label: field[1], live: [...live].filter(value => !saved.has(value)).sort(),
+                saved: [...saved].filter(value => !live.has(value)).sort() };
         }).filter(change => change.live.length || change.saved.length);
     }
 
@@ -85,6 +85,7 @@ ColumnLayout {
         Controls.Label {
             Layout.fillWidth: true
             text: parent.values.length ? parent.values.join("\n") : "None"
+            Accessible.name: parent.label + ": " + text
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
         }
@@ -139,11 +140,13 @@ ColumnLayout {
     }
 
     Controls.Label {
+        objectName: "firewallZoneComparisonStatus"
         Layout.fillWidth: true
-        visible: details.zone !== null && !details.differences.length
+        visible: details.zone !== null && details.canCompare
+            && (!details.liveZone || !details.savedZone || !details.differences.length)
         wrapMode: Text.WordWrap
-        text: !details.canCompare ? "Both configurations must be current to compare."
-            : !details.liveZone ? "This zone appears only in Saved."
+        Accessible.name: text
+        text: !details.liveZone ? "This zone appears only in Saved."
             : !details.savedZone ? "This zone appears only in Live."
             : "The displayed settings match."
     }
@@ -153,8 +156,8 @@ ColumnLayout {
         delegate: Field {
             required property var modelData
             label: modelData.label
-            values: ["Live only · " + (modelData.live.join(", ") || "None"),
-                "Saved only · " + (modelData.saved.join(", ") || "None")]
+            values: ["Live only: " + (modelData.live.join(", ") || "None"),
+                "Saved only: " + (modelData.saved.join(", ") || "None")]
         }
     }
 }

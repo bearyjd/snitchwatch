@@ -4,10 +4,14 @@ A Little Snitch–style network firewall GUI for Linux, on top of OpenSnitch.
 
 ## Status
 
-Snitchwatch is pre-alpha. The native [Kirigami GUI](#try-the-kirigami-shell)
-and Rust bridge support OpenSnitch prompts, connection monitoring and rules.
-The bridge has a mock-daemon AskRule round-trip test. The Bazzite scanner is
-a separate workspace component.
+Snitchwatch is pre-alpha. The desktop app, host bridge, and OpenSnitch daemon
+work together, and the Bazzite scanner is a separate workspace component.
+
+| Feature | Status |
+| --- | --- |
+| Outbound app activity, prompts, and rules | Available in the published desktop Flatpak with a compatible OpenSnitch daemon and Snitchwatch system bridge. |
+| Host Firewall | Merged into the desktop source. See firewalld zones and bindings, compare Live and Saved configuration, and preview service or port edits. The published r16.2 Flatpak predates this page. |
+| Persistent connection history | The r17 source adds a desktop opt-in, paged history, app and destination filters, and recorded rule evidence. It needs a compatible host bridge that advertises `historyV1`. |
 
 The latest published GUI bundle is [r16.2](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2),
 built from `552eb6f8`. It predates the Host Firewall page added to main.
@@ -132,14 +136,20 @@ currently uses. Select **Load Saved** to read the on-disk configuration. You can
 preview and confirm adding or removing a service or port in the selected zone
 and scope. Firewalld can prompt for administrator authorization when loading
 Saved settings or applying changes. Saved edits take effect when firewalld
-loads that configuration.
+loads that configuration. After loading Saved, the comparison highlights
+services, ports, and zones present in only one scope.
 
 ### Connection history
 
 The bridge keeps local SQLite history when recording has been enabled. Recording
-is off by default. The authenticated WebSocket offers `historyControlV1` for
-preview, clear and delete. The GUI opt-in, history browser and broader
-`historyV1` protocol are planned.
+is off by default. On an r17 source build with a compatible bridge, open
+**Connection History** to review the storage disclosure and opt in. Filter the
+displayed page by application, destination, time, or outcome. **Find older
+match** checks up to eight preceding pages at a time. Coverage markings and
+estimated gaps describe what the bridge could observe. Select a record to
+compare its stored rule snapshot with the current daemon rule. Stopping
+recording keeps the database and hides past pages until recording resumes.
+Delete uses a separate preview and confirmation.
 
 ### Autostart
 

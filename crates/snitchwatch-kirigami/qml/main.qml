@@ -598,6 +598,16 @@ Kirigami.ApplicationWindow {
         }
     }
     FirewallController { id: hostFirewallController }
+
+    HistoryController { id: historyController }
+
+    Component {
+        id: historyPageComponent
+        HistoryPage {
+            controller: historyController
+            liveFirewallJson: hostFirewallController.liveError ? "" : hostFirewallController.liveJson
+        }
+    }
     Component {
         id: trafficPageComponent
         TrafficPage {
@@ -755,6 +765,7 @@ Kirigami.ApplicationWindow {
             geo: geoPageComponent,
             rules: rulesPageComponent,
             hostFirewall: hostFirewallPageComponent,
+            history: historyPageComponent,
             blocklists: blocklistsPageComponent,
             traffic: trafficPageComponent,
             profiles: profilesPageComponent,

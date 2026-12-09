@@ -50,9 +50,9 @@ Kirigami.ApplicationWindow {
         return null;
     }
 
-    function zone(name, active, services) {
+    function zone(name, active, services, ports = []) {
         return { name, active, services, description: "", target: "default",
-            interfaces: active ? ["enp1s0"] : [], sources: [], ports: [],
+            interfaces: active ? ["enp1s0"] : [], sources: [], ports,
             forward: false, masquerade: false, rich_rules: [], forward_ports: [] };
     }
 
@@ -84,7 +84,8 @@ Kirigami.ApplicationWindow {
 
                 firewall.liveJson = JSON.stringify({ default_zone: "public", zones: [
                     root.zone("other", false, []), root.zone("public", false, []),
-                    root.zone("work", true, ["https"])], policies: [], services: [],
+                    root.zone("work", true, ["https", "dns", "https", "dhcp"], [
+                        {port: "443", protocol: "tcp"}, {port: "53", protocol: "udp"}])], policies: [], services: [],
                     policy_available: false });
                 if (page.zones.map(zone => zone.name).join(",") !== "work,public,other")
                     throw new Error("Active and default zones were not prioritized");
@@ -95,13 +96,36 @@ Kirigami.ApplicationWindow {
                     throw new Error("Unsupported policy inventory is not indicated");
 
                 firewall.liveError = "";
-                firewall.savedJson = JSON.stringify({ default_zone: "", zones: [
-                    root.zone("work", false, ["ssh"]), root.zone("public", false, [])],
-                    policies: [], services: [], policy_available: true });
                 const details = root.find(page, "firewallZoneDetails");
+                const comparison = root.find(page, "firewallComparisonStatus");
+                if (details.canCompare || !comparison.visible || !comparison.text.includes("Load Saved"))
+                    throw new Error("Unloaded Saved must prompt for an explicit load");
+                firewall.savedJson = JSON.stringify({ default_zone: "", zones: [
+                    root.zone("work", false, ["ssh", "dns"], [{port: "443", protocol: "udp"},
+                        {port: "53", protocol: "udp"}]), root.zone("public", false, []),
+                    root.zone("home", false, ["mdns"], [{port: "5353", protocol: "udp"}])],
+                    policies: [], services: [], policy_available: true });
                 const serviceDiff = details.differences.find(change => change.label === "Services");
-                if (!serviceDiff || serviceDiff.live[0] !== "https" || serviceDiff.saved[0] !== "ssh")
-                    throw new Error("Scope difference is missing");
+                const portDiff = details.differences.find(change => change.label === "Ports");
+                if (!serviceDiff || serviceDiff.live.join(",") !== "dhcp,https" || serviceDiff.saved.join(",") !== "ssh"
+                    || !portDiff || portDiff.live.join(",") !== "443/tcp" || portDiff.saved.join(",") !== "443/udp")
+                    throw new Error("Comparison must omit shared entries, deduplicate, and retain port protocols");
+
+                if (!comparison.text.includes("Live-only zones: other")
+                    || !comparison.text.includes("Saved-only zones: home"))
+                    throw new Error("One-sided zones must be visible from either scope");
+                page.selectedZoneName = "other";
+                const zoneStatus = root.find(page, "firewallZoneComparisonStatus");
+                if (!zoneStatus.visible || !zoneStatus.text.includes("only in Live"))
+                    throw new Error("Live-only zone must show its presence difference");
+                page.selectScope("saved");
+                page.selectedZoneName = "home";
+                const savedOnly = details.differences.find(change => change.label === "Ports");
+                if (!zoneStatus.visible || !zoneStatus.text.includes("only in Saved") || !savedOnly
+                    || savedOnly.live.length || savedOnly.saved.join(",") !== "5353/udp")
+                    throw new Error("Saved-only zone must show its ports as Saved only");
+                page.selectScope("live");
+                page.selectedZoneName = "";
                 const editor = root.find(page, "firewallEditor");
                 const portPreview = editor.previewStates({
                     change: {operation: "add", entry: {port: {port: "443-446", protocol: "tcp"}}},
@@ -111,13 +135,18 @@ Kirigami.ApplicationWindow {
                     || !portPreview.includes("Entire request covered"))
                     throw new Error("Partial port coverage is misrepresented");
                 page.selectScope("saved");
-                if (page.scope !== "saved" || page.selectedZone.name !== "public")
-                    throw new Error("Saved zone inventory is missing");
+                if (page.scope !== "saved" || page.selectedZone.name !== "home"
+                    || page.zones.map(zone => zone.name).join(",") !== "home,public,work")
+                    throw new Error("Saved zones must be sorted by name when no default is available");
+                page.selectedZoneName = "public";
+                if (details.differences.length || !zoneStatus.text.includes("settings match"))
+                    throw new Error("Matching zones must report no differences");
                 if (refresh.text !== "Refresh Saved")
                     throw new Error("Saved refresh action is missing");
                 firewall.savedStale = true;
                 if (!status.visible || !status.text.startsWith("Showing stale Saved data.")
-                    || details.canCompare || editor.savedAvailable || page.selectedZone.name !== "public")
+                    || details.canCompare || details.differences.length || editor.savedAvailable
+                    || !comparison.text.includes("Refresh Saved") || page.selectedZone.name !== "public")
                     throw new Error("Stale Saved data should remain visible without comparisons or edits");
                 console.warn("HOST_FIREWALL_COMPLETE");
             } catch (error) {

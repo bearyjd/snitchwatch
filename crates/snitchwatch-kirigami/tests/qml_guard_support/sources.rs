@@ -91,6 +91,11 @@ pub const SIZED_SHEET: &str = include_str!("../../qml/SizedOverlaySheet.qml");
 /// Every QML file the shell ships, for the guards that must hold everywhere
 /// (checked against the directory by `all_qml_files_are_covered`).
 pub const ALL_QML: &[(&str, &str)] = &[
+    ("HistoryPage.qml", include_str!("../../qml/HistoryPage.qml")),
+    (
+        "HistoryRuleEvidence.qml",
+        include_str!("../../qml/HistoryRuleEvidence.qml"),
+    ),
     (
         "ClipboardCopy.qml",
         include_str!("../../qml/ClipboardCopy.qml"),

@@ -62,6 +62,7 @@ struct ConnectionState {
     decide_later: bool,
     curated_broad_opt_in: bool,
     analysis_export: bool,
+    history: bool,
     /// `bridge_capabilities::DAEMON_POLICY_V1` and its latest `DaemonPolicy`.
     daemon_policy: daemon_policy::SessionPolicy,
     /// This session's waiting prompts, for desktop notifications.
@@ -93,6 +94,11 @@ impl BridgeHandles {
     pub fn analysis_export_session(&self) -> Option<u64> {
         let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
         (state.connected && state.analysis_export).then_some(state.connection_id)
+    }
+
+    pub fn history_session(&self) -> Option<u64> {
+        let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
+        (state.connected && state.history).then_some(state.connection_id)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ReceivedServerMessage> {
@@ -453,6 +459,7 @@ async fn connect_and_relay(
         state.curated_broad_opt_in = advertised(crate::curated_broad_consent::CAPABILITY);
         state.analysis_export =
             advertised(snitchwatch_bridge::bridge_capabilities::AI_CACHE_SUMMARY_EXPORT_V1);
+        state.history = advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_V1);
     }
     let policy_v1 = advertised(snitchwatch_bridge::bridge_capabilities::DAEMON_POLICY_V1);
     daemon_policy::mark_advertised(connection, connection_id, policy_v1);
@@ -490,7 +497,10 @@ async fn connect_and_relay(
                             &shell.pause_tx,
                         );
                         forward_prompt_slot(&message, connection_id, &shell.slot_tx);
-                        let _ = broadcast_tx.send(ReceivedServerMessage { connection_id, message });
+                        let envelope = ReceivedServerMessage { connection_id, message };
+                        if let Some(envelope) = crate::history_controller::route_history_reply(envelope) {
+                            let _ = broadcast_tx.send(envelope);
+                        }
                     }
                     // A newer bridge may send actions this client doesn't
                     // know. Skip them: dropping the connection would reconnect
@@ -563,6 +573,7 @@ fn mark_connected_with(
     state.decide_later = false;
     state.curated_broad_opt_in = false;
     state.analysis_export = false;
+    state.history = false;
     state.daemon_policy = Default::default();
     state.pending_rows.clear();
     link_wake::bump();
@@ -616,6 +627,7 @@ fn disconnect_and_discard(
         state.decide_later = false;
         state.curated_broad_opt_in = false;
         state.analysis_export = false;
+        state.history = false;
         state.daemon_policy = Default::default();
         state.pending_rows.clear();
         link_wake::bump();

@@ -70,13 +70,15 @@ impl Shared {
                 }
             }
             if !began {
-                if let Err(e) = engine.begin_session(&self.registry, &st.limits) {
+                let started_ms = self.registry.now();
+                if let Err(e) = engine.begin_session_at(&self.registry, &st.limits, started_ms) {
                     // Nothing is committed (not even a heartbeat) over the
                     // previous session; what is queued is lost, loudly.
                     log_rate_limited(&mut st.last_logged, &e, batch_events(&batch));
                     self.lost_batch(batch);
                     continue;
                 }
+                let _ = self.live_session_start_ms.set(started_ms);
                 began = true;
             }
             self.housekeeping(&mut engine, &mut st);

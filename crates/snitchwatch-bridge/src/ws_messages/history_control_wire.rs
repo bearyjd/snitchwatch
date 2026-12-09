@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{valid_request_id, ClientMessage};
+use super::{ClientMessage, valid_request_id};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct HistoryControlToken(pub(crate) u64);
@@ -101,6 +101,7 @@ pub(super) fn decode_fields(
         modern: true,
         export: None,
         history_control: true,
+        history_api: false,
         request_id: super::curated_wire::request_id(&fields),
     };
     if nested_duplicate {
@@ -129,7 +130,7 @@ pub(super) fn decode_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ws_messages::{decode_client_message, ServerMessage};
+    use crate::ws_messages::{ServerMessage, decode_client_message};
 
     #[test]
     fn requests_are_strict_for_text_and_programmatic_deserialization() {

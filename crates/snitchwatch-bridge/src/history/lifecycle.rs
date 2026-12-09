@@ -9,8 +9,8 @@
 //! Counters never wrap: at `u64::MAX` they return [`Exhausted`] and stay put.
 
 use super::reader_registry::ControlGuard;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// A counter reached `u64::MAX`. It is left unchanged; the caller must treat
 /// the history as unavailable rather than reuse a number.
@@ -28,11 +28,11 @@ fn bump(counter: &AtomicU64) -> Result<u64, Exhausted> {
 /// The generation (G1): items remember the value they were accepted under and
 /// settle only while it is still current.
 #[derive(Debug, Default)]
-pub struct Generation(AtomicU64);
+pub struct Generation(AtomicU64, tokio::sync::Notify);
 
 impl Generation {
     pub fn new(start: u64) -> Self {
-        Self(AtomicU64::new(start))
+        Self(AtomicU64::new(start), tokio::sync::Notify::new())
     }
 
     /// A generation whose high 32 bits are `epoch`: a cursor tagged by
@@ -51,16 +51,27 @@ impl Generation {
         self.0.load(Ordering::SeqCst)
     }
 
+    pub(crate) async fn changed_from(&self, expected: u64) {
+        let changed = self.1.notified();
+        if self.current() == expected {
+            changed.await;
+        }
+    }
+
     /// Increments and returns the new generation. Only a quiesced registry
     /// may do this, so the guard that proves it is required.
     pub(super) fn advance(&self, _guard: &ControlGuard) -> Result<u64, Exhausted> {
-        bump(&self.0)
+        let generation = bump(&self.0)?;
+        self.1.notify_waiters();
+        Ok(generation)
     }
 
     /// `advance` for tests that have no registry to quiesce.
     #[cfg(test)]
-    pub(super) fn advance_for_test(&self) -> Result<u64, Exhausted> {
-        bump(&self.0)
+    pub(crate) fn advance_for_test(&self) -> Result<u64, Exhausted> {
+        let generation = bump(&self.0)?;
+        self.1.notify_waiters();
+        Ok(generation)
     }
 }
 

@@ -154,6 +154,7 @@ const OWNERS: &[&str] = &[
     "reader_paging_tests.rs",
     "reader_limits_tests.rs",
     "reader_coverage_tests.rs",
+    "reader_evidence_tests.rs",
     "capture.rs",
     "capture_writer.rs",
     "capture_tests.rs",
@@ -241,7 +242,27 @@ fn primitives_have_no_production_call_sites() {
             continue;
         }
         let text = fs::read_to_string(&file).expect("read source");
+        let wired = [
+            "snitchwatch-bridge/src/ws_server.rs",
+            "snitchwatch-bridge/src/ws_server/history_control.rs",
+            "snitchwatch-bridge/src/ws_server/tests.rs",
+        ]
+        .iter()
+        .any(|path| file.ends_with(path));
         for hit in offending(&text) {
+            // These exact paths carry the generation to reject old private
+            // responses. They have no permission to use admission/pin types.
+            if wired && matches!(hit.as_str(), "Generation" | "lifecycle") {
+                continue;
+            }
+            if file.ends_with("snitchwatch-bridge/src/ws_messages/history_wire.rs")
+                && hit == "Generation"
+            {
+                // The StaleGeneration wire name is not a lifecycle primitive.
+                if !offending(&replace_whole_path(&text, "StaleGeneration")).contains(&hit) {
+                    continue;
+                }
+            }
             offenders.push(format!("{} uses {hit}", file.display()));
         }
     }
@@ -459,6 +480,7 @@ const CAPTURE_OWNERS: &[&str] = &[
     "control.rs",
     "control_tests.rs",
     "control_preview.rs",
+    "control_wire.rs",
     "control_crash_tests.rs",
     "control_wiring_tests.rs",
     "control_e2e_tests.rs",
@@ -477,10 +499,13 @@ const CAPTURE_OWNERS: &[&str] = &[
 /// edges), and the only paths each may name:
 /// `UiService` holds the capture and uses it for pings and prompt outcomes.
 /// The bridge binary asks `start` for one.
-const HOOK_FILES: [(&str, &[&str]); 6] = [
+const HOOK_FILES: &[(&str, &[&str])] = &[
     (
         "snitchwatch-bridge/src/ws_server.rs",
-        &["history::control::ControlGate"],
+        &[
+            "history::control::ControlGate",
+            "history::lifecycle::Generation",
+        ],
     ),
     (
         "snitchwatch-bridge/src/ws_server/history_control.rs",
@@ -490,7 +515,25 @@ const HOOK_FILES: [(&str, &[&str]); 6] = [
             "history::control_preview::PreviewSession",
             "history::control_preview::PreviewSessionGuard",
             "history::control_preview::TokenId",
+            "history::control_wire::now_ms",
+            "history::Consent",
+            "history::lifecycle::Generation",
+            "history::reader",
+            "history::reader_registry",
+            "gate.enable",
         ],
+    ),
+    (
+        "snitchwatch-bridge/src/ws_server/tests.rs",
+        &["history::lifecycle::Generation", "history::reader_registry"],
+    ),
+    (
+        "snitchwatch-bridge/src/ws_messages/history_wire.rs",
+        &["history::reader", "history::settings"],
+    ),
+    (
+        "snitchwatch-kirigami/src/bridge_runtime.rs",
+        &["history: bool", "state.history"],
     ),
     (
         "snitchwatch-bridge/src/daemon_watchdog.rs",
@@ -901,9 +944,11 @@ fn the_relaxed_guard_still_catches_what_is_not_wired() {
     // Any other file naming even the allowed paths is a violation.
     let allowed = "fn f(_: crate::history::capture::Capture) {}";
     assert!(!outside_hits_for(&elsewhere, allowed).is_empty());
-    assert!(!outside_hits_for(
-        &hook("snitchwatch-bridge/src/ws_server.rs"),
-        "use crate::history::Mode;"
-    )
-    .is_empty());
+    assert!(
+        !outside_hits_for(
+            &hook("snitchwatch-bridge/src/ws_server.rs"),
+            "use crate::history::Mode;"
+        )
+        .is_empty()
+    );
 }

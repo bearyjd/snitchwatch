@@ -225,8 +225,8 @@ async fn pause_requests_carry_the_sender_session_generation() {
 
 #[tokio::test]
 async fn server_state_carries_blocklists_manager() {
-    use crate::blocklists::store::BlocklistStore;
     use crate::blocklists::BlocklistsManager;
+    use crate::blocklists::store::BlocklistStore;
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(BlocklistStore::open_in_memory().unwrap());
     let mgr = Arc::new(BlocklistsManager::new(store));
@@ -747,32 +747,36 @@ async fn malformed_modern_result_is_private_and_invalidates_only_sender_ticket()
             .is_err()
     );
     assert!(inbound.try_recv().is_err());
-    assert!(first_context
-        .admit()
-        .unwrap()
-        .consume(
-            "p1",
-            &first_ticket,
-            "dns-resolved",
-            CuratedIntentPurpose::Enable,
-            &policy,
-            0,
-            crate::curated::intent::CONSENT_VERSION
-        )
-        .is_err());
-    assert!(other_context
-        .admit()
-        .unwrap()
-        .consume(
-            "p1",
-            &other_ticket,
-            "dns-resolved",
-            CuratedIntentPurpose::Enable,
-            &policy,
-            0,
-            crate::curated::intent::CONSENT_VERSION
-        )
-        .is_ok());
+    assert!(
+        first_context
+            .admit()
+            .unwrap()
+            .consume(
+                "p1",
+                &first_ticket,
+                "dns-resolved",
+                CuratedIntentPurpose::Enable,
+                &policy,
+                0,
+                crate::curated::intent::CONSENT_VERSION
+            )
+            .is_err()
+    );
+    assert!(
+        other_context
+            .admit()
+            .unwrap()
+            .consume(
+                "p1",
+                &other_ticket,
+                "dns-resolved",
+                CuratedIntentPurpose::Enable,
+                &policy,
+                0,
+                crate::curated::intent::CONSENT_VERSION
+            )
+            .is_ok()
+    );
     server.abort();
 }
 
@@ -790,6 +794,8 @@ async fn curated_tickets_cannot_be_forwarded_from_broadcast() {
         broadcast_rx,
         reply_rx,
         crate::analysis_export::ExportSession::new(),
+        None,
+        None,
     ));
     broadcasts
         .send(ServerMessage::CuratedBroadOptInPrepared {
@@ -836,23 +842,27 @@ async fn analysis_export_private_real_websocket_and_refusals() {
             .send(TMessage::Text(token.as_str().into()))
             .await
             .unwrap();
-        assert!(socket
-            .next()
-            .await
-            .unwrap()
-            .unwrap()
-            .into_text()
-            .unwrap()
-            .contains("authenticated"));
+        assert!(
+            socket
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap()
+                .contains("authenticated")
+        );
         // The daemon's policy always follows the acknowledgement.
-        assert!(socket
-            .next()
-            .await
-            .unwrap()
-            .unwrap()
-            .into_text()
-            .unwrap()
-            .contains("daemonPolicy"));
+        assert!(
+            socket
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap()
+                .contains("daemonPolicy")
+        );
     }
     requester.send(TMessage::Text(r#"{"action":"requestCacheSummaryExport","requestId":"private-1","schemaVersion":1,"filters":{}}"#.into())).await.unwrap();
     let message = inbound.recv().await.unwrap();
@@ -1033,6 +1043,8 @@ async fn analysis_export_socket_send_deadline_releases_only_after_send_drop() {
         broadcast_rx,
         reply_rx,
         session.clone(),
+        None,
+        None,
     ));
     assert!(run.publish(PreparedExport {
         artifact: Arc::from("{}"),
@@ -1049,12 +1061,14 @@ async fn analysis_export_socket_send_deadline_releases_only_after_send_drop() {
         Err(ExportError::Busy)
     ));
     drop(run);
-    assert!(session
-        .admit(
-            "replacement",
-            std::time::Instant::now() + std::time::Duration::from_secs(10)
-        )
-        .is_ok());
+    assert!(
+        session
+            .admit(
+                "replacement",
+                std::time::Instant::now() + std::time::Duration::from_secs(10)
+            )
+            .is_ok()
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1074,6 +1088,8 @@ async fn analysis_export_queued_bytes_expire_while_unrelated_send_stalls() {
         broadcast_rx,
         reply_rx,
         session.clone(),
+        None,
+        None,
     ));
     broadcasts.send(ServerMessage::ClearConnectionRows).unwrap();
     entered.notified().await;
@@ -1149,4 +1165,131 @@ async fn analysis_export_outbound_failure_cancels_retained_worker() {
         wire: Arc::from("{}")
     }));
     assert!(session.next_reply().await.is_none());
+}
+
+#[tokio::test]
+async fn history_invalidation_drops_stale_private_status_and_data() {
+    use crate::history::lifecycle::Generation;
+    use crate::history::reader_registry::{CancelToken, ResponseSlots};
+    use crate::ws_messages::{HistoryControlToken, HistoryHealth, HistoryOutcome, HistoryStatus};
+
+    let (broadcast_tx, broadcast_rx) = broadcast::channel(8);
+    let (reply_tx, reply_rx) = mpsc::channel(8);
+    let (page_tx, page_rx) = mpsc::channel(1);
+    let (sent_tx, mut sent_rx) = mpsc::channel::<Message>(8);
+    let sink = futures_util::sink::unfold(sent_tx, |tx, message| async move {
+        tx.send(message).await.map_err(|_| ())?;
+        Ok::<_, ()>(tx)
+    });
+    let generation = Arc::new(Generation::new(11));
+    let task = tokio::spawn(forward_outbound(
+        Box::pin(sink),
+        broadcast_rx,
+        reply_rx,
+        crate::analysis_export::ExportSession::new(),
+        Some(page_rx),
+        Some(generation.clone()),
+    ));
+    broadcast_tx
+        .send(ServerMessage::ClearConnectionRows)
+        .unwrap();
+    sent_rx.recv().await.unwrap();
+    assert_eq!(generation.advance_for_test().unwrap(), 12);
+    let message = sent_rx.recv().await.unwrap().into_text().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&message).unwrap(),
+        serde_json::json!({"action": "historyInvalidated", "generation": "000000000000000c"})
+    );
+
+    reply_tx
+        .send(ServerMessage::HistoryResult {
+            request_id: "old-status".into(),
+            outcome: HistoryOutcome::Status {
+                status: HistoryStatus {
+                    generation: HistoryControlToken(11),
+                    enabled: true,
+                    recording: true,
+                    retention_days: 30,
+                    budget_mib: 64,
+                    consent: None,
+                    database_path: Some("private/path".into()),
+                    health: HistoryHealth::Ready,
+                },
+            },
+        })
+        .await
+        .unwrap();
+    let status = sent_rx.recv().await.unwrap().into_text().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&status).unwrap(),
+        serde_json::json!({"action": "historyResult", "requestId": "old-status", "outcome": "superseded"})
+    );
+
+    let slots = ResponseSlots::with_deadline(1, std::time::Duration::from_secs(5));
+    let slot = slots.acquire().unwrap();
+    slot.fill("private-page".to_owned()).unwrap();
+    assert!(
+        page_tx
+            .send(history_control::PendingPage {
+                request_id: "old-page".to_owned(),
+                slot,
+                generation: generation.clone(),
+                expected: 11,
+                cancel: CancelToken::default(),
+                expires: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            })
+            .await
+            .is_ok()
+    );
+    let page = sent_rx.recv().await.unwrap().into_text().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&page).unwrap(),
+        serde_json::json!({"action": "historyResult", "requestId": "old-page", "outcome": "superseded"})
+    );
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_history_sink_is_closed_after_the_send_slice() {
+    use crate::history::lifecycle::Generation;
+    use crate::history::reader_registry::{CancelToken, ResponseSlots};
+
+    let (_broadcast_tx, broadcast_rx) = broadcast::channel(8);
+    let (_reply_tx, reply_rx) = mpsc::channel(8);
+    let (page_tx, page_rx) = mpsc::channel(1);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_sink = entered.clone();
+    let sink = futures_util::sink::unfold((), move |(), _: Message| {
+        entered_sink.notify_one();
+        std::future::pending::<Result<(), ()>>()
+    });
+    let generation = Arc::new(Generation::new(4));
+    let task = tokio::spawn(forward_outbound(
+        Box::pin(sink),
+        broadcast_rx,
+        reply_rx,
+        crate::analysis_export::ExportSession::new(),
+        Some(page_rx),
+        Some(generation.clone()),
+    ));
+    let slots = ResponseSlots::with_deadline(1, std::time::Duration::from_secs(5));
+    let slot = slots.acquire().unwrap();
+    slot.fill("private-page".to_owned()).unwrap();
+    assert!(
+        page_tx
+            .send(history_control::PendingPage {
+                request_id: "blocked".to_owned(),
+                slot,
+                generation,
+                expected: 4,
+                cancel: CancelToken::default(),
+                expires: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            })
+            .await
+            .is_ok()
+    );
+    entered.notified().await;
+    tokio::time::advance(std::time::Duration::from_millis(251)).await;
+    task.await.unwrap();
+    assert!(slots.acquire().is_some());
 }

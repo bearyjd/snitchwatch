@@ -13,6 +13,8 @@ Kirigami.ScrollablePage {
     property string selectedZoneName: ""
     readonly property var live: controller.liveJson ? JSON.parse(controller.liveJson) : null
     readonly property var saved: controller.savedJson ? JSON.parse(controller.savedJson) : null
+    readonly property bool canCompare: live !== null && saved !== null
+        && !controller.liveError && !controller.savedError && !controller.savedStale
     readonly property var snapshot: scope === "live" ? live : saved
     readonly property string loadError: scope === "live" ? controller.liveError : controller.savedError
     readonly property var zones: sortedZones(snapshot)
@@ -21,6 +23,26 @@ Kirigami.ScrollablePage {
 
     function findZone(data, name) {
         return data ? data.zones.find(zone => zone.name === name) || null : null;
+    }
+
+    function comparisonStatus() {
+        if (!live || controller.liveError)
+            return "Refresh Live to compare configurations.";
+        if (controller.savedError || controller.savedStale)
+            return "Refresh Saved to compare configurations.";
+        if (!saved)
+            return "Load Saved to compare configurations.";
+
+        const liveOnly = live.zones.map(zone => zone.name)
+            .filter(name => !findZone(saved, name)).sort();
+        const savedOnly = saved.zones.map(zone => zone.name)
+            .filter(name => !findZone(live, name)).sort();
+        const lines = [];
+        if (liveOnly.length)
+            lines.push("Live-only zones: " + liveOnly.join(", "));
+        if (savedOnly.length)
+            lines.push("Saved-only zones: " + savedOnly.join(", "));
+        return lines.join("\n");
     }
 
     function sortedZones(data) {
@@ -153,6 +175,16 @@ Kirigami.ScrollablePage {
             text: "Loading Live configuration…"
         }
 
+        Controls.Label {
+            objectName: "firewallComparisonStatus"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: page.comparisonStatus()
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            Accessible.name: text
+        }
+
         GridLayout {
             Layout.fillWidth: true
             visible: page.snapshot !== null
@@ -240,8 +272,7 @@ Kirigami.ScrollablePage {
                     services: page.snapshot ? page.snapshot.services : []
                     liveZone: page.selectedZone ? page.findZone(page.live, page.selectedZone.name) : null
                     savedZone: page.selectedZone ? page.findZone(page.saved, page.selectedZone.name) : null
-                    canCompare: page.live !== null && page.saved !== null
-                        && !page.controller.liveError && !page.controller.savedError && !page.controller.savedStale
+                    canCompare: page.canCompare
                 }
 
                 HostFirewallEdit {

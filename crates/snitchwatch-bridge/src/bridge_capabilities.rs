@@ -57,6 +57,8 @@ pub const BLOCKLIST_LEFTOVERS: &str = "blocklistLeftovers";
 pub const AI_CACHE_SUMMARY_EXPORT_V1: &str = "aiCacheSummaryExportV1";
 
 /// Private preview, clear, and delete requests on an authenticated GUI socket.
+pub const HISTORY_V1: &str = "historyV1";
+
 pub const HISTORY_CONTROL_V1: &str = "historyControlV1";
 
 /// The bridge sends `ServerMessage::DaemonPolicy` right after the

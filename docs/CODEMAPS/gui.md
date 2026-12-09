@@ -26,9 +26,17 @@ BridgeFeed, `*Model` types (Connections, Rules, Traffic, Blocklists, Profiles, C
 
 `HostFirewallPage.qml` uses `firewall_controller.rs` and the async D-Bus
 client in `host_firewall.rs`. It reads firewalld directly over the system bus,
-displays Live and Saved zones and policies, and previews and verifies
-scope-specific service and port edits. The system Flatpak manifest grants
+displays Live and Saved zones and policies, compares services and ports across
+scopes, and previews and verifies scope-specific edits. The system Flatpak manifest grants
 access to the firewalld bus name.
+
+### Connection History
+
+`HistoryPage.qml` and `history_controller.rs` use the authenticated bridge
+capability to manage consent, page and filter events, and inspect event-time
+rule evidence. The controller retains one page and bounded cursors.
+`HistoryRuleEvidence.qml` compares redacted snapshots and labels the last
+inspected firewalld default zone as current context.
 
 ### Tray, notifications, modes
 `TrayController` (`src/tray_controller.rs`) feeds `TrayMenu.qml`; `src/tray.rs` derives tooltip/menu label from bridge `TrayState`. `settings.rs:20` `SilentMode {Off, Allow, Deny}`; `silent_mode.rs` answers new rows once-only. Learning mode records via `learned/` (`shared.rs:77`; stale file discarded after 30 days, `store.rs:229`).

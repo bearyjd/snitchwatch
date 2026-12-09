@@ -129,6 +129,11 @@ Kirigami.GlobalDrawer {
             onTriggered: drawer.openPage("rules")
         },
         Kirigami.Action {
+            text: "Connection History"
+            icon.name: "view-history"
+            onTriggered: drawer.openPage("history")
+        },
+        Kirigami.Action {
             text: "Host Firewall"
             icon.name: "security-high"
             onTriggered: drawer.openPage("hostFirewall")

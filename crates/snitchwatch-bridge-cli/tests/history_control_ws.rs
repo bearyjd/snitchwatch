@@ -1,11 +1,11 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
-use snitchwatch_bridge::history::{enable, locate, Consent, Mode};
-use snitchwatch_bridge_cli::{run_with_options, BridgeConfig, RunOptions, RunningBridge, Storage};
+use serde_json::{Value, json};
+use snitchwatch_bridge::history::{Consent, Mode, enable, locate};
+use snitchwatch_bridge_cli::{BridgeConfig, RunOptions, RunningBridge, Storage, run_with_options};
 use tokio::{net::UnixStream, time::timeout};
-use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
+use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
 const WAIT: Duration = Duration::from_secs(5);
 type Client = WebSocketStream<UnixStream>;
@@ -28,6 +28,7 @@ async fn connect(bridge: &RunningBridge, history: bool) -> Client {
             caps.iter().any(|value| value == "historyControlV1"),
             history
         );
+        assert_eq!(caps.iter().any(|value| value == "historyV1"), history);
         client
     })
     .await
@@ -70,9 +71,11 @@ async fn preview(client: &mut Client, id: &str) -> String {
     assert_eq!(reply["leftover"], false);
     let token = reply["token"].as_str().unwrap();
     assert_eq!(token.len(), 16);
-    assert!(token
-        .bytes()
-        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    assert!(
+        token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
     token.to_owned()
 }
 
@@ -190,4 +193,151 @@ async fn ephemeral_bridge_does_not_advertise_history_control() {
     )
     .await;
     bridge.shutdown();
+}
+
+async fn history(client: &mut Client, value: Value) -> Value {
+    let id = value["requestId"].clone();
+    timeout(WAIT, async {
+        client.send(Message::Text(value.to_string())).await.unwrap();
+        while let Some(message) = client.next().await {
+            let Message::Text(text) = message.unwrap() else {
+                continue;
+            };
+            let reply: Value = serde_json::from_str(&text).unwrap();
+            if reply["action"] == "historyResult" && reply["requestId"] == id {
+                return reply;
+            }
+        }
+        panic!("connection closed before history reply to {id}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no history reply to {id}"))
+}
+
+#[tokio::test]
+async fn v1_records_explicit_consent_and_persists_authoritative_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let location = locate(Mode::User, Some(&state)).unwrap();
+    let start = || {
+        run_with_options(
+            BridgeConfig::user_unix_for_tests(temp.path()),
+            RunOptions {
+                storage: Storage::Persistent(state.clone()),
+                ..RunOptions::in_process()
+            },
+        )
+    };
+    let bridge = start().await.unwrap();
+    let stream = UnixStream::connect(&bridge.ws_socket_path).await.unwrap();
+    let (mut unauthorized, _) = client_async("ws://localhost/stream", stream).await.unwrap();
+    unauthorized.send(Message::Text(json!({
+        "action": "historyEnable", "requestId": "unauthorized", "consentTextId": "connection-history-v1",
+    }).to_string())).await.unwrap();
+    let frame = timeout(WAIT, unauthorized.next()).await.unwrap();
+    assert!(frame.is_none() || frame.unwrap().unwrap().is_close());
+    assert!(!location.dir().exists());
+
+    let mut client = connect(&bridge, true).await;
+    let state_before = history(
+        &mut client,
+        json!({"action": "historyStatus", "requestId": "before"}),
+    )
+    .await;
+    assert_eq!(state_before["outcome"], "status");
+    assert_eq!(state_before["status"]["enabled"], false);
+    assert_eq!(state_before["status"]["health"], "off");
+    assert_eq!(state_before["status"]["consent"], Value::Null);
+    assert_eq!(
+        state_before["status"]["databasePath"],
+        location.db_path().display().to_string()
+    );
+    let off = history(
+        &mut client,
+        json!({"action": "historyQuery", "requestId": "off"}),
+    )
+    .await;
+    assert_eq!(off["outcome"], "off");
+    assert!(!location.dir().exists());
+
+    for request in [
+        json!({"action": "historyEnable", "requestId": "invalid", "consentTextId": "previous-copy"}),
+        json!({"action": "historyRetention", "requestId": "invalid", "retentionDays": 8, "budgetMib": 64}),
+        json!({"action": "historyQuery", "requestId": "invalid", "limit": 0}),
+        json!({"action": "historyQuery", "requestId": "invalid", "cursor": {"generation": 9, "tsMs": 4, "id": 1}}),
+        json!({"action": "historyQuery", "requestId": "invalid", "cursor": {"generation": "0123456789abcdef", "tsMs": 4, "id": 1, "unknown": 1}}),
+    ] {
+        assert_eq!(
+            history(&mut client, request).await["outcome"],
+            "invalidRequest"
+        );
+    }
+    assert!(!location.dir().exists());
+
+    let enabled = history(&mut client, json!({
+        "action": "historyEnable", "requestId": "enable", "consentTextId": "connection-history-v1",
+    })).await;
+    assert_eq!(enabled["outcome"], "updated", "{enabled}");
+    assert_eq!(enabled["status"]["health"], "ready");
+    assert_eq!(enabled["status"]["recording"], true);
+    assert_eq!(
+        enabled["status"]["consent"]["textId"],
+        "connection-history-v1"
+    );
+    assert!(enabled["status"]["consent"]["acceptedMs"].as_i64().unwrap() > 0);
+
+    let enlarged = history(&mut client, json!({
+        "action": "historyRetention", "requestId": "retention", "retentionDays": 90, "budgetMib": 256,
+    })).await;
+    assert_eq!(enlarged["outcome"], "updated", "{enlarged}");
+    assert_eq!(enlarged["status"]["retentionDays"], 90);
+    assert_ne!(
+        enlarged["status"]["generation"],
+        enabled["status"]["generation"]
+    );
+    let disabled = history(
+        &mut client,
+        json!({"action": "historyDisable", "requestId": "disable"}),
+    )
+    .await;
+    assert_eq!(disabled["outcome"], "updated", "{disabled}");
+    assert_eq!(disabled["status"]["enabled"], false);
+    assert_eq!(disabled["status"]["recording"], false);
+    assert!(location.db_path().is_file());
+
+    let prior_consent = disabled["status"]["consent"].clone();
+    close(client).await;
+    bridge.shutdown();
+    // shutdown signals the transports and returns before the control worker
+    // releases its writer lock. A process restart would wait for that exit.
+    timeout(WAIT, async {
+        loop {
+            let gate = snitchwatch_bridge::history::control::ControlGate::start(
+                Mode::User,
+                Some(&state),
+                Default::default(),
+            );
+            if gate.open_preview_session().handle().preview().is_ok() {
+                break;
+            }
+            drop(gate);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("old bridge did not release history writer lock");
+    let restarted = start().await.unwrap();
+    let mut client = connect(&restarted, true).await;
+    let state_after = history(
+        &mut client,
+        json!({"action": "historyStatus", "requestId": "after"}),
+    )
+    .await;
+    assert_eq!(state_after["status"]["retentionDays"], 90);
+    assert_eq!(state_after["status"]["budgetMib"], 256);
+    assert_eq!(state_after["status"]["consent"], prior_consent);
+    assert_eq!(state_after["status"]["enabled"], false);
+    assert_eq!(state_after["status"]["health"], "off", "{state_after}");
+    restarted.shutdown();
 }

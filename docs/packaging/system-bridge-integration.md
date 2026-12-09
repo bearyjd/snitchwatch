@@ -129,9 +129,9 @@ with the socket they dial (PR #166 H1):
 - `/etc/opensnitchd/default-config.json` (source:
   `packaging/system/opensnitchd-default-config.json`): `DefaultAction: allow`
   (owner decision 2026-10-25; `deny` is an operator opt-in) and
-  `Server.Address: unix:opensnitchd.sock`. It replaces the bluebuild
-  recipe's own per-user TCP config, so copy the staged tree into the
-  image after the recipe's `files` module.
+  `Server.Address: unix:opensnitchd.sock`. The BlueBuild recipe carries the
+  same config. Copy the staged tree after the recipe's `files` module so
+  the staged config and its systemd drop-in ship together.
 - `/usr/lib/systemd/system/opensnitch.service.d/snitchwatch-system-bridge.conf`
   (source: `packaging/system/opensnitch-snitchwatch-system-bridge.conf`), so
   the relative address resolves inside the protected runtime directory, after

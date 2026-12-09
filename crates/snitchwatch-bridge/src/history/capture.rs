@@ -65,11 +65,12 @@ use std::time::{Duration, Instant};
 
 use snitchwatch_proto::protocol::{Connection, Event, Rule};
 
+use super::Consent;
 use super::admission::{Admission, AdmissionConfig, Refusal};
 use super::budget::Budget;
 use super::caps::{DstHost, ProcessPath, Protocol, RuleName};
 pub use super::capture_stats::CaptureStats;
-use super::capture_stats::{add, Counters};
+use super::capture_stats::{Counters, add};
 use super::control_lock::WriterLock;
 use super::gaps::{Losses, StandingLabels};
 use super::guard::{DecisionGuard, DecisionOutcome};
@@ -80,11 +81,10 @@ use super::pending::{PendingGuards, PendingKey};
 use super::pinned_queue::PinnedQueue;
 use super::pins::{PinId, PinRegistry};
 use super::record::{Action, AnsweredBy, EventRecord};
-use super::rule_identity::{identify, RuleClass, RuleIdentity};
-use super::settings::{Settings, DEFAULT_RETENTION_DAYS};
+use super::rule_identity::{RuleClass, RuleIdentity, identify};
+use super::settings::{DEFAULT_RETENTION_DAYS, Settings};
 use super::snapshots::snapshot_for;
 use super::writer::{Engine, Item, QUEUE_MAX_BYTES, QUEUE_MAX_COUNT};
-use super::Consent;
 
 /// Events whose first is no more than this many ms before them coalesce.
 const COALESCE_WINDOW_MS: i64 = 1000;
@@ -278,6 +278,7 @@ pub(super) struct Shared {
     /// When the shutdown drain ends: set once, by the writer, on the first
     /// batch it takes after the queue closed.
     drain_deadline: OnceLock<Instant>,
+    live_session_start_ms: OnceLock<i64>,
     counters: Counters,
     #[cfg(test)]
     probe: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
@@ -311,6 +312,7 @@ impl Shared {
             no_gui_prompts: AtomicBool::new(false),
             disabling: AtomicBool::new(false),
             drain_deadline: OnceLock::new(),
+            live_session_start_ms: OnceLock::new(),
             counters: Counters::default(),
             #[cfg(test)]
             probe: Mutex::new(None),
@@ -563,7 +565,8 @@ impl Capture {
         // failure is retried by the writer before it commits anything: until
         // the session began, a heartbeat or an end would overwrite what the
         // crashed session left.
-        let began = match engine.begin_session(&registry, &limits) {
+        let started_ms = registry.now();
+        let began = match engine.begin_session_at(&registry, &limits, started_ms) {
             Ok(_) => true,
             Err(e) => {
                 tracing::warn!(error = %e, "history could not start its session; retrying");
@@ -577,6 +580,9 @@ impl Capture {
             generation,
             acceptance,
         ));
+        if began {
+            let _ = shared.live_session_start_ms.set(started_ms);
+        }
         let rx = shared
             .queue
             .take_receiver()
@@ -639,6 +645,10 @@ impl Capture {
     /// A prompt arrived with no authenticated GUI: no row can exist for it.
     pub fn note_no_gui_prompt(&self) {
         self.shared.no_gui_prompts.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn live_session_start_ms(&self) -> Option<i64> {
+        self.shared.live_session_start_ms.get().copied()
     }
 
     /// What history cannot observe today (standing notes, not gaps).

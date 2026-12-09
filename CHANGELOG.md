@@ -15,6 +15,11 @@ separately built Flatpak to ship to users.
 
 ### Host Firewall
 
+- The r17 comparison highlights service and port differences between Live and
+  Saved and shows zones present in only one scope. Load Saved explicitly for
+  the comparison. Existing firewall changes still go through preview and
+  confirmation.
+
 - A Host Firewall page inspects firewalld zones, bindings, services, ports, rich rules, and policies.
   Compare Live and Saved settings, then preview and apply a single zone-scoped service or port edit.
   Snitchwatch rechecks the preview before writing and reads the result back from firewalld. Live inspection
@@ -22,6 +27,14 @@ separately built Flatpak to ship to users.
   [#452](https://github.com/bearyjd/snitchwatch/pull/452)
 
 ### Connection history
+
+- The r17 desktop and bridge can opt in to recording, browse one page at a
+  time, filter by application, destination, time and verdict, and search a
+  bounded batch of older pages. Recording starts off. Gaps are shown with
+  estimates, and older bridges report the feature as unavailable.
+- Open a recorded event to compare its redacted rule snapshot with the current
+  rule. A rule's recorded fields can match even when withheld conditions or
+  unrecorded list contents changed.
 
 - The bridge now has an opt-in local history store with sessions, connection and prompt outcomes, rule
   snapshots, and records of gaps in coverage. History starts off. The storage budget, time-based expiry,
@@ -39,8 +52,8 @@ separately built Flatpak to ship to users.
   [Recovery #458](https://github.com/bearyjd/snitchwatch/pull/458)
 - Preview, clear, and delete are available over the authenticated GUI socket when persistent history control
   is configured. Preview tokens expire and belong to the connection that issued them. Replies are private,
-  and history operations run separately from verdicts. The history browser, enablement controls, and
-  retention settings remain pending in the desktop GUI.
+  and history operations run separately from verdicts. Older desktop releases
+  do not expose these controls.
   [Token ownership #460](https://github.com/bearyjd/snitchwatch/pull/460) ·
   [WebSocket controls #462](https://github.com/bearyjd/snitchwatch/pull/462)
 - History database schema v5 distinguishes eviction from the start of the history from eviction limited to

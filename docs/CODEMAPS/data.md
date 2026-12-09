@@ -32,5 +32,6 @@ Userspace `scans.db`: `$SNITCHWATCH_SCANNER_STATE_DIR`, else `$XDG_STATE_HOME/sn
 ## Wire formats
 gRPC `ui.proto` is built by `crates/snitchwatch-proto/build.rs`. WebSocket
 JSON is defined in `ws_messages.rs`. `history_control_wire.rs` defines the
-history preview, clear and delete requests and replies. Preview tokens use
-hex strings. The bridge binds them to one WebSocket connection.
+history preview, clear and delete requests and replies. `history_wire.rs`
+defines `historyV1` requests and replies, including exact cursor generations
+and selected-event evidence. Preview tokens use hex strings. The bridge binds them to one WebSocket connection.

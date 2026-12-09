@@ -97,6 +97,8 @@ fn main() {
                 "qml/RulesImportSheet.qml",
                 "qml/RuleEditorSheet.qml",
                 "qml/ProfilesPage.qml",
+                "qml/HistoryPage.qml",
+                "qml/HistoryRuleEvidence.qml",
                 "qml/HostFirewallPage.qml",
                 "qml/HostFirewallZone.qml",
                 "qml/HostFirewallEdit.qml",
@@ -159,6 +161,7 @@ fn main() {
     .file("src/geo_model.rs")
     .file("src/scanner_controller.rs")
     .file("src/firewall_controller.rs")
+    .file("src/history_controller.rs")
     .file("src/learning_review_controller.rs")
     .file("src/daemon_health_model.rs")
     .file("src/deny_status_model.rs")

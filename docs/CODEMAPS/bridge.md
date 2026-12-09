@@ -27,7 +27,7 @@ Lib: 246 .rs files (many `*_tests.rs`). CLI orchestration: `crates/snitchwatch-b
 | `profiles/` (`ProfilesManager` `mod.rs:110`, store, network_watcher) | profile rules; own trait `ProfileRuleSink` (`enforcer.rs:53`) |
 | `curated/` (data `data/curated-defaults-v1.json`) | opt-in recommended rules |
 | `diagnostics/`, `daemon_liveness.rs`, `daemon_watchdog.rs`, `daemon_alerts.rs`, `daemon_config.rs` | daemon health |
-| `history/` | SQLite connection history, off by default. Capture includes daemon events and accepted prompt outcomes. Authenticated WebSocket clients can preview, clear and delete. Enablement is planned. |
+| `history/` | SQLite connection history, off by default. Capture includes daemon events and accepted prompt outcomes. Authenticated WebSocket clients can opt in, page through history, inspect rule evidence, and preview, clear or delete history. |
 | `analysis_export/` | redacted cache-only export |
 | `sqlite_file.rs`, `state_file.rs` | owner-only file helpers |
 

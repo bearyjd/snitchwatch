@@ -10,6 +10,7 @@ mod blocklist_wire;
 mod curated_wire;
 mod diagnostic_wire;
 mod history_control_wire;
+pub(crate) mod history_wire;
 mod profile_wire;
 mod reply_to;
 mod rule_wire;
@@ -17,26 +18,30 @@ mod status_wire;
 mod verdict_wire;
 pub use crate::curated::intent::IntentContext;
 pub use blocklist_wire::{
-    BlocklistEntry, BlocklistSummary, BLOCKLIST_ENTRIES_PAGE_MAX, ENFORCEMENT_NOT_ENFORCED,
+    BLOCKLIST_ENTRIES_PAGE_MAX, BlocklistEntry, BlocklistSummary, ENFORCEMENT_NOT_ENFORCED,
     ENFORCEMENT_PENDING, ENFORCEMENT_RULE_INSTALLED, LEFTOVER_CAUSE_NO_STATE_DIR,
     LEFTOVER_CAUSE_STORE_UNREADABLE,
 };
 pub use curated_wire::{
-    decode_client_message, CuratedIntentPurpose, CuratedRequestOutcome, CuratedRequestResult,
-    IntentDecodeError,
+    CuratedIntentPurpose, CuratedRequestOutcome, CuratedRequestResult, IntentDecodeError,
+    decode_client_message,
 };
 
 pub use diagnostic_wire::{
     CheckKind, CheckStatus, DiagnosticCheck, MonitorFallback, ProcessMonitorReport,
 };
 pub use history_control_wire::{HistoryControlOutcome, HistoryControlToken};
+pub use history_wire::{
+    HISTORY_CONSENT_TEXT_ID, HistoryConsent, HistoryCursor, HistoryHealth, HistoryOutcome,
+    HistoryStatus,
+};
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
 pub use rule_wire::{RuleCommandOutcome, RuleHitWire};
 pub use status_wire::{AboutInfo, ConnectionsStatus, DaemonPolicy, StorageStatus, TrafficEvent};
 pub use verdict_wire::{
-    effective_verdict_duration, AutoAnswer, ConnectionRow, VerdictAction, VerdictDuration,
-    VerdictScope,
+    AutoAnswer, ConnectionRow, VerdictAction, VerdictDuration, VerdictScope,
+    effective_verdict_duration,
 };
 
 use crate::notice::Notice;
@@ -51,6 +56,14 @@ use crate::tray_state::TrayState;
     rename_all_fields = "camelCase"
 )]
 pub enum ServerMessage {
+    HistoryInvalidated {
+        generation: HistoryControlToken,
+    },
+    HistoryResult {
+        request_id: String,
+        #[serde(flatten)]
+        outcome: HistoryOutcome,
+    },
     HistoryControlResult {
         request_id: String,
         #[serde(flatten)]
@@ -476,6 +489,12 @@ macro_rules! client_message {
     };
 }
 client_message! {
+    HistoryStatus { request_id: String },
+    HistoryQuery { request_id: String, cursor: Option<HistoryCursor>, limit: Option<usize> },
+    HistoryEvidence { request_id: String, event: HistoryCursor },
+    HistoryEnable { request_id: String, consent_text_id: String },
+    HistoryDisable { request_id: String },
+    HistoryRetention { request_id: String, retention_days: u16, budget_mib: u16 },
     HistoryPreview {
         request_id: String,
     },
@@ -771,6 +790,12 @@ impl<'de> Deserialize<'de> for ClientMessage {
 impl std::fmt::Debug for ClientMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::HistoryStatus { .. }
+            | Self::HistoryQuery { .. }
+            | Self::HistoryEvidence { .. }
+            | Self::HistoryEnable { .. }
+            | Self::HistoryDisable { .. }
+            | Self::HistoryRetention { .. } => f.write_str("ClientMessage(History)"),
             Self::HistoryPreview { .. }
             | Self::HistoryClear { .. }
             | Self::HistoryDelete { .. } => f.write_str("ClientMessage(HistoryControl)"),
@@ -788,6 +813,8 @@ impl std::fmt::Debug for ClientMessage {
 impl std::fmt::Debug for ServerMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::HistoryInvalidated { .. } => f.write_str("ServerMessage(HistoryInvalidated)"),
+            Self::HistoryResult { .. } => f.write_str("ServerMessage(HistoryResult)"),
             Self::HistoryControlResult { .. } => f.write_str("ServerMessage(HistoryControlResult)"),
             Self::CacheSummaryExport { .. } => f.write_str("ServerMessage(CacheSummaryExport)"),
             Self::CacheSummaryExportRefused { .. } => {

@@ -5,6 +5,7 @@
         { name: "Connections", title: "Connections", first: "Switch 'Pending only'" },
         { name: "Geography", title: "Geography", first: "QQuickListView 'Countries by connections'" },
         { name: "Rules", title: "Rules", first: "QQuickListView" },
+        { name: "Connection History", title: "Connection History", first: "GuardedButton 'Refresh'", loadingFocus: "ScrollView" },
         { name: "Host Firewall", title: "Host Firewall", first: "GuardedRadioButton 'Live'", loadingFocus: "ScrollView" },
         { name: "Blocklists", title: "Blocklists", first: "FocusOrderListView" },
         { name: "Traffic", title: "Traffic", first: "TrafficPage 'Traffic'" },
@@ -34,6 +35,11 @@
     function drawer() { return probe.shell.globalDrawer; }
     function focused() { return probe.shell.activeFocusItem; }
     function inDrawer(item) { return probe.inside(item, probe.drawer().contentItem); }
+    function isEntry(item, name) {
+        return probe.inDrawer(item) && item.Accessible
+            && item.Accessible.role === Accessible.ListItem
+            && String(item.Accessible.name) === name;
+    }
     function page() { return probe.shell.pageStack.currentItem; }
     // Wait (bounded, spinning the event loop) until cond() holds.
     // Wall clock, not a loop count: on a loaded machine each wait(25) takes
@@ -111,7 +117,7 @@
         // 2. Open from a fresh window, by keys alone; Escape closes it and
         //    puts focus back on the opener.
         probe.openDrawer();
-        probe.expect(probe.label(probe.focused()) === "GlobalDrawerActionItem 'Connections'", "focus did not land on the first entry: " + probe.label(probe.focused()));
+        probe.expect(probe.isEntry(probe.focused(), "Connections"), "focus did not land on the first entry: " + probe.label(probe.focused()));
         probe.phase = "Escape";
         probe.tc.keyClick(Qt.Key_Escape);
         probe.waitClosed();
@@ -134,7 +140,7 @@
         }
         probe.expect(JSON.stringify(seen) === JSON.stringify(probe.entries.map(e => e.name)),
                      "drawer entries are " + JSON.stringify(seen));
-        probe.expect(probe.label(probe.focused()) === "GlobalDrawerActionItem 'Connections'", "Tab left the drawer or did not wrap: " + probe.label(probe.focused()));
+        probe.expect(probe.isEntry(probe.focused(), "Connections"), "Tab left the drawer or did not wrap: " + probe.label(probe.focused()));
         probe.expect(roles.every(r => r === Accessible.ListItem), "drawer entries are not list items: " + roles.join());
         probe.sweep("drawer open");
         probe.expect(probe.names[probe.openerName] === true, "no control named '" + probe.openerName + "'");
@@ -150,7 +156,7 @@
             const key = probe.keys[i % 3];
             probe.openDrawer();
             probe.phase = "entry '" + entry.name + "'";
-            probe.expect(probe.tabUntil(f => probe.label(f) === "GlobalDrawerActionItem '" + entry.name + "'", 14), "cannot Tab to '" + entry.name + "'");
+            probe.expect(probe.tabUntil(f => probe.isEntry(f, entry.name), probe.entries.length + 1), "cannot Tab to '" + entry.name + "'");
             const old = probe.page();
             for (const k of probe.keys) probe.held(entry.name, k);
             probe.expect(probe.page() === old && probe.drawer().drawerOpen, entry.name + ": a held key switched the page");

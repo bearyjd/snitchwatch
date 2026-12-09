@@ -1,6 +1,6 @@
 //! Strict raw-frame boundary for modern consent operations. The top-level
 //! visitor preserves duplicate keys before any serde_json value map exists.
-use super::{valid_request_id, ClientMessage};
+use super::{ClientMessage, valid_request_id};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -44,6 +44,7 @@ pub struct IntentDecodeError {
     pub modern: bool,
     pub export: Option<crate::analysis_export::ExportError>,
     pub history_control: bool,
+    pub history_api: bool,
     pub request_id: Option<String>,
 }
 
@@ -299,11 +300,29 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
         modern: false,
         export: None,
         history_control: false,
+        history_api: false,
         request_id: None,
     })?;
     let result = decode_fields(fields);
     if text.len() > MAX_INTENT_MESSAGE_BYTES {
         match result {
+            Ok(
+                ClientMessage::HistoryStatus { request_id }
+                | ClientMessage::HistoryQuery { request_id, .. }
+                | ClientMessage::HistoryEvidence { request_id, .. }
+                | ClientMessage::HistoryEnable { request_id, .. }
+                | ClientMessage::HistoryDisable { request_id }
+                | ClientMessage::HistoryRetention { request_id, .. },
+            ) => {
+                return Err(IntentDecodeError {
+                    modern: true,
+                    export: None,
+                    history_control: false,
+                    history_api: true,
+                    request_id: Some(request_id),
+                });
+            }
+
             Ok(
                 ClientMessage::HistoryPreview { request_id }
                 | ClientMessage::HistoryClear { request_id, .. }
@@ -313,6 +332,7 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
                     modern: true,
                     export: None,
                     history_control: true,
+                    history_api: false,
                     request_id: Some(request_id),
                 });
             }
@@ -326,8 +346,9 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
                     modern: true,
                     export: None,
                     history_control: false,
+                    history_api: false,
                     request_id: Some(request_id),
-                })
+                });
             }
             other => return other,
         }
@@ -354,6 +375,11 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
     }) {
         return super::history_control_wire::decode_fields(fields, nested_duplicate);
     }
+    if fields.iter().any(|(key, value)| {
+        key == "action" && value.as_str().is_some_and(super::history_wire::is_request)
+    }) {
+        return super::history_wire::decode_fields(fields, nested_duplicate);
+    }
     let modern = fields
         .iter()
         .any(|(key, value)| key == "action" && value.as_str().is_some_and(modern_action));
@@ -365,6 +391,7 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
             modern: false,
             export: None,
             history_control: false,
+            history_api: false,
             request_id: None,
         });
     }
@@ -373,6 +400,7 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
         modern: true,
         export: None,
         history_control: false,
+        history_api: false,
         request_id,
     };
     let mut map = serde_json::Map::new();
