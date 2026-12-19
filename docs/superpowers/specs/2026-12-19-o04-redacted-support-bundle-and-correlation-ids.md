@@ -10,8 +10,11 @@ GUI lag", [roadmap](2026-10-24-competitive-feature-roadmap.md) line 197;
 dependency "export allowlist and diagnostic event schema").
 **Depends on C06's redaction pipeline**
 ([C06 design](2026-12-19-c06-process-tree-and-args.md),
-`snitchwatch_bridge::redact`). It builds on O03's Status page (#476) and on the
-analysis export's preview-and-save flow.
+`snitchwatch_bridge::redact`, PR C06-1). It builds on O03's Status page (#476)
+and on the analysis export's preview-and-save flow. Its `profiles.auditPersistent`
+and `transitions24h` keys exist only if
+[P07](2026-12-19-p07-profile-transition-audit-log.md) is merged (see the bridge
+section below).
 
 ## Goal
 
@@ -33,7 +36,9 @@ analysis export's preview-and-save flow.
   sandboxed GUI cannot read them (see current state). The bundle tells the user
   how to add an excerpt by hand.
 - **No connection rows, hosts, IPs, executable paths, rules or history events
-  in the bundle** (OD3). Counts and states only.
+  in the structured sections** (OD3). Counts and states only. The two optional
+  log tails (OD4, default off) are free text and **can** contain hosts, IPs and
+  paths. The notice and the preview say so plainly.
 - **No tracing framework change** (OpenTelemetry etc.) and no persistent trace
   store.
 - **No second redactor.** C06's pipeline plus the analysis export's HMAC
@@ -118,9 +123,9 @@ analysis export's preview-and-save flow.
 | Health states, counters, timings | Low | include |
 | Profile names and network ids | Location (see P07) | **HMAC pseudonyms** per bundle, or counts only (OD5) |
 | Connection rows, hosts, IPs, paths | Browsing and activity history | **exclude** (OD3) |
-| Bridge or GUI log messages | Anything formatted into a message | include only from the **structured log ring**, with allowlisted fields, every string through the C06 pipeline, and WARN and above only |
-| Crash log tail | Paths, user strings in panic messages | the last 50 lines through the C06 pipeline and home-path rule; opt-in checkbox (OD4) |
-| `gui.log` | Unbounded free text | **excluded by default**; opt-in, last 200 lines, redacted (OD4) |
+| Bridge log messages | Anything formatted into a message | only events a callsite has **explicitly marked ring-eligible** (Part B), allowlisted fields of a restricted shape, no free text |
+| Crash log tail | Paths, hosts and user strings in panic messages | **opt-in, default off** (OD4). When on: the last 50 lines through the C06 pipeline and home-path rule, which remove secrets and the user's home path, **not hosts, IPs or other paths** |
+| `gui.log` | Unbounded free text, hosts, IPs, paths | **opt-in, default off**, last 200 lines, same limits as the crash tail (OD4) |
 | Handshake token, socket paths' secrets | Session takeover | **never**. A canary test asserts the token is absent |
 | Environment variables | Secrets | **never**, apart from a fixed allowlist of names with values (`SNITCHWATCH_LOG` set or not, `QT_QPA_PLATFORM`, `XDG_CURRENT_DESKTOP`) |
 
@@ -154,18 +159,62 @@ There is no clipboard copy in v1 (OD6) and no upload ever.
 - For client messages that have no `requestId` (`ActivateProfile`,
   `SetFilteringPaused`, verdicts, …), `ws_server` assigns `b-<connection
   seq>-<n>` on receipt. No wire change is needed.
+- **`corr` is a log-join hint, not an identity.** A client chooses its own
+  `requestId`, so it can reuse another session's value or a predictable one.
+  Nothing may use `corr` for an access or routing decision, and the bridge's
+  lines also carry the connection's sequence number (`conn`), so two sessions
+  that choose the same ID stay distinguishable.
 
-**A2. Bridge spans.**
-- `ws_server` opens a `tracing` span `ws_request{corr, action}` around the
-  handling of each client message. `action` is the message's static name.
-- `DaemonCommands::send_*` records `notif = <id>` inside the current span when
-  it assigns `next_id`, and also logs one INFO line, "daemon command sent",
-  with `corr`, `notif` and the notification type.
-- The correlated reply logs `notif`, `ok` and the elapsed milliseconds. The
-  existing late or unknown warnings keep `id`.
-- Prompt handling logs `row = ask-<n>` on arrival, on reply (with `corr` of the
-  answering verdict) and on timeout.
-- **No payload, path, host or rule name is added to any log line.**
+**A2. Carrying `corr` to the daemon command.** A tracing span entered in
+`ws_server` does **not** reach the place where the notification ID is
+assigned, so the design does not rely on spans crossing anything:
+- `ws_server` queues each message on the `handles.inbound` mpsc
+  (`ws_server.rs:428-433`) and moves on.
+- The consumer is the loop in `crates/snitchwatch-bridge-cli/src/lib.rs`
+  (the channel at `:252`, the `try_route` chain at `:562-578`), which hands the
+  message to workers and spawned tasks.
+- `next_id` is assigned later still, in `DaemonCommands::send`
+  (`daemon_commands.rs:658-659`), called from `rule_commands.rs:244`, `:270`,
+  `:288` and `:320`, `rule_commands/steps.rs:25`, `rule_effect.rs:31`,
+  `rules_import/apply.rs:264`, `daemon_commands/curated_command.rs:192` and
+  `:257`, and `curated/manager_orphans.rs:166`.
+
+So `corr` travels **as data**:
+1. **Stamp at the channel.** `ws_server` computes `corr` (A1) and queues it
+   with the message. Two options, for the plan to choose:
+   - *(a) An envelope* `Inbound { corr, message }` as the channel's item type.
+     One place stamps it, no message variant changes, and a new variant cannot
+     forget it. Recommended. **Cost:** it changes `WsHandles.inbound`'s type
+     (`ws_server.rs:51`), its construction at `bridge-cli/src/lib.rs:382`,
+     `serve_with_blocklists` (`ws_server.rs:735-760`, whose consumer at `:759`
+     must unwrap it) and the five `inbound: inbound_tx` constructions in
+     `ws_server/tests.rs`.
+   - *(b) A `#[serde(skip)] corr` field* stamped like `SetFilteringPaused`'s
+     `sender_uid` (`ws_messages.rs:692-696`), on every variant that can lead to
+     a daemon command. No channel change, but it touches every such variant
+     and is easy to forget on a new one.
+2. **Enter in the consumer.** The loop at `lib.rs:562-578` opens
+   `info_span!("ws_request", corr, action)` and instruments the routing of
+   that message. That only covers log lines emitted synchronously during
+   routing. Spawned tasks must be `.instrument`ed or log `corr` as an explicit
+   field.
+3. **Pass it explicitly.** The `try_route` handlers receive `corr` as an
+   argument and pass it to the send call sites listed above.
+   `DaemonCommands::send`, `send_blocklist` and `send_curated*` take a
+   `corr: &Corr` (thin wrappers keep today's signatures for callers that have
+   none). When they assign `next_id` they log one INFO line, "daemon command
+   sent", with **explicit** `corr`, `notif` and the notification type. They do
+   not read `Span::current()`. The in-flight entry keeps `corr`, so the reply
+   line can name it too.
+4. **Commands the bridge starts itself** (profile enforcement, blocklist
+   refresh, the curated orphan clean-up) have no client `corr`. They get an
+   internal tag `i-<kind>-<n>`, where `kind` is a static name such as
+   `enforce`, `blocklist` or `orphan`.
+5. The correlated reply logs `corr`, `notif`, `ok` and the elapsed
+   milliseconds. The existing late or unknown warnings keep `id`.
+6. Prompt handling logs `row = ask-<n>` on arrival, on reply (with the `corr`
+   of the answering verdict) and on timeout.
+7. **No payload, path, host or rule name is added to any log line.**
 
 **A3. Daemon join.** The daemon log line `[notification] change rule: <rule>
 <id>` (`notifications.go:123`) carries the same `<id>` as the bridge's `notif`.
@@ -179,35 +228,37 @@ with `SNITCHWATCH_LOG`.
 ### Part B: the structured log ring (bridge)
 
 - **What it is.** A `tracing_subscriber::Layer` in the bridge that keeps the
-  last **500** events at **WARN and above, plus the A2 command INFO lines**,
-  in memory only.
+  last **500** events in memory only. An event enters the ring **only if its
+  callsite marks it ring-eligible** with a static field, for example
+  `warn!(ring = true, notif = reply.id, ok, "ignoring a late daemon reply")`.
+  An unmarked event is never stored, whatever its level or target. The marked
+  set is the A2 command INFO lines plus a short reviewed list of WARN and
+  ERROR callsites. The `ring` field itself is not stored.
 - **What an entry holds:**
   - `atMs`, `level`, `target`;
   - the **callsite**: `Metadata::file()` and `line()`, which names the log
     statement without any runtime text;
-  - `message`, **only for allowlisted callsites** (see below);
-  - allowlisted fields: `corr`, `notif`, `row`, `ok`, `elapsedMs`, `missed`,
-    `kind`, `error_kind`.
-- **Why the message is not taken wholesale.** In `tracing`, `warn!("x {}", v)`
-  records the `message` field as the formatted text, with `v` interpolated.
-  The event carries no separate static template string. A layer that stored
-  `message` would therefore capture whatever paths, hosts or rule names a call
-  formats in. The rule is:
-  - **By default the message text is dropped.** The entry is identified by
-    callsite, plus allowlisted fields.
-  - **A message is kept only for callsites on a fixed allowlist** of log
-    statements that format no arguments, such as
-    `warn!(id = reply.id, ok, "ignoring a late daemon reply")`
-    (`daemon_commands.rs:525`). The allowlist is keyed by target, file and line
-    pattern, and is pinned by a test that greps those callsites for `{`.
-  - Even then, the text goes through `strip_display_hazards` and the C06
-    `redact` pipeline.
-- **Bounds.** Other fields are dropped. Each string value goes through
-  `strip_display_hazards` and the C06 pipeline and is capped at 200 characters.
+  - `message`, which is a **literal** by rule (see below);
+  - allowlisted fields: `corr`, `conn`, `notif`, `row`, `ok`, `elapsedMs`,
+    `missed`, `kind`, `error_kind`.
+- **Field value shape.** A field value is kept only if it is a number or a
+  bool, or a string matching `[A-Za-z0-9_-]{1,64}`. Anything else is dropped,
+  not redacted and kept. That excludes paths, hosts and free text by shape.
+  Fields recorded with `?value` are dropped.
+- **Why the message is a literal.** In `tracing`, `warn!("x {}", v)` records
+  the `message` field as the formatted text, with `v` interpolated, so a layer
+  that stored every message would capture whatever paths, hosts or rule names a
+  call formats in. A marked callsite must therefore have a literal message
+  that formats no arguments. A test greps every `ring = true` callsite and
+  fails on `{` in its message or on a `?` or `%` field sigil. Adding the marker
+  to a callsite is the review point.
+- **Bounds.** The message is cut at 200 characters and passes through
+  `strip_display_hazards` and the C06 pipeline as a second line of defence.
 - **Placement.** The layer sits in `crates/snitchwatch-bridge-cli/src/logging.rs`,
   next to the existing frame cap, and does not change what reaches stderr.
-- **No `Debug` formatting.** Fields recorded with `?value` are dropped unless
-  allowlisted.
+- **Existing callsites** such as `daemon_commands.rs:525` use field names
+  outside the allowlist (`id`). Marking them means renaming the field to
+  `notif`, which is part of O04-2.
 
 ### Part C: GUI lag counters
 
@@ -264,8 +315,32 @@ Reply:
   first) to fit.
 - The reply must arrive within 5 s. A section the bridge cannot build in time
   yields `outcome: "unavailable"`.
-- Every value comes from state the bridge already holds. **There is no new
-  daemon call.**
+- The reply goes to the asking connection only, through its `ReplyTo`
+  (`ws_messages/reply_to.rs:10`, stamped in `stamp_reply`, `ws_server.rs:656`),
+  never the broadcast.
+- **In-flight cap.** At most one `supportBundle` request per connection and
+  two across the bridge at once. A further request gets `outcome: "busy"`.
+  `requestId` is client-chosen (A1), so the cap, not the ID, is what bounds the
+  work.
+- **Where the values come from.** Most come from state the bridge already
+  holds: version, mode, capabilities, daemon policy, monitor, checks,
+  statistics and transport. Some do not:
+  - `history.gapRows24h` needs a count query through the history reader
+    registry, which takes a reader slot (bounded). It is `null` when history is
+    off or no slot is free.
+  - `commands.sent24h`, `refused24h` and `timedOut24h` are **new counters** in
+    `DaemonCommands` (O04-1).
+  - `profiles.auditPersistent` and `transitions24h` exist only once P07 is
+    merged. Without it the keys are absent, and the shape guard pins both
+    variants.
+  - `logRing` is new (Part B).
+
+  There is **no new daemon call**.
+- **Debug is a fixed string.** `ClientMessage`'s `Debug` falls back to
+  `redacted_message_debug`, which prints the whole serialised payload
+  (`ws_messages.rs:807-866`), and the section carries the log ring. The new
+  variants get explicit arms, `ClientMessage(SupportBundle)` and
+  `ServerMessage(SupportBundle)`, so a stray `{:?}` cannot print it.
 
 **GUI section:** app version; Qt and KF6 versions; Flatpak or native; desktop;
 the allowlisted settings keys (names and values for booleans and enums only);
@@ -276,11 +351,12 @@ transitions with times); the crash log tail and `gui.log` tail if opted in.
 
 ```json
 {"format":"snitchwatch-support-bundle","version":1,"createdMs":…,
- "notice":"Redacted support information. Review before sharing. Contains no connection history.",
+ "notice":"Redacted support information. Review before sharing. Contains no connection history. Optional log tails, if included, can contain host names, IP addresses and file paths.",
+ "tailsIncluded":[],
  "redaction":{"rulesVersion":"redact-v1","pseudonymKey":"per-bundle, not included","counts":{…}},
  "gui":{…},"bridge":{…}|{"unavailable":"notConnected|bridgeTooOld|timeout|failed"},
  "omitted":["daemon log (not readable by Snitchwatch; see notice)"],
- "howToAddDaemonLog":"journalctl -u opensnitch --since … | less  (review before attaching)"}
+ "howToAddDaemonLog":"Not included. A daemon log lists the hosts, IP addresses and programs of your connections, and Snitchwatch cannot redact it. Add an excerpt only if you must: read it and cut anything private first (journalctl -u opensnitch --since '1 hour ago' | less)."}
 ```
 
 **Bounds.** The whole artifact is at most **1 MiB**, reusing
@@ -299,8 +375,15 @@ explicit `truncated` marker.
    so two bundles cannot be linked by label. Only `fresh_key` is `pub` today.
    `digest`, `Redactor` and `register` are `pub(super)` (`redaction.rs:17`,
    `:34`, `:65`). O04-3 therefore needs a small visibility change, or a
-   `pub fn label(key, domain, bytes)` wrapper. Either way the `snitchwatch-
-   redaction-v1` context string stays the same.
+   `pub fn label(key, domain, bytes)` wrapper.
+   - **The context string is the export's and stays untouched.** `digest`
+     mixes in `b"snitchwatch-cache-summary\0redaction-v1"` (`redaction.rs:19`).
+     Changing it would change every analysis export digest.
+   - **The bundle uses its own domains**, through the `domain` argument that
+     `digest` already takes (`redaction.rs:17`): for example
+     `b"bundle-profile"` and `b"bundle-network"`. A bundle pseudonym can then
+     never equal an export pseudonym for the same input, even if a key were
+     reused.
 4. A final pass asserts that no string contains the handshake token. The GUI
    holds the token, so it can check exactly. On failure it refuses to build the
    bundle.
@@ -308,6 +391,9 @@ explicit `truncated` marker.
 **Preview and save.**
 - A sheet modelled on `AnalysisExportSheet.qml` shows the exact plain-text
   JSON, read-only and selectable, with section sizes and the redaction count.
+  When a log tail is on, it shows a plain warning line: "This includes log text
+  that may contain host names, addresses and file paths." A second line says
+  that a daemon log excerpt added by hand is not redacted either.
 - **Save** writes through `save_artifact` (`save.rs:45`) to
   `data_dir()/support-bundles`, a new `paths::support_bundles_dir()` next to
   `analysis_exports_dir()` (`paths.rs:21-24`): 0600, no-replace, `fsync`ed.
@@ -334,7 +420,7 @@ explicit `truncated` marker.
 | The bridge writes the bundle to disk | `/var/lib/snitchwatch` is 0700 and owned by the service user, so the desktop user could not retrieve it |
 | A new `correlationId` field on every message | `requestId` already exists, is validated and is unique per process. Server-assigned IDs cover the rest without a wire change |
 | OpenTelemetry trace context | A heavy dependency and a collector model for a desktop app. Plain span fields give the same manual join |
-| Capturing formatted log messages | Format arguments carry paths and hosts. `tracing` interpolates them into `message`, so the ring keeps the callsite and allowlisted fields, and message text only for allowlisted no-argument callsites |
+| Capturing formatted log messages | Format arguments carry paths and hosts. `tracing` interpolates them into `message`, so the ring keeps the callsite and allowlisted fields, and message text only from callsites marked ring-eligible, whose messages are literals |
 | Including connection rows pseudonymised (as the analysis export does) | Duplicates the analysis export. A support bundle should not need activity data. The user can attach an analysis export separately |
 | A separate redactor for the bundle | Two scrubbers drift. C06's pipeline is the single source |
 
@@ -349,35 +435,56 @@ explicit `truncated` marker.
 the save-test patterns (`crates/snitchwatch-kirigami/src/analysis_export/save_tests.rs`).
 There is no live daemon or journal.
 
-1. **Correlation join** (protocol test with an isolated `XDG_RUNTIME_DIR`). Send
-   a rule change over WS with `requestId: "t-abc-1"`. In the captured bridge
-   log:
-   - one span with `corr=t-abc-1`;
-   - "daemon command sent" with `notif=N`;
-   - the reply line with the same `notif`.
+1. **Correlation join** (an isolated `XDG_RUNTIME_DIR`). This test **cannot use
+   `serve_with_blocklists`**: its consumer (`ws_server.rs:759`) only calls the
+   blocklist worker's `try_route`, so a rule change sent there never reaches
+   `DaemonCommands`. It needs the bridge-cli orchestrator (`run_with_options`,
+   `lib.rs:100`, as the tests in `crates/snitchwatch-bridge-cli/tests/` do)
+   with the mock daemon. Send a rule change over WS with `requestId:
+   "t-abc-1"`. In the captured bridge log, assert **explicit fields**, not
+   span nesting:
+   - the "daemon command sent" line has `corr=t-abc-1`, `notif=N` and a `conn`;
+   - the reply line has the same `corr` and `notif`.
 
-   The mock received a notification with id `N`.
+   The mock received a notification with id `N`. A second case: a profile
+   enforcement command carries an `i-enforce-…` tag, and a command sent from a
+   spawned task (a rules import) still carries its `corr`.
 2. **Server-assigned IDs.** `ActivateProfile` without a `requestId` gets a
    `b-…` corr in the log, unique across two connections.
 3. **No content in logs.** A canary host, path and rule name in the scenario
-   never appear in captured log output (WARN and above, and the command INFO
-   lines).
+   never appear in captured log output (the command INFO lines and every
+   ring-marked callsite).
 4. **Log ring.** Bounds (501 entries leave 500), the field allowlist, the
-   200-character cap, redaction of a canary token in an allowlisted field, and
-   `?Debug` fields dropped. **A callsite that formats an argument**
-   (`warn!("failed for {}", "/home/CANARYUSER/x")`) yields an entry with its
-   callsite and **no message text**, and the canary is absent. An allowlisted
-   no-argument callsite keeps its message.
+   200-character cap and `?Debug` fields dropped. **Field shape:** a string
+   field such as `/home/CANARYUSER/x` or `canary.example.invalid` is dropped,
+   while `b-3-1` and a number are kept. **Marking:** an **unmarked** `warn!`
+   that formats a canary yields no entry at all, and a marked literal callsite
+   keeps its message. **Grep guard:** a test fails if any `ring = true`
+   callsite has `{` in its message.
 5. **Bundle redaction canaries.** Seed the token, `ARGSECRETCANARY`, a home
    path with a username, `ENVCANARY`, a profile name and a network id. Assert
    that none appears verbatim in the artifact, that pseudonyms differ between
    two bundles, and that the token check refuses a planted token.
+   **Tail canaries.** Seed the crash log and `gui.log` with a host
+   (`canary.example.invalid`), an IP (`203.0.113.77`) and a non-home path
+   (`/srv/CANARYDIR/x`) next to a secret canary. With the tails **off** (the
+   default) none appears. With them **on**, the secret canary is redacted and
+   the test **pins that the host, IP and path remain** (so the notice cannot
+   quietly become untrue), and that `tailsIncluded` and the notice name them.
+   If the owner picks the scrubbing alternative in OD3, this assertion flips
+   to "absent".
 6. **Shape guard.** The serialised key set equals a pinned list. A new key fails
    until it is reviewed, as with `snapshot_tests.rs:345`.
 7. **Bounds.** A 1 MiB overflow fails before preview, per-section truncation
    markers appear, and the bridge section stays under 256 KiB with a full ring.
 8. **Unavailable states.** No bridge, an old bridge (capability absent) and a
    timeout (paused tokio time).
+8b. **Reply path, caps and Debug.** The `supportBundle` reply reaches only the
+   asking connection (a second session sees no frame). A second concurrent
+   request on one connection, and a third bridge-wide, get `busy`.
+   `format!("{message:?}")` of the request and of the reply is exactly
+   `ClientMessage(SupportBundle)` and `ServerMessage(SupportBundle)` (model:
+   `history_control_wire.rs:267` and `:284`).
 9. **Save.** 0600, no-replace, the directory checks and `Durability`
    reporting, reusing `save_tests.rs` cases with the new directory.
 10. **Lag counters.** Unit-test the bucket logic with injected timestamps.
@@ -390,9 +497,11 @@ There is no live daemon or journal.
 
 ## Risks
 
-- **Redaction gaps** in free text (crash lines, log fields). Mitigations:
-  message text only from allowlisted no-argument callsites, allowlisted fields, the C06 pipeline, an exact preview
-  and user review.
+- **Redaction gaps** in free text (the optional tails). Mitigations: the tails
+  are off by default, the ring takes only marked literal callsites and
+  shape-restricted fields, the C06 pipeline, an exact preview with a warning
+  that hosts, IPs and paths can remain, and user review. The C06 redactor
+  removes secrets, not browsing history.
 - **The daemon log join** depends on the daemon logging notification IDs, which
   is verified in the vendored master and unverified in v1.8.0. The bundle says
   "where available".
@@ -410,9 +519,9 @@ There is no live daemon or journal.
 
 | PR | Scope | Files | Conflict hotspots |
 |---|---|---|---|
-| O04-1 | Correlation: GUI request-id shape, `ws_request` span, server-assigned IDs, `notif` logging, prompt row logging | `crates/snitchwatch-kirigami/src/rule_commands.rs` (and the other `request_id` helpers, `analysis_export_controller.rs:151`, `rules_io_controller.rs:153`); `crates/snitchwatch-bridge/src/ws_server.rs`; `daemon_commands.rs` (around `:658`, reply handling around `:480-530`); `grpc_server.rs` (prompt path) | `ws_server.rs` and `grpc_server.rs` are shared with C06-2 and P07-1 |
-| O04-2 | Bridge log ring layer | `crates/snitchwatch-bridge-cli/src/logging.rs` and its tests; a small ring module in `snitchwatch-bridge` | `logging.rs` |
-| O04-3 | `supportBundleV1` bridge section (needs C06-1's `redact` merged) | new `crates/snitchwatch-bridge/src/support_bundle/{mod,section}.rs`; new `ws_messages/support_bundle_wire.rs`; `ws_messages.rs`; `bridge_capabilities.rs` and its test; protocol test | the capability list and `ws_messages.rs` enums |
+| O04-1 | Correlation: GUI request-id shape, `ws_request` span, server-assigned IDs, `notif` logging, prompt row logging | `crates/snitchwatch-kirigami/src/rule_commands.rs` (and the other `request_id` helpers, `analysis_export_controller.rs:151`, `rules_io_controller.rs:153`); `crates/snitchwatch-bridge/src/ws_server.rs` (the `inbound` channel type, `:51`, `:428-433`, and `serve_with_blocklists`, `:735-760`) with `ws_server/tests.rs`; `crates/snitchwatch-bridge-cli/src/lib.rs` (`:252`, `:382`, the `try_route` chain `:562-578`); the send call sites (`rule_commands.rs`, `rule_commands/steps.rs`, `rule_effect.rs`, `rules_import/apply.rs`, `daemon_commands/curated_command.rs`, `curated/manager_orphans.rs`); `daemon_commands.rs` (around `:658`, reply handling around `:480-530`, the new counters); `grpc_server.rs` (prompt path) | `ws_server.rs`, `lib.rs` and `grpc_server.rs` are shared with C06-2 and P07-1; the channel type change touches every `WsHandles` construction |
+| O04-2 | Bridge log ring layer, the `ring = true` marking of the reviewed callsites, and the grep guard | `crates/snitchwatch-bridge-cli/src/logging.rs` and its tests; a small ring module in `snitchwatch-bridge`; the marked callsites | `logging.rs` |
+| O04-3 | `supportBundleV1` bridge section (needs C06-1's `redact` merged) | new `crates/snitchwatch-bridge/src/support_bundle/{mod,section}.rs`; new `ws_messages/support_bundle_wire.rs`; `ws_messages.rs` (enums and the fixed-string `Debug` arms, `:807-866`); `ws_server.rs` (`stamp_reply`, `:656`); `bridge_capabilities.rs` and its test; protocol test | the capability list and `ws_messages.rs` enums |
 | O04-4 | GUI lag counters | new `crates/snitchwatch-kirigami/src/gui_lag.rs`; `bridge_feed.rs` (`:307`); a timer hook in application start-up | `bridge_feed.rs` |
 | O04-5 | GUI bundle assembly, preview sheet, save, Diagnostics/Status entry point | new `src/support_bundle_controller.rs`; new `qml/SupportBundleSheet.qml`; `paths.rs`; `qml/DiagnosticsPage.qml` or `StatusPage.qml`; generalise `save_artifact`'s directory use (no behaviour change) | `StatusPage.qml` (#476), `paths.rs` |
 
@@ -424,12 +533,12 @@ Codex second review on top of the adversarial review.
 | # | Decision | Recommendation |
 |---|---|---|
 | OD1 | Correlation ID source | **Reuse `requestId`**, with server-assigned `b-…` IDs where absent. No new wire field |
-| OD2 | Include the bridge log ring | **Yes**: WARN and above plus command INFO lines, 500 entries, callsite plus allowlisted fields; message text only for allowlisted no-argument callsites |
-| OD3 | Connection, host or path data in the bundle | **None.** Point users to the analysis export if activity data is needed |
-| OD4 | Crash log and `gui.log` tails | **Crash tail: an opt-in checkbox, default on, last 50 lines, redacted. `gui.log`: opt-in, default off, last 200 lines, redacted** |
+| OD2 | Include the bridge log ring | **Yes**: only events a callsite marks ring-eligible (the command INFO lines and a reviewed list of WARN/ERROR callsites), 500 entries, callsite plus shape-restricted allowlisted fields; messages are literals |
+| OD3 | Connection, host or path data in the bundle | **None in the structured sections.** The optional tails (OD4) are free text: they can contain hosts, IPs and paths, and the notice and the preview say so. Alternative: also scrub hosts, IPs and non-home paths in the tails (`[host]`, `[ip]`, `[path]`), at the price of less useful tails. Point users to the analysis export if activity data is needed |
+| OD4 | Crash log and `gui.log` tails | **Both opt-in, both default off.** Crash tail: last 50 lines. `gui.log`: last 200 lines. Both redacted of secrets and home paths only (not hosts, IPs or other paths), with the warning shown when either is on |
 | OD5 | Profile and network names | **Pseudonymise per bundle** (HMAC, fresh key) |
 | OD6 | Clipboard copy of the bundle | **No in v1.** Save only, so the user handles a file they can inspect again |
-| OD7 | Drop the pid from GUI request IDs | **Yes**, replaced by a random session value. The pid adds nothing and leaks a little |
+| OD7 | Drop the pid from GUI request IDs | **Yes**, replaced by a random session value. The pid adds nothing and leaks a little. `corr` stays a spoofable log-join hint (A1) |
 | OD8 | Model update timing counter | **Optional**, only if a clean hook exists. Stalls and feed lag are the required pair |
 | OD9 | Logging of bulk daemon commands | **INFO for single commands, one summary line per bulk batch** (blocklist refresh) |
 | OD10 | Daemon log collection | **Not collected.** The bundle carries instructions for a manual, reviewed excerpt |

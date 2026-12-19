@@ -111,13 +111,14 @@ GUI session whose uid owns the process.
 |---|---|---|
 | Arguments | `mysql -pS3cret`, `curl -u me:pw`, `https://user:tok@host/…`, `--token=…`, `-H 'Authorization: Bearer …'`, `env AWS_SECRET_ACCESS_KEY=… cmd`, file names that reveal activity | `/proc/<pid>/cmdline` is mode 0444. Any local user can read it unless `/proc` is mounted with `hidepid` |
 | Working directory | Project names, user names, mount points | `/proc/<pid>/cwd` needs ptrace-read access: the owner or root |
-| Parent chain | Which shell, terminal, IDE or service launched the program | Paths and pids are visible through `/proc` like the cmdline |
+| Parent chain | Which shell, terminal, IDE or service launched the program | Pids and parent links are in `/proc/<pid>/stat`. **The executable paths are not `ps`-visible**: the daemon fills each one with `readlink /proc/<pid>/exe` (`vendor/opensnitch/daemon/procmon/details.go:232-240`, `ReadPath` at `:262`), which needs the same ptrace-read access as the cwd readlink (`details.go:172`): the owner or root |
 | Environment | Tokens, keys, session cookies | `/proc/<pid>/environ` is mode 0400 and ptrace-gated. **Never forwarded** |
 
 These modes were checked on the development host:
 `/proc/1/cmdline` is `-r--r--r--`, `/proc/1/environ` is `-r--------`, and
-`readlink /proc/1/cwd` is refused for a non-owner. **Forwarding the cwd to
-another user therefore discloses more than `ps` does.** Forwarding arguments
+`readlink /proc/1/cwd` is refused for a non-owner. **Forwarding the cwd, or the
+executable paths of the parent chain, to another user therefore discloses more
+than `ps` does.** Forwarding arguments
 to another user discloses no more than `ps` on a default mount, but more on a
 `hidepid` mount.
 
@@ -140,10 +141,25 @@ to another user discloses no more than `ps` on a default mount, but more on a
 1. **Off by default.** Enabling it is an explicit action with a stored consent
    text id, as history does (`HISTORY_CONSENT_TEXT_ID`,
    `crates/snitchwatch-bridge/src/ws_messages/history_wire.rs:9`).
-2. **Owner-scoped.** Arguments and cwd are served only when
-   `Connection.user_id` equals the requesting session's `SO_PEERCRED` uid.
-   The parent chain (paths and pids only) may go to any authenticated session
-   while the feature is on (owner decision OD2).
+2. **Owner-scoped, and fail closed.** Arguments, cwd **and the parent chain**
+   are served only when `Some(connection.user_id) == peer_uid`, where
+   `peer_uid` is the requesting session's `Option<u32>` from `SO_PEERCRED`.
+   - Write the comparison exactly so. There is no `unwrap_or`, no fallback to
+     0 and no special case for root.
+   - `peer_uid` is `None` when `peer_cred()` fails (`ws_server.rs:190`) and on
+     the dev TCP path, which has no peer extension (`ws_server.rs:222`). A
+     `None` never equals a uid: every owner-scoped field is withheld
+     (`"…:unknownPeer"`).
+   - Proto3 `user_id` is a plain `uint32` (`ui.proto:137`), so 0 means either
+     root or "the daemon sent nothing". A row with `user_id` 0 is therefore
+     served only to a session whose peer uid is `Some(0)`.
+   - A peer uid of 65534 (the kernel's overflow uid, which `SO_PEERCRED`
+     reports for a uid not mapped into the bridge's user namespace) or
+     `u32::MAX` is treated as unknown, so a rootless container's subuid can
+     never match a row owned by `nobody`.
+   The row's own `process_path` is still broadcast as today, so a session
+   that is not the owner can see the path of the process itself, but nothing
+   behind it (OD2).
 3. **Redacted at intake.** The bridge redacts once, when the daemon message
    arrives, and keeps only the redacted form. It never holds raw argv or cwd
    past the translation call, so a later bug cannot serve raw text.
@@ -161,9 +177,28 @@ daemon Connection ──► translator ──► ConnectionRow (unchanged, broad
                          └─► ProcessDetailsIntake (only when enabled)
                                bound → display-safe → redact → ProcessDetails
                                └─► ProcessDetailsStore (memory, keyed by row id)
-GUI ── processDetails{rowId} ──► ws_server stamps peer uid ──► store lookup
-    ◄── processDetails{outcome, details} ── scoped by uid
+GUI ── processDetails{rowId} ──► ws_server stamps peer uid + this
+                                 connection's ReplyTo ──► consumer: store lookup,
+                                 owner check
+    ◄── processDetails{outcome, details} ── that connection's ReplyTo only
 ```
+
+**Reply path (never the broadcast).** Process details are never put on the
+`broadcast` channel that every session receives. The reply is a
+per-connection message, routed like the rule-command replies:
+- `ws_server` stamps the client message with the peer uid (an arm in
+  `stamp_sender`, `ws_server.rs:702`) and with the connection's `ReplyTo`
+  (an arm in `stamp_reply`, `ws_server.rs:656`; `ReplyTo` is at
+  `ws_messages/reply_to.rs:10`). Both fields are `#[serde(skip)]`.
+- The consumer loop in `snitchwatch-bridge-cli/src/lib.rs` (the `try_route`
+  chain, `:562-578`) hands the message to the process-details handler, which
+  answers with `reply.try_send(ServerMessage::ProcessDetails { … })`.
+- A message that arrives with no `ReplyTo` (an in-process sender) gets no
+  answer. There is no fallback to the broadcast.
+- The alternative of answering inside `ws_server`, as `history_control` does
+  (`ws_server.rs:422-426`), needs the store handle in `WsHandles` and touches
+  every test that builds one. It is acceptable if the plan prefers it; the
+  rule is the same: the connection's own channel only.
 
 When the feature is off, intake never runs: the translator ignores the fields,
 as it does today.
@@ -194,51 +229,116 @@ because the Kirigami crate already depends on that crate
 (`snitchwatch-kirigami/src/alert_row.rs:7`), so O04's GUI half can call the
 same code. Each stage is a pure function, and stages run in order.
 
-1. **Bound.** Apply the input caps above before any other work.
+1. **Bound.** Apply the input caps above before any other work. A token (a
+   maximal run of characters that are neither whitespace nor quotes) that
+   **touches the 16 KiB cut** is treated as redacted: it is replaced whole by
+   `[redacted: cut]`, because its visible head can be the start of a secret
+   whose tail was never examined. The price is that a very long argument
+   loses its last token.
 2. **Display safety.** Run `strip_display_hazards` on each argument.
-3. **URL credentials.** Replace the userinfo in `scheme://user[:pass]@host`
-   with `[redacted]@`. Replace the values of query parameters whose names
-   match the sensitive-name list (below) with `[redacted]`.
-4. **Flag values.** For `--name=value` and `-name=value`, when `name` matches
-   the list, replace `value` with `[redacted]`. For the separated form
-   `--name value`, the next argument is replaced, but only for long flags
-   (`--…`).
-5. **Known short flags.** A small per-program table, matched on the basename of
-   `argv[0]`:
+3. **Unwrap and tokenise.** This runs before the per-program table, so the
+   table sees the real program.
+   - *Wrappers.* When `argv[0]` is one of `sudo`, `doas`, `env`, `nice`,
+     `timeout` or `flatpak-spawn`, skip its own options, their values (a fixed
+     per-wrapper table, such as `sudo -u USER`, `nice -n N`, `timeout 5s`,
+     `env -u NAME`) and `NAME=value` words, and use the first remaining word
+     as the program. If the program cannot be identified, apply **every** row
+     of the stage 6 table to every word (over-redaction rather than a miss).
+     Wrappers may nest, to a depth of 4.
+   - *Shell strings.* For `sh`, `bash`, `dash`, `zsh` and `fish` with `-c`,
+     split the string into words with a minimal quote-aware splitter (single
+     quotes, double quotes and backslash; no expansion; `|`, `;`, `&&` and
+     `||` are word breaks), run stages 3 to 9 on the words as an argv (depth
+     at most 3), and join the result back. If the splitter fails (an
+     unbalanced quote), scan the whole string as free text with stages 5, 7, 8
+     and 9.
+4. **URL credentials.** Replace the userinfo in `scheme://user[:pass]@host`
+   with `[redacted]@`. Replace the values of query parameters whose names are
+   sensitive (rules below) with `[redacted]`.
+5. **Flag values.** For `--name=value` and `-name=value`, when `name` is
+   sensitive, replace `value` with `[redacted]`. For the separated form
+   (`--name value`) the next word is replaced, for long flags (`--…`) **and
+   for single-dash long flags** (a `-name` of two or more letters, such as
+   `-passin pass:X` or `-storepass X`).
+6. **Known short flags.** A small per-program table, matched on the basename of
+   the program found in stage 3:
 
    | Program | Flags |
    |---|---|
-   | `mysql`, `mariadb`, `mysqldump` | attached `-p<pw>` |
-   | `sshpass` | `-p <pw>` |
-   | `curl` | `-u`/`--user <user:pw>` (password part only), `-H`/`--header` (through stage 7) |
+   | `mysql`, `mariadb`, `mysqldump`, `mysqladmin` | attached `-p<pw>` (a separated `-p` is a prompt, not a password) |
+   | `sshpass` | `-p <pw>` and attached `-p<pw>` |
+   | `redis-cli` | `-a <pw>` |
+   | `ldapsearch`, `ldapmodify`, `ldapadd`, `ldapdelete`, `ldapwhoami`, `ldappasswd` | `-w <pw>` and attached `-w<pw>` |
+   | `docker`, `podman` | `-p <pw>` after the word `login` only |
+   | `smbclient`, `rpcclient`, `smbget`, `net` | `-U`/`--user` `user%pass` (the part after `%`) |
+   | `openssl` | the value of `-pass`, `-passin`, `-passout`, whatever its `pass:`, `env:` or `file:` form |
+   | `curl` | `-u`/`--user` and `-U`/`--proxy-user` `<user:pw>` (password part only); `-H`/`--header` and `-d`/`--data*`/`--json` through stage 8 |
    | `wget` | `--password`, `--http-password`, `--ftp-password` |
-   | `git` | `-c http.extraHeader=…` (through stage 7) |
+   | `git` | `-c http.extraHeader=…` (through stage 8) |
 
    Generic `-p` is **not** redacted: it is a port for `ssh`, `scp`, `nc` and
    others.
-6. **Assignments.** For `NAME=value` arguments (from `env`, `sudo` or shell
-   wrappers), redact the value when `NAME` matches the list.
-7. **Header-like text.** In any argument, redact the value after
-   `Authorization:`, `Proxy-Authorization:`, `Cookie:`, `Set-Cookie:` and
-   `X-Api-Key:`, matched case-insensitively.
-8. **Token shapes.** Redact whole tokens with known secret prefixes: `ghp_`,
+7. **Assignments and option lists.** Redact the value when the name is
+   sensitive, for:
+   - `NAME=value` words (from `env`, `sudo` or shell wrappers);
+   - a comma list after `-o`, `--options` or `--opt` (`mount -o
+     username=a,password=b`);
+   - **several `key=value` pairs in one word**, separated by whitespace or
+     `;` (libpq conninfo such as `host=… password=… dbname=…`, DSNs, ODBC
+     strings), including quoted values (`password='a b'`).
+8. **Header-like text and bodies.**
+   - Redact the value after `Authorization:`, `Proxy-Authorization:`,
+     `Cookie:`, `Set-Cookie:` and `X-Api-Key:`, matched case-insensitively,
+     and the value of any header whose name is sensitive.
+   - In a word that contains both `=` and `&` (and in every `-d`, `--data*`
+     value), treat it as a form body and redact sensitive names' values.
+   - In a word that contains `{`, scan for `"name": value` pairs with a
+     literal scanner (no regex, no JSON parser) and redact the values of
+     sensitive names, whether the value is a string, a number or a bare token.
+9. **Token shapes.** Redact whole tokens with known secret prefixes: `ghp_`,
    `gho_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `sk-`, `AKIA`, and JWTs
-   (`eyJ…​.…​.…`). Owner decision OD4 covers an optional high-entropy rule:
-   any run of 24 or more `[A-Za-z0-9+/_=-]` characters with at least
-   4.0 bits/char Shannon entropy becomes `[redacted: looks like a secret]`.
-9. **Home paths.** In the cwd and in arguments:
-   - `/home/<u>/…`, `/var/home/<u>/…` and `/root/…` become `~/…` when `<u>` is
-     the requester's own account. They should be the only ones served under
-     rule 2.
-   - Any other user's home becomes `/home/[user]/…`.
-   - The bridge resolves account names through `crate::accounts`. It does not
-     guess from the path.
+   (`eyJ…​.…​.…`). Also redact **any run of 32 or more hexadecimal
+   characters**: the Shannon entropy of random hex is at most 4.0 bits per
+   character, so the entropy rule below tends to miss it. Owner decision OD4
+   covers an optional high-entropy rule: any run of 24 or more
+   `[A-Za-z0-9+/_=-]` characters with at least 4.0 bits/char Shannon entropy
+   becomes `[redacted: looks like a secret]`.
+10. **Home paths.** In the cwd, the tree paths and the arguments:
+    - The caller passes `owner_home: Option<&str>`: the home directory of the
+      uid that owns the process (`Connection.user_id`), taken from the
+      bridge's cached account lookup. The module stays pure: no `getpwuid`,
+      no NSS, no I/O.
+    - A path at or under `owner_home` (matched on whole components, and
+      accepting both `/home/<u>` and `/var/home/<u>`, which are the same
+      directory on atomic systems) becomes `~/…`.
+    - Any other path of the shape `/home/<x>/…`, `/var/home/<x>/…` or
+      `/root/…` becomes `/home/[user]/…`. This is a shape match on the path,
+      with no account lookup.
+    - **When `owner_home` is `None`** (the cache has not seen that uid yet),
+      the shape rule applies to every path, the owner's included, so the
+      result is over-redacted rather than leaked.
+    - **The home-directory cache is new work.** `accounts.rs` reads only
+      `pw_name` today (`account_name`, `accounts.rs:74`), and `KnownAccounts`
+      (`:179`) caches names only. C06-2 extends the lookup to return `pw_dir`
+      as well, validated (absolute, at most 4096 characters, display-safe),
+      in the same batched `spawn_blocking` that already runs off the async
+      runtime (`look_up_blocking`, `:149`; one batch at a time, #115). The
+      intake only **reads** the cache and asks for a missing uid through the
+      existing `want`, so **no NSS call ever runs on the gRPC hot path**.
 
-**Sensitive-name list** (matched case-insensitively as a whole word or a
-`_`/`-` segment): `password`, `passwd`, `pass`, `pwd`, `secret`, `token`,
-`apikey`, `api-key`, `api_key`, `key` (only as a segment, so `keyboard` does not
-match), `auth`, `authorization`, `credential(s)`, `cookie`, `session`, `bearer`,
-`private`, `signature`, `sig`.
+**Sensitive-name rules.** A name (a flag without its dashes, an assignment or
+query key, a header name or a JSON key) is lowercased and split into segments
+on `_`, `-`, `.` and camelCase boundaries (`awsSecretAccessKey` gives `aws`,
+`secret`, `access`, `key`). It is sensitive when any of these holds:
+- **Strong stems, as substrings.** The name with its separators removed
+  contains `password`, `passwd`, `passphrase`, `secret`, `token`, `apikey` or
+  `credential`. `DB_PASSWORD`, `clientsecret`, `X-Auth-Token` and
+  `--access-tokens` match. Over-redaction (`tokenizer`) is accepted.
+- **Weak names, as whole segments only:** `key`, `pass`, `pwd`, `sig`,
+  `signature`, `auth`, `authorization`, `session`, `cookie`, `bearer`,
+  `private`. `keyboard`, `--passive` and `--author` do not match.
+- **Flag-only extras:** a flag name that ends in `pass` or is `passin` or
+  `passout` (`-storepass`, `-keypass`).
 
 **Output.** Each argument becomes a string with `[redacted]` markers.
 `redactions` counts the replacements, and `rulesVersion` names the rule set
@@ -261,10 +361,15 @@ one.
 - The setting lives in `<state>/process_details.json`, written and read with
   `crate::state_file` (0600, `O_NOFOLLOW`, temp file, rename and directory
   sync; `crates/snitchwatch-bridge/src/state_file.rs:1-17`, `:104`).
-- Shape: `{ "v": 1, "enabled": true, "consentTextId": "process-details-v1", "acceptedMs": … }`.
+- Shape: `{ "v": 1, "enabled": true, "consentTextId": "process-details-v1", "acceptedMs": …, "acceptedByUid": 1000 }`.
 - A missing or unreadable file means **off**.
 - Any authenticated session may change the setting. That is acceptable because
-  of rule 2: enabling it never shows another user's arguments.
+  of rule 2: enabling it never shows another user's details. It does make the
+  bridge hold every user's redacted details in memory, so the consent text
+  says "applies to every user of this computer", and the file records who
+  accepted it (`acceptedByUid`, from the stamped peer uid, `null` if
+  unknown). The settings reply returns it, so another user's GUI can say
+  "turned on by uid N".
 
 ### Wire messages
 
@@ -288,8 +393,14 @@ convention, and `requestId` follows `valid_request_id`
 - `rowId` is 1–96 bytes of `[A-Za-z0-9-]`, which covers `ask-N` and
   `event-<unixnano>-<seq>` (`translator/connection.rs:14-21`).
 - Unknown fields are refused (`deny_unknown_fields`), as `historyQuery` does.
-- `ws_server` stamps the peer uid into a `#[serde(skip)] sender_uid` field,
-  exactly like `SetFilteringPaused`.
+- `ws_server` stamps the peer uid into a `#[serde(skip)] sender_uid:
+  Option<u32>` field, exactly like `SetFilteringPaused`, and the connection's
+  `ReplyTo` into a `#[serde(skip)] reply` field (see the reply path above).
+- **Debug is a fixed string.** `ClientMessage`'s `Debug` falls back to
+  `redacted_message_debug`, which prints the whole serialised payload
+  (`ws_messages.rs:807-866`). The new variants therefore get explicit arms:
+  `ClientMessage(ProcessDetails)` for the four requests and
+  `ServerMessage(ProcessDetails)` for the replies. The store has no `Debug`.
 
 Server to client:
 
@@ -315,7 +426,8 @@ Server to client:
 
 - `source` is `"prompt"` or `"event"`.
 - `withheld` lists the fields left out and why: `"args:otherUser"`,
-  `"cwd:otherUser"`, `"args:notSent"` (the daemon sent nothing),
+  `"cwd:otherUser"`, `"tree:otherUser"`, `"args:unknownPeer"` (and the same
+  for `cwd` and `tree`), `"args:notSent"` (the daemon sent nothing),
   `"tree:notSent"` and `"args:redactionFailed"`.
 - `treeOrder` is `"selfFirst"` when the first entry's pid equals `pid`, and
   `"unknown"` otherwise. The GUI then lists the entries without saying which is
@@ -339,7 +451,8 @@ Other outcomes carry no `details`:
 |---|---|---|
 | Daemon sends empty fields (likely on some versions) | `withheld: ["args:notSent", …]` | "The firewall service did not report this" |
 | Row from before enabling | `notRetained` | "Details are kept only for connections seen after you turned this on" |
-| Another user's process | args and cwd withheld | "Belongs to another user (uid N); only its launch chain is shown" |
+| Another user's process, or an unknown peer uid | args, cwd and tree withheld | "Belongs to another user (uid N); its details are not shown" |
+| Owner's home directory not cached yet | paths use the generic `/home/[user]/…` form | shown as is |
 | Older bridge (no capability) | n/a | the section is hidden |
 | Settings file unreadable | treated as off; one `warn!` with no content | toggle shows off with "could not read the saved setting" |
 
@@ -358,7 +471,8 @@ Other outcomes carry no `details`:
   `requestId`.
 - **Settings.** A "Show process details" switch on the settings page opens a
   consent sheet. The consent text names what is shown, the owner scoping,
-  memory-only retention and best-effort redaction.
+  that it applies to every user of this computer, memory-only retention and
+  best-effort redaction.
 - **Copy.** "Copy details" (`ConnectionDetailsCopy.qml`) may include the
   redacted command line only when the section is expanded. The bridge never
   had raw text to give.
@@ -387,7 +501,31 @@ Other outcomes carry no `details`:
    every example in the threat model, each rule in both attached and separated
    form, URL userinfo with and without a password, query keys, header values,
    known prefixes, JWT, and assignments. Negative cases: `ssh -p 22`,
-   `--keyboard`, `--passive`, `/home/<self>` versus another user's home.
+   `--keyboard`, `--passive`, `--author`, `/home/<self>` versus another user's
+   home, and a cache miss for the owner's home.
+
+   **Shape corpus for the M1 rules.** A second table lists realistic shapes
+   and what each must become:
+   - wrappers: `sudo -u x mysql -pS3cret`, `env DB_PASSWORD=S3cret cmd`,
+     `timeout 5 curl -u me:S3cret …`, `flatpak-spawn --host sshpass -pS3cret …`,
+     `nice -n 5 redis-cli -a S3cret`;
+   - shell strings: `bash -c 'curl -u me:S3cret https://x'`, an unbalanced
+     quote, and a nested `sh -c "sudo … -c '…'"`;
+   - separated values: `openssl … -passin pass:S3cret`, `keytool -storepass
+     S3cret`, `redis-cli -a S3cret`, `ldapsearch -w S3cret`, `docker login
+     -p S3cret`, `sshpass -pS3cret`, `smbclient -U me%S3cret`;
+   - names: `--clientSecret=…`, `awsSecretAccessKey=…`, `X-Auth-Token: …`,
+     `--access-tokens=…`, and the weak names as whole segments only;
+   - bodies and lists: libpq conninfo (`"host=h password=S3cret dbname=d"`),
+     `-o username=a,password=S3cret`, a JSON body (`-d '{"password":"S3cret"}'`),
+     a form body (`-d 'user=a&password=S3cret'`);
+   - hex runs of 32 or more characters, and a token that straddles the 16 KiB
+     cut.
+
+   Entries the rules do not cover go in a `KNOWN_MISSES` list. The test prints
+   a coverage count for the corpus, and fails if a known miss starts being
+   redacted without being moved to the must-redact table, so the list cannot
+   go stale. The corpus exists to find gaps, not to prove there are none.
 2. **Canary property test.** Generate argv with a canary in every sensitive
    position the rules cover, and assert the output never contains the canary.
    Assert also that positions the rules do not cover survive unchanged, which
@@ -401,6 +539,13 @@ Other outcomes carry no `details`:
    following `ask_rule.rs`). A real bridge in-process, a WS client over the Unix
    socket and the handshake token, and an isolated `XDG_RUNTIME_DIR` (CLAUDE.md;
    learning `2026-11-19-bridge-tests-use-the-per-user-...`).
+   - **Two sessions.** Open a second authenticated session (the same uid is
+     enough: this is a routing test). Session A sends `processDetails`. B
+     must never see any `processDetails` frame, whatever the row's owner is,
+     and the frame bytes B does see are identical with the feature off.
+   - **Unknown peer.** A session with no peer uid (an in-process or dev TCP
+     connection) gets `args`, `cwd` and `tree` withheld as `unknownPeer`, also
+     for a row whose `user_id` is 0.
    - Off: the reply is `off`.
    - Enable, then `ask_rule` with `ARGSECRETCANARY` in a `--token=` argument
      and `ENVCANARY` in `process_env`. Assert:
@@ -409,11 +554,16 @@ Other outcomes carry no `details`:
        canary;
      - the `ConnectionRow` frame is byte-identical to the feature-off run.
 6. **Owner scoping.** The same scenario with `Connection.user_id` set to the
-   test uid plus one: args and cwd are withheld as `otherUser`, and the tree is
-   present or absent per OD2.
+   test uid plus one: args, cwd and tree are all withheld as `otherUser`. A row
+   with `user_id` 0 reaches only a `Some(0)` session. A peer uid of 65534 never
+   matches.
 7. **Log canary.** Capture tracing during test 5 with a buffer subscriber
    (precedent: `crates/snitchwatch-bridge-cli/src/storage_tests.rs:526-529`)
    and assert neither canary appears.
+7b. **Debug arms.** Modelled on `history_control_wire.rs:267` and `:284`:
+   `format!("{message:?}")` of a `processDetails` reply that carries the
+   canary args is exactly `ServerMessage(ProcessDetails)`, and a request's is
+   `ClientMessage(ProcessDetails)`.
 8. **Unchanged invariants.** The `ARGSCANARY` history test, the
    `FORBIDDEN_FIELDS` packaging test and the `ConnectionRow` source-shape guard
    stay green and **unchanged**. Implementation review should treat any edit to
@@ -442,7 +592,8 @@ Other outcomes carry no `details`:
 - **The uid in a Flatpak.** `SO_PEERCRED` should report the host uid for a
   Flatpak client, since Flatpak does not remap uids. This is to be **verified**
   by the owner on hardware. The protocol test can only cover the non-sandboxed
-  path.
+  path. A client in a rootless container with subuids would show a translated
+  uid or 65534, which fails closed (rule 2).
 - **`user_id` semantics.** It is the socket owner uid reported by the daemon,
   which can differ from the euid of a setuid program. In that case details are
   withheld (fail closed).
@@ -453,8 +604,8 @@ Other outcomes carry no `details`:
 
 | PR | Scope | Files | Conflict hotspots |
 |---|---|---|---|
-| C06-1 | Redactor only: pure module, corpus, property and fuzz tests. No wiring | new `crates/snitchwatch-bridge/src/redact.rs`, `redact_tests.rs`; `lib.rs` (one `pub mod`) | `lib.rs` module list (trivial) |
-| C06-2 | Intake, store, setting file, wire, capability, protocol tests | `translator/connection.rs`; `grpc_server.rs` (around `:370`, `:463`); `cache/connections.rs` (eviction hook); new `process_details/{mod,store,settings}.rs`; new `ws_messages/process_details_wire.rs`; `ws_messages.rs` (client/server enums, decode routing); `ws_server.rs` (uid stamping); `bridge_capabilities.rs` and its pinned list test (`:125-145`); new `tests/bridge_protocol_test/process_details.rs` | `ws_messages.rs` enums and `bridge_capabilities.rs` are touched by P07, H03 and O04 too. Land them one after another and rebase. `grpc_server.rs` is shared with any history capture work |
+| C06-1 | Redactor only: pure module (its entry point takes `owner_home: Option<&str>` as a parameter), corpus with the shape and known-miss tables, property and fuzz tests. No wiring | new `crates/snitchwatch-bridge/src/redact.rs`, `redact_tests.rs`; `lib.rs` (one `pub mod`) | `lib.rs` module list (trivial) |
+| C06-2 | Intake, store, setting file, wire, capability, protocol tests | `translator/connection.rs`; `grpc_server.rs` (around `:370`, `:463`); `cache/connections.rs` (eviction hook); new `process_details/{mod,store,settings}.rs`; new `ws_messages/process_details_wire.rs`; `ws_messages.rs` (client/server enums, decode routing, fixed-string `Debug` arms at `:807-866`); `ws_server.rs` (uid stamping in `stamp_sender`, reply stamping in `stamp_reply`); `accounts.rs` (the cached home directory); `crates/snitchwatch-bridge-cli/src/lib.rs` (route the new messages in the `try_route` chain); `bridge_capabilities.rs` and its pinned list test (`:125-145`); new `tests/bridge_protocol_test/process_details.rs` | `ws_messages.rs` enums and `bridge_capabilities.rs` are touched by P07, H03 and O04 too. Land them one after another and rebase. `grpc_server.rs` is shared with any history capture work |
 | C06-3 | GUI: inspector section, settings switch, consent sheet, demo data | `qml/InspectorPanel.qml`; new `qml/ProcessDetailsSection.qml`; `src/bridge_dispatch*`; a small controller; settings page QML; `src/demo.rs` | `InspectorPanel.qml` (recent C04/D01 work); `bridge_dispatch` |
 
 Each PR gets the repo's adversarial review on its exact head. C06-1 and C06-2
@@ -466,11 +617,11 @@ touch input handling and secrets, so they also get the Codex second review
 | # | Decision | Recommendation |
 |---|---|---|
 | OD1 | Default and consent | **Off by default**, consent text id `process-details-v1`, stored by the bridge |
-| OD2 | Scope of the parent chain | Arguments and cwd only to the owning uid (rule 2). **Tree visible to every authenticated session while on**: paths and pids are `ps`-visible and the row's own path is already broadcast. Alternative: owner-scope the tree too |
-| OD3 | Forward the cwd at all | **Yes, owner-scoped, home shortened to `~`.** It answers "which project ran this?" |
-| OD4 | Entropy heuristic | **On**, at 24 or more characters and 4.0 bits/char. It hides some hashes and ids, which is accepted for a security tool |
+| OD2 | Scope of the parent chain | **Owner-scoped, like arguments and cwd (rule 2).** The tree's executable paths come from `readlink /proc/<pid>/exe`, which is ptrace-gated and not `ps`-visible, so showing them to other users discloses more than the host does. The row's own `process_path` is already broadcast, so nothing is lost for the process itself. Alternative: show the tree to every authenticated session with stage 10's other-user home rewrite applied to its paths (weaker, not recommended) |
+| OD3 | Forward the cwd at all | **Yes, owner-scoped, the owner's home shortened to `~`** (from the cached home directory; generic `/home/[user]` until it is cached). It answers "which project ran this?" |
+| OD4 | Entropy heuristic | **On**, at 24 or more characters and 4.0 bits/char, **plus a fixed rule for hex runs of 32 or more characters** (hex cannot exceed 4.0 bits/char). It hides some hashes and ids, which is accepted for a security tool |
 | OD5 | Retention bounds | **512 entries / 2 MiB / 15 minutes**, memory only |
-| OD6 | Per-program short-flag table | **Yes, small and fixed** (the table above). No user-editable rules in v1 |
-| OD7 | Who may toggle the setting | **Any authenticated session**, because owner scoping makes enabling it harmless to other users. Alternative: only the bridge admin (a new privilege model, not recommended) |
-| OD8 | Root-owned processes | **No exception.** Shown only to a uid-0 session, so effectively never in the GUI. Their chain is still shown per OD2 |
+| OD6 | Per-program short-flag table and wrapper list | **Yes, small and fixed** (the stage 6 table and the stage 3 wrapper list). No user-editable rules in v1 |
+| OD7 | Who may toggle the setting | **Any authenticated session.** Every detail is owner-scoped, so enabling it shows nobody else's data. It does mean one user's choice makes the bridge hold everyone's redacted details in memory. The consent text says so, and the setting records the accepting uid (`acceptedByUid`), shown to other users' GUIs. Alternative: only the bridge admin (a new privilege model, not recommended) |
+| OD8 | Root-owned processes | **No exception.** Shown only to a session whose peer uid is `Some(0)`, so effectively never in the GUI. Their chain is withheld too (OD2) |
 | OD9 | Shared redactor for O04 | **Yes.** `snitchwatch_bridge::redact` is the single pipeline. O04 adds no second scrubber |

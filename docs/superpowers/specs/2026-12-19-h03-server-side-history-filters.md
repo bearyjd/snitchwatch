@@ -17,7 +17,9 @@ limits) and the PR 9 reader learnings in `.trail/learnings/2026-11-24-history-re
 ## Goal
 
 The History page can ask the bridge for "denied connections by `firefox` to
-`*.example.org` between 09:00 and 11:00 yesterday". The bridge answers with
+hosts containing `example.org` between 09:00 and 11:00 yesterday". Matching is
+by substring, not by domain: `example.org` also matches `notexample.org` and
+`example.org.attacker.net`, and the GUI labels the term "contains". The bridge answers with
 correctly paged, bounded results and honest coverage. The GUI no longer
 downloads up to eight unfiltered pages and filters them in QML.
 
@@ -100,7 +102,12 @@ downloads up to eight unfiltered pages and filters them in QML.
   - **Cost amplification.** A sparse filter makes each statement examine
     window rows that return nothing. Every cost bound stays in index entries
     examined, not rows returned, so the existing budget, deadline and scan caps
-    still bound a request.
+    still bound a request. **The cost of the predicate itself is not counted by
+    them**: the progress handler ticks every `TICK_OPS` VM operations
+    (`reader_sql.rs:129`), and one `LIKE` is a single operation that cannot be
+    interrupted. Its cost per row grows with column length times pattern
+    length times the number of values, so those are capped (below) and a
+    worst-case test measures them.
   - **Pattern abuse.** `LIKE` wildcards in user text (`%`, `_`) could widen a
     match or slow it down. They are escaped (below).
 - **Logs** never contain filter values (they can contain paths and hosts).
@@ -127,16 +134,17 @@ AND across fields, OR within a field:
 
 | Field | Match | Column(s) | Value bounds |
 |---|---|---|---|
-| `apps` | case-insensitive (ASCII) substring | `process_path` | 1–256 characters each |
-| `hosts` | case-insensitive (ASCII) substring of host **or** IP | `dst_host`, `dst_ip` | 1–253 characters each |
+| `apps` | case-insensitive (ASCII) substring | `process_path` | 1–128 characters each, at most 4 values |
+| `hosts` | case-insensitive (ASCII) substring of host **or** IP | `dst_host`, `dst_ip` | 1–128 characters each, at most 4 values |
 | `ports` | exact | `dst_port` | `0..=65535` |
 | `actions` | exact, from `record.rs:14-21` | `action` | known values only |
 | `answeredBy` | exact, from `record.rs:24-31` | `answered_by` | known values only |
 | `protocols` | exact, lowercase | `protocol` | 1–16 characters (`caps::PROTOCOL`) |
 | `rules` | exact | `rule_name` | 1–256 characters (`caps::RULE_NAME`) |
 
-- **Per field:** at most 8 values, no duplicates, and an empty list is refused.
-  An absent field means "any".
+- **Per field:** at most 8 values (4 for the substring fields `apps` and
+  `hosts`, whose cost grows with every value), no duplicates, and an empty list
+  is refused. An absent field means "any".
 - **Per filter:** at most 24 values in total, so a statement carries at most
   24 + 4 bound parameters, far below SQLite's limit.
 - **`range`:** `fromMs < toMs`, both in `0..=now + 1 day`, **from inclusive and
@@ -181,11 +189,22 @@ is two statements:
 
 1. **Window statement.** It uses the same seek ranges and `ORDER BY ts_ms DESC,
    id DESC LIMIT ?window`, but selects only `ts_ms, id, (<filter predicate>) AS m`.
-   It reads at most `scan_window` (512) index entries plus their rows, so its
-   cost is bounded by the window whatever the match rate. The last row it
-   returns is the **exact frontier**.
+   It reads from the base table `events` through the `events_ts` ranges, **not
+   from the `history_events` view** that the unfiltered path reads
+   (`reader_sql.rs:328`; the view is defined in `history/correlation.rs:31`
+   and adds the correlated `possible_duplicate` column), so that column is
+   never evaluated for rows that are only examined. It reads at most
+   `scan_window` (512) index entries, so the number of rows examined is
+   bounded by the window whatever the match rate. The last row it **stepped**
+   is the **exact frontier**. That holds when the statement is cut part-way
+   (the budget fires), because rows are produced in `ORDER BY` order and the
+   predicate is a select-list expression evaluated per row: every row newer
+   than the last one stepped was examined. The implementation must confirm
+   that SQLite streams the rows this way (a VM-step test), since the whole
+   rule depends on it.
 2. **Fetch statement.** It reads the full columns and the bounded
-   `possible_duplicate` flag (`reader_sql.rs:281-299`) for the matched ids only:
+   `possible_duplicate` flag (`reader_sql.rs:281-299`), from the
+   `history_events` view as today, for the matched ids only:
    `WHERE id IN (?, …)` with at most `limit + 1` ids, `ORDER BY ts_ms DESC, id
    DESC`. These are rowid lookups. Retention or a clear can evict an id between
    the window statement and the fetch, so **getting fewer rows back than ids
@@ -195,11 +214,20 @@ is two statements:
 **Frontier rule:**
 - When the page fills on the *k*-th match inside a window, the frontier is that
   match's key.
-- Otherwise the frontier is the window's last row.
+- Otherwise the frontier is the window's last row **stepped** (the whole window
+  unless the budget cut it).
 - `next_cursor` is the frontier, so a page always moves the cursor, including a
   page with **zero** matches. This keeps the invariant in
   `2026-11-24-history-reader-page-must-keep-an-event`, restated for filters:
   *a page must always move the cursor, even when it delivers no event*.
+- **The cursor is bound to its filter.** With a filter or range, the cursor
+  gains an optional `filterDigest` (the first 8 bytes of SHA-256 over a
+  canonical, sorted serialisation of the normalised filter and range, as 16
+  hex digits). It is not a secret. The reader refuses with `invalidRequest` a
+  cursor whose digest differs from the request's, a filtered request that
+  carries a cursor without one, and an unfiltered request whose cursor has one. Without it,
+  a cursor from one filter replayed under another would silently skip every row
+  between the two frontiers.
 
 **Cut rules for filtered queries:**
 
@@ -207,8 +235,8 @@ is two statements:
 |---|---|---|
 | Scan cap reached, rows delivered | `partial: Scan`, `end: More` | same |
 | Scan cap reached, **zero matches** | `TooExpensive` | **a page** with `events: []`, `partial: Scan`, `end: More`, `next_cursor` = frontier |
-| Time or Busy cut **after at least one window completed, zero matches** (the usual case for a sparse `LIKE` filter, about 40 windows to the 20,000-row cap inside the 2 s deadline) | with no rows, `cut()` turns Time into `TooExpensive` (or too slow at one) and Busy into try-again (`reader.rs:475-487`) | **a page** with `events: []`, `partial: Time` or `Busy`, `end: More`, `next_cursor` = frontier. The filtered `cut()` checks "has the frontier advanced", not "are there rows" |
-| First window statement over budget, nothing examined | `TooExpensive` / too slow at one | unchanged: no window completed means no frontier, so `TooExpensive`. This is the **only** filtered `TooExpensive` |
+| Time or Busy cut **after at least one row was stepped, zero matches** (the usual case for a sparse `LIKE` filter, about 40 windows to the 20,000-row cap inside the 2 s deadline) | with no rows, `cut()` turns Time into `TooExpensive` (or too slow at one) and Busy into try-again (`reader.rs:475-487`) | **a page** with `events: []`, `partial: Time` or `Busy`, `end: More`, `next_cursor` = the **last row stepped**, even when its window did not complete. The filtered `cut()` checks "has the frontier advanced", not "are there rows" |
+| The budget cuts the **first** window statement before any row was stepped | `TooExpensive` / too slow at one | **shrink and retry**: halve the window (512, 256, … down to 16 rows) and run the statement again while the 2 s deadline allows. A shrunk window that steps at least one row gives a frontier as above. Only when the 16-row window also steps no row is it `TooExpensive`. This is the **only** filtered `TooExpensive`, and it means a single row's predicate is too slow, not that the store is large |
 | Range start reached | n/a | `end: "RangeStart"` (new `End` variant, only sent with the capability) |
 | Byte bound | `partial: Bytes` | same, with the frontier at the last delivered row |
 
@@ -228,7 +256,8 @@ existing `summary` keeps its "per window, never sum across pages" rule.
 
 ### Limits
 
-All the existing `Limits` apply unchanged. There are three additions:
+All the existing `Limits` apply unchanged, and the window statement may be
+shrunk by the budget (see the cut rules). There are three additions:
 - **Filtered requests use the same `scan_rows_max` (20,000)**, so the worst
   case per request equals today's.
 - **The fetch statement counts against the statement budget and deadline** like
@@ -318,6 +347,19 @@ and `tests/mock_opensnitchd` to generate events.
    (`reader_paging_tests.rs:110`): 50,000 ties at one `ts_ms` with a filter. The
    window statement's VM steps at depth are within a constant factor of those at
    the head. The same holds with `range` set.
+3b. **Worst-case predicate cost.** A store whose rows have maximum-length
+   columns (a 4096-character `process_path`, a 253-character `dst_host`, tied
+   or near-tied text) and a filter with the maximum values at the maximum
+   substring length (4 values of 128 characters, near-matching text) that
+   matches nothing. VM steps cannot see this cost, so the test measures
+   wall-clock and process CPU time. It asserts that the first request either
+   completes its window within the statement budget plus a generous margin
+   or is cut, shrinks the window and still moves the frontier by at least one
+   row, and that the whole request ends within the deadline plus a margin. The
+   measured numbers go into the PR description, and the margin is set from
+   them, not from this estimate. The hard gate is the behaviour (a cut window still
+   moves the frontier); the time margins are deliberately loose so the test does
+   not become a flaky timing test.
 4. **Range edges.** `fromMs` inclusive and `toMs` exclusive, at exact boundary
    timestamps. `RangeStart` is reported exactly once.
 5. **SQL safety.** For filter values containing `'`, `"`, `%`, `_`, `\`, `;`,
@@ -333,7 +375,12 @@ and `tests/mock_opensnitchd` to generate events.
    rows for the scanned window, and `gapsScope: "window"`.
 9. **Wire decode.** Every bound in the table (value counts, lengths, unknown
    enum, empty list, duplicate value, cursor outside the range, unknown field)
-   is refused, and old-shape requests still decode identically.
+   is refused, and old-shape requests still decode identically. A cursor from
+   filter A replayed with filter B, a filtered request with a bare cursor and an
+   unfiltered request with a digest cursor are all `invalidRequest`.
+   `format!("{message:?}")` of a filtered `historyQuery` stays the fixed
+   `ClientMessage(History)` (`ws_messages.rs:807-866`), so filter values never
+   reach a log through `Debug`.
 10. **Capability.** `historyFilterV1` is present exactly when `historyV1` is
     (`ws_server.rs:276-280`), and absent when the history service is not
     connected.
@@ -350,6 +397,13 @@ and `tests/mock_opensnitchd` to generate events.
   measured. Q07 must measure before any index decision.
 - **ASCII-only case folding** surprises users with non-ASCII paths and hosts.
   IDN hosts are stored as received. This is documented in the GUI.
+- **Substring is not domain matching.** `example.org` matches `notexample.org`
+  and `example.org.attacker.net`. The GUI labels the term "contains", and a
+  block or allow decision must never be derived from a history filter.
+- **Predicate cost per row** (a 4096-character `process_path` against four
+  128-character patterns, and the same for host and IP) is estimated at
+  milliseconds per row in the worst case, not measured. One `LIKE` cannot be
+  interrupted, so the caps and the worst-case test (test 3b) are the defence.
 - **Ledger semantics** for filtered pages are new. Reviewers must check
   `coverage` labels against the learning: `Unexplained` must never be shown as
   "recorded".
@@ -361,7 +415,7 @@ and `tests/mock_opensnitchd` to generate events.
 | PR | Scope | Files | Conflict hotspots |
 |---|---|---|---|
 | H03-1 | Reader core: filter type, SQL builder, window and fetch statements, frontier cursor, `RangeStart`, ledger window. No wire | new `history/reader_filter.rs`, `reader_filter_tests.rs`; `history/reader_sql.rs`; `history/reader.rs` (`Request`, `Collect`, `step`, `cut`, `take_rows`); `history/reader_page.rs` (`lo_for`); `history/reader_fixture.rs` | all of `history/reader*.rs`, so sequence it after any open history PR |
-| H03-2 | Wire, capability, routing, protocol tests | `ws_messages/history_wire.rs` (`RequestDto::Query`, `decode_fields`, `page_value`); `ws_messages.rs` (`HistoryQuery` variant at `:493`); `ws_server.rs:276-280`; `bridge_capabilities.rs` (constant and test); history routing in `history_control`; `tests/history_control_routing.rs` | `ws_server.rs` capability block (C06, P07 and O04 add capabilities elsewhere, but rebase anyway); `ws_messages.rs` |
+| H03-2 | Wire, capability, routing, protocol tests | `ws_messages/history_wire.rs` (`RequestDto::Query`, `decode_fields`, `page_value`, the cursor's `filterDigest`); `ws_messages.rs` (`HistoryQuery` variant at `:493`); `ws_server.rs:276-280`; `bridge_capabilities.rs` (constant and test); history routing in `history_control`; `tests/history_control_routing.rs` | `ws_server.rs` capability block (C06, P07 and O04 add capabilities elsewhere, but rebase anyway); `ws_messages.rs` |
 | H03-3 | GUI: filter bar, range picker, server paging, fallback | `qml/HistoryPage.qml`; `src/history_controller*.rs`; a shared filter parser module extracted from `src/connections/filter.rs` (or a sibling); a11y guards | `HistoryPage.qml` (H02 GUI work just landed); `connections/filter.rs` |
 
 H03-1 and H03-2 handle untrusted input that reaches SQL, so they get the Codex
@@ -372,9 +426,9 @@ second review on top of the adversarial review.
 | # | Decision | Recommendation |
 |---|---|---|
 | OD1 | Filter shape | **OR within a field, AND across fields**, with no general boolean trees |
-| OD2 | Substring semantics | **ASCII case-insensitive `LIKE` with escaping**, documented as such |
+| OD2 | Substring semantics | **ASCII case-insensitive `LIKE` with escaping**, documented as such and labelled "contains" (it is not domain matching). At most 4 values of at most 128 characters per substring field |
 | OD3 | New indexes | **None in v1.** Measure in Q07, then decide on `(process_path, ts_ms)` for exact-app filters if needed |
-| OD4 | Zero-match pages | **Return an empty page with a frontier cursor** (not `TooExpensive`), and auto-continue at most 8 times per user action |
+| OD4 | Zero-match pages | **Return an empty page with a frontier cursor** (not `TooExpensive`), taking the frontier from the last row stepped when the budget cuts a window and shrinking the first window instead of failing, and auto-continue at most 8 times per user action |
 | OD5 | Range semantics | **`fromMs` inclusive, `toMs` exclusive**, with the cursor required to lie inside |
 | OD6 | Explicit cancel message | **No.** Superseding plus a 300 ms GUI debounce is enough |
 | OD7 | Gaps under a filter | **Shown for the scanned window, labelled as unfiltered** |
