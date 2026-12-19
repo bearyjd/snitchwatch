@@ -1,7 +1,10 @@
 use super::*;
 use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 use std::{
-    sync::{atomic::AtomicUsize, mpsc},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 #[path = "../../tests/common/mod.rs"]

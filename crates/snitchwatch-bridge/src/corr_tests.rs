@@ -67,8 +67,14 @@ fn an_inbound_debug_names_the_corr_and_action_but_not_the_payload() {
         },
     };
     let shown = format!("{inbound:?}");
-    assert!(shown.contains("b-1-1") && shown.contains("addRule"), "{shown}");
-    assert!(!shown.contains("CANARY") && !shown.contains("canary"), "{shown}");
+    assert!(
+        shown.contains("b-1-1") && shown.contains("addRule"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("CANARY") && !shown.contains("canary"),
+        "{shown}"
+    );
     let local = Inbound::from(ClientMessage::Undo);
     assert!(local.corr.as_str().starts_with("b-local-"));
 }

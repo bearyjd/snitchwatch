@@ -384,6 +384,7 @@ async fn resend_daemon_policy(
 
 /// Kept as sibling futures: failure of either direction releases the lease
 /// and drops the other future, even when its peer never sends another frame.
+#[allow(clippy::too_many_arguments)]
 async fn pump_authenticated<S, R>(
     sender: S,
     mut receiver: R,

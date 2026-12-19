@@ -267,6 +267,9 @@ impl BridgeHandles {
         {
             return Err(SendClientMessageError::StaleSession);
         }
+        // The id and the action name only, never the payload (O04-1): the
+        // bridge logs the same id, so one grep follows a request across both.
+        let (action, request_id) = (message.action(), message.request_id().map(str::to_owned));
         self.inbound_tx
             .try_send(QueuedClientMessage {
                 connection_id: connection.connection_id,
@@ -275,6 +278,11 @@ impl BridgeHandles {
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => SendClientMessageError::Full,
                 mpsc::error::TrySendError::Closed(_) => SendClientMessageError::Stopped,
+            })
+            .inspect(|()| {
+                if let Some(id) = request_id {
+                    tracing::debug!(corr = %id, action, "queued a request for the bridge");
+                }
             })
     }
 }
@@ -531,6 +539,9 @@ async fn connect_and_relay(
             incoming = ws.next() => match incoming {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<ServerMessage>(&text) {
                     Ok(message) => {
+                        if let ServerMessage::RuleCommandResult { request_id: id, .. } = &message {
+                            tracing::debug!(corr = %id, "bridge answered a rule request");
+                        }
                         pending_rows::observe(connection, connection_id, &message);
                         daemon_policy::observe(connection, connection_id, &message);
                         forward_shell_message(

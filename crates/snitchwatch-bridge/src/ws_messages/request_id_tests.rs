@@ -15,7 +15,10 @@ fn request_id_and_action_follow_the_wire_for_each_group() {
         ("exportRules", json!({})),
         ("addRule", json!({"rule": {}})),
         ("deleteRule", json!({"ruleId": "x"})),
-        ("createProfile", json!({"id": "a", "name": "A", "networkMatchers": []})),
+        (
+            "createProfile",
+            json!({"id": "a", "name": "A", "networkMatchers": []}),
+        ),
         ("setCuratedDefaults", json!({"ids": [], "on": true})),
     ];
     for (action, mut body) in with_id {

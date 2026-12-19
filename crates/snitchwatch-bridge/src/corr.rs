@@ -16,10 +16,10 @@
 //! so printing one can never write attacker text of more than 64 bytes of
 //! `[A-Za-z0-9-]` to a log.
 
-use crate::ws_messages::{valid_request_id, ClientMessage};
+use crate::ws_messages::{ClientMessage, valid_request_id};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Process-wide counters. Connections start at 1: `conn` 0 means "no
 /// connection" (an in-process or bridge-started command).

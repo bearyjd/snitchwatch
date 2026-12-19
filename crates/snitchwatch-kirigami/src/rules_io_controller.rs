@@ -20,7 +20,7 @@ use core::pin::Pin;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QString, QUrl};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use crate::bridge_runtime::SendClientMessageError;
@@ -152,11 +152,7 @@ pub struct RulesIoControllerRust {
 
 fn next_request_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    format!(
-        "{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
+    crate::request_session::next("io", &NEXT)
 }
 
 fn send(message: ClientMessage, session: Option<u64>) -> Result<(), &'static str> {

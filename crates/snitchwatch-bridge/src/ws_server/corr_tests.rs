@@ -52,7 +52,10 @@ async fn a_valid_request_id_is_the_corr_and_an_invalid_one_is_replaced() {
     assert_eq!(corrs, ["t-abc-1", "b-7-2", "b-7-3", "b-7-4"]);
     assert!(got.iter().all(|inbound| inbound.corr.conn() == 7));
     let shown = format!("{got:?}");
-    assert!(!shown.contains("has space") && !shown.contains("xxxx"), "{shown}");
+    assert!(
+        !shown.contains("has space") && !shown.contains("xxxx"),
+        "{shown}"
+    );
     pump.abort();
 }
 
@@ -81,5 +84,8 @@ async fn two_connections_get_different_conn_values() {
         assert_eq!(got.corr.as_str(), "same-id-1");
         conns.push(got.corr.conn());
     }
-    assert!(conns[0] >= 1 && conns[1] >= 1 && conns[0] != conns[1], "{conns:?}");
+    assert!(
+        conns[0] >= 1 && conns[1] >= 1 && conns[0] != conns[1],
+        "{conns:?}"
+    );
 }

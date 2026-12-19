@@ -66,6 +66,7 @@ pub(crate) struct Applier {
 }
 
 impl Applier {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         commands: DaemonCommands,
         cache: SharedRulesCache,

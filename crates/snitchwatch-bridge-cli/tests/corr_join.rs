@@ -11,17 +11,17 @@ mod count_hint_support;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use count_hint_support::{start_system, WAIT};
+use count_hint_support::{WAIT, start_system};
 use futures_util::{SinkExt, StreamExt};
-use mock_opensnitchd::loader::{spawn_loader_responder, LoaderModel};
 use mock_opensnitchd::MockOpensnitchd;
-use serde_json::{json, Value};
+use mock_opensnitchd::loader::{LoaderModel, spawn_loader_responder};
+use serde_json::{Value, json};
 use snitchwatch_bridge_cli::RunningBridge;
 use snitchwatch_proto::protocol::{ClientConfig, Notification, Operator, Rule};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
+use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
 type Client = WebSocketStream<UnixStream>;
 
@@ -98,7 +98,10 @@ async fn client(bridge: &RunningBridge) -> Client {
             .await
             .unwrap();
         let ack = client.next().await.unwrap().unwrap().into_text().unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&ack).unwrap()["action"], "authenticated");
+        assert_eq!(
+            serde_json::from_str::<Value>(&ack).unwrap()["action"],
+            "authenticated"
+        );
         client
     })
     .await
@@ -223,7 +226,12 @@ async fn a_rule_change_is_followed_from_its_request_id_to_the_daemons_notificati
     let (_mock, mut seen) = daemon(&bridge, &[CANARY_RULE]).await;
     let mut ws = client(&bridge).await;
 
-    let result = rule_result(&mut ws, delete_rule(Some("t-abc-1"), CANARY_RULE), "t-abc-1").await;
+    let result = rule_result(
+        &mut ws,
+        delete_rule(Some("t-abc-1"), CANARY_RULE),
+        "t-abc-1",
+    )
+    .await;
     assert_eq!(result["outcome"]["status"], "ok", "{result}");
     let received = next_command(&mut seen).await;
 
@@ -263,9 +271,11 @@ async fn an_invalid_request_id_gets_an_assigned_corr_and_its_text_is_never_logge
     {
         // No usable id, so no result frame is sent back: the command's own
         // effect on the daemon is the observable.
-        ws.send(Message::Text(delete_rule(Some(&bad), &names[n]).to_string()))
-            .await
-            .unwrap();
+        ws.send(Message::Text(
+            delete_rule(Some(&bad), &names[n]).to_string(),
+        ))
+        .await
+        .unwrap();
         let received = next_command(&mut seen).await;
         let sent = timeout(WAIT, async {
             loop {
@@ -290,8 +300,14 @@ async fn an_invalid_request_id_gets_an_assigned_corr_and_its_text_is_never_logge
         assert!(corr.starts_with(&format!("b-{conn}-")), "{corr}");
     }
     let log = raw_log();
-    assert!(!log.contains("CANARYBADID"), "an invalid request id was logged");
-    assert!(!log.contains(&"x".repeat(65)), "an invalid request id was logged");
+    assert!(
+        !log.contains("CANARYBADID"),
+        "an invalid request id was logged"
+    );
+    assert!(
+        !log.contains(&"x".repeat(65)),
+        "an invalid request id was logged"
+    );
 }
 
 #[tokio::test]
@@ -335,7 +351,12 @@ async fn the_command_lines_carry_no_host_path_or_rule_name() {
     let (_sockets, _state, bridge) = start_system().await;
     let (_mock, mut seen) = daemon(&bridge, &[CANARY_RULE]).await;
     let mut ws = client(&bridge).await;
-    let result = rule_result(&mut ws, delete_rule(Some("t-canary-1"), CANARY_RULE), "t-canary-1").await;
+    let result = rule_result(
+        &mut ws,
+        delete_rule(Some("t-canary-1"), CANARY_RULE),
+        "t-canary-1",
+    )
+    .await;
     assert_eq!(result["outcome"]["status"], "ok", "{result}");
     next_command(&mut seen).await;
     wait_for_lines("daemon reply", "t-canary-1").await;
@@ -379,14 +400,20 @@ async fn a_profile_activation_without_a_request_id_gets_a_b_corr_and_its_enforce
 
     let profile = json!({"action": "createProfile", "id": "home", "name": "Home",
         "networkMatchers": [], "requestId": "t-prof-1"});
-    assert_eq!(rule_result(&mut ws, profile, "t-prof-1").await["outcome"]["status"], "ok");
+    assert_eq!(
+        rule_result(&mut ws, profile, "t-prof-1").await["outcome"]["status"],
+        "ok"
+    );
     let rule = json!({"action": "addProfileRule", "profileId": "home", "requestId": "t-prof-2",
-        "rule": {"id": "r1", "action": "deny", "operator": {"type": "list", "operand": "list",
-            "operands": [
-                {"type": "simple", "operand": "process.path", "data": CANARY_PATH, "sensitive": true},
-                {"type": "simple", "operand": "dest.host", "data": CANARY_HOST},
-            ]}}});
-    assert_eq!(rule_result(&mut ws, rule, "t-prof-2").await["outcome"]["status"], "ok");
+    "rule": {"id": "r1", "action": "deny", "operator": {"type": "list", "operand": "list",
+        "operands": [
+            {"type": "simple", "operand": "process.path", "data": CANARY_PATH, "sensitive": true},
+            {"type": "simple", "operand": "dest.host", "data": CANARY_HOST},
+        ]}}});
+    assert_eq!(
+        rule_result(&mut ws, rule, "t-prof-2").await["outcome"]["status"],
+        "ok"
+    );
     ws.send(Message::Text(
         json!({"action": "activateProfile", "id": "home"}).to_string(),
     ))
@@ -413,7 +440,10 @@ async fn a_profile_activation_without_a_request_id_gets_a_b_corr_and_its_enforce
     let conn = request["fields"]["conn"].as_u64().unwrap();
     assert!(conn >= 1);
     assert!(
-        request["fields"]["corr"].as_str().unwrap().starts_with(&format!("b-{conn}-")),
+        request["fields"]["corr"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("b-{conn}-")),
         "{request}"
     );
 }

@@ -3,6 +3,9 @@
 Status: **Proposed design. Docs only, and no code is authorised by this
 document.** Implementation needs its own plan and the owner's answers to the
 [owner decisions](#owner-decisions).
+**O04-1 (correlation ids, Part A) is implemented**; plan in
+[2026-12-19-o04-1-correlation-ids.md](../plans/2026-12-19-o04-1-correlation-ids.md).
+O04-2 to O04-5 are still proposed.
 Baseline: main `ff568a44` (2026-12-19). Vendored daemon reference:
 `vendor/opensnitch` at `a1353848`. The shipped daemon is the v1.8.0 RPM.
 Roadmap item: **O04** ("Correlation IDs and redacted support bundle including

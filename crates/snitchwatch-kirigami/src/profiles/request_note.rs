@@ -2,7 +2,7 @@
 //! (issue #116): the bridge answers a request that carried an id with a
 //! `RuleCommandResult`, and a refusal's reasons are shown under the form.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use snitchwatch_bridge::translator::verdict::strip_display_hazards;
 use snitchwatch_bridge::ws_messages::{RuleCommandOutcome, ServerMessage};
@@ -10,11 +10,7 @@ use snitchwatch_bridge::ws_messages::{RuleCommandOutcome, ServerMessage};
 /// A request id no other request of this process (or another GUI) uses.
 pub fn next_request_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    format!(
-        "pf-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
+    crate::request_session::next("pf", &NEXT)
 }
 
 /// The request whose answer sets the note.
