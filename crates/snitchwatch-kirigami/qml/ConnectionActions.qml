@@ -25,7 +25,14 @@ Item {
         const duration = actions.page.levelRules.model.levelRuleDuration();
         const allowPayload = row.isGroupHeader ? null : actions.page.inlineVerdicts.payloadFor(row.rowId, "allow");
         const denyPayload = row.isGroupHeader ? null : actions.page.inlineVerdicts.payloadFor(row.rowId, "deny");
-        return { details: details, durationToken: duration, decisionDefault: Durations.defaultToken,
+        // The destination to pivot on, copied now like everything else: a
+        // domain / host group header carries its own key; a plain row its
+        // host key; an app header (level 0) has none.
+        const dest = row.isGroupHeader
+            ? (row.groupLevel === 1 ? { kind: "domain", key: row.groupKey }
+               : row.groupLevel === 2 ? { kind: "host", key: row.groupKey } : { kind: "", key: "" })
+            : { kind: details.hostKey ? "host" : "", key: details.hostKey || "" };
+        return { details: details, destKind: dest.kind, destKey: dest.key, durationToken: duration, decisionDefault: Durations.defaultToken,
             allowPayload: allowPayload, denyPayload: denyPayload,
             scopeText: row.isGroupHeader ? scopePreview.describe(actions.page.levelRules.model, row.groupLevel, row.ruleProgram, row.ruleKey, duration)
                 : actions.page.inlineVerdicts.scopeFor(allowPayload),
@@ -292,6 +299,20 @@ Item {
             height: visible ? implicitHeight : 0
             enabled: false
             text: "Background service disconnected"
+        }
+        // Reverse pivot: the apps that connected to this destination. Acts on
+        // the key captured when the menu opened, never on a delegate.
+        Controls.MenuItem {
+            objectName: "pivotDestinationAction"
+            visible: !actions.rulesOnly && !!actions.target && actions.target.destKind !== ""
+            height: visible ? implicitHeight : 0
+            enabled: actions.valid()
+            text: !actions.target ? "" : "Show apps that connected to " + actions.target.destKey
+            contentItem: Controls.Label { text: parent.text; textFormat: Text.PlainText; elide: Text.ElideMiddle }
+            onTriggered: {
+                const n = actions.target;
+                if (actions.valid() && n.destKind !== "") actions.page.model.setDestinationPivot(n.destKind, n.destKey);
+            }
         }
         Controls.MenuItem {
             objectName: "groupConnectionsAction"

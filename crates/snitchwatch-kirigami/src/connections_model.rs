@@ -42,6 +42,7 @@ pub(crate) mod level_rule_actions;
 
 mod apply;
 mod attention;
+mod destination_pivot;
 mod filter_chips;
 mod geography;
 mod helpers;
@@ -88,6 +89,10 @@ pub mod qobject {
         #[qproperty(i32, matching_count, cxx_name = "matchingCount")]
         #[qproperty(QString, geo_scope_kind, cxx_name = "geoScopeKind")]
         #[qproperty(QString, geo_scope_key, cxx_name = "geoScopeKey")]
+        /// The reverse pivot (destination to apps): `"domain"` / `"host"` and
+        /// its group key, both empty when off. Session-only.
+        #[qproperty(QString, destination_pivot_kind, cxx_name = "destinationPivotKind")]
+        #[qproperty(QString, destination_pivot_key, cxx_name = "destinationPivotKey")]
         /// Number of rows still awaiting a decision, across the *whole* store
         /// (independent of the filter) — drives the pending badge/tray.
         #[qproperty(i32, pending_count, cxx_name = "pendingCount")]
@@ -244,6 +249,17 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setGeoScope"]
         fn set_geo_scope(self: Pin<&mut ConnectionsModel>, kind: &QString, key: &QString) -> bool;
+
+        /// Pivot to one destination (exact group key) and show its apps:
+        /// turns grouped mode on. Both empty clears; an unknown kind or an
+        /// empty key is refused (false) and changes nothing.
+        #[qinvokable]
+        #[cxx_name = "setDestinationPivot"]
+        fn set_destination_pivot(
+            self: Pin<&mut ConnectionsModel>,
+            kind: &QString,
+            key: &QString,
+        ) -> bool;
 
         /// Stable IDs under the selected visible row/app/domain/host, with
         /// existing search and geographic scope applied.
@@ -672,6 +688,8 @@ pub struct ConnectionsModelRust {
     matching_count: i32,
     geo_scope_kind: QString,
     geo_scope_key: QString,
+    destination_pivot_kind: QString,
+    destination_pivot_key: QString,
     // Only explicit JSON/demo injection uses synchronous fixture preparation.
     // The live bridge feed always supplies off-thread prepared facts.
     fixture_geo_preparer: Option<crate::geo::prepared::GeoMessagePreparer>,
@@ -740,6 +758,8 @@ impl Default for ConnectionsModelRust {
             matching_count: 0,
             geo_scope_kind: QString::default(),
             geo_scope_key: QString::default(),
+            destination_pivot_kind: QString::default(),
+            destination_pivot_key: QString::default(),
             fixture_geo_preparer: None,
             pending_count: 0,
             total_count: 0,

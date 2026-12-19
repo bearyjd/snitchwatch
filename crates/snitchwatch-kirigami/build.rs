@@ -39,6 +39,7 @@ fn main() {
                 "qml/ConnectionsHeader.qml",
                 "qml/ConnectionsFilterBar.qml",
                 "qml/ConnectionsFilterChips.qml",
+                "qml/ConnectionsPivotBar.qml",
                 "qml/ConnectionsTopBar.qml",
                 "qml/AnalysisExportSheet.qml",
                 "qml/StackNav.qml",

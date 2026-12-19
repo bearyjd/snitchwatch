@@ -9,6 +9,7 @@
 
 pub mod attention;
 pub mod collapse;
+pub mod destination_scope;
 pub mod filter;
 pub mod geo_scope;
 pub mod grouping;

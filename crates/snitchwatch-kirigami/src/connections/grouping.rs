@@ -59,9 +59,9 @@ mod keys;
 mod windows;
 
 pub use counts::GroupCounts;
-pub(crate) use keys::is_ip;
 pub use keys::registrable_domain;
-use keys::{composite_key, domain_key, host_composite_key, host_key, process_key};
+use keys::{composite_key, host_composite_key, process_key};
+pub(crate) use keys::{domain_key, host_key, is_ip};
 pub use windows::{Clock, WindowCounts, WindowFigures};
 use windows::{GroupStats, RowFacts};
 

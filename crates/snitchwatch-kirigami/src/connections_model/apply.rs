@@ -430,12 +430,17 @@ impl qobject::ConnectionsModel {
         let text = QString::from(filter.query());
         let kind = QString::from(filter.geo_scope().map(GeoScope::kind).unwrap_or(""));
         let key = QString::from(&filter.geo_scope().map(GeoScope::key).unwrap_or_default());
+        let pivot = filter.destination_scope();
+        let pivot_kind = QString::from(pivot.map(|scope| scope.kind()).unwrap_or(""));
+        let pivot_key = QString::from(pivot.map(|scope| scope.key()).unwrap_or(""));
         let active = filter.is_active();
         let summary = QString::from(&filter.summary());
         let since = filter.since_ms().unwrap_or(0);
         let (pending_only, denied_only) = (filter.pending_only(), filter.denied_only());
         self.as_mut().set_geo_scope_kind(kind);
         self.as_mut().set_geo_scope_key(key);
+        self.as_mut().set_destination_pivot_kind(pivot_kind);
+        self.as_mut().set_destination_pivot_key(pivot_key);
         self.as_mut().set_filter_text(text);
         self.as_mut().set_filter_active(active);
         self.as_mut().set_filter_summary(summary);

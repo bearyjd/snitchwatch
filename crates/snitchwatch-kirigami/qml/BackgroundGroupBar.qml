@@ -14,6 +14,10 @@ import com.snitchwatch.shell
 ColumnLayout {
     id: bar
     property var model
+    // A destination pivot lists every app that connected, handled or not
+    // (the filter suspends the collapse), so the collapse controls and their
+    // global counts would misdescribe the list; they return when it clears.
+    property bool suspended: false
 
     readonly property bool collapsing: model ? model.filterNeedsAttention : false
     readonly property int background: model ? model.backgroundCount : 0
@@ -28,7 +32,7 @@ ColumnLayout {
 
     RowLayout {
         objectName: "showingRow"
-        visible: bar.collapsing && bar.background > 0
+        visible: !bar.suspended && bar.collapsing && bar.background > 0
         Layout.fillWidth: true
         SelectableText {
             objectName: "showingText"
@@ -67,7 +71,7 @@ ColumnLayout {
         objectName: "backgroundGroup"
         // Collapsed: only with rows in it. Expanded, it is not counted (no
         // work while the full list shows), so it stays while rules allow it.
-        visible: bar.collapsing ? bar.background > 0 : bar.available
+        visible: !bar.suspended && (bar.collapsing ? bar.background > 0 : bar.available)
         Layout.fillWidth: true
         Kirigami.Icon {
             source: bar.collapsing ? "go-next" : "go-down"
