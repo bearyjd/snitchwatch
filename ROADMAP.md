@@ -1,6 +1,6 @@
 # Snitchwatch roadmap
 
-Status as of 2026-12-07, based on main at [`b69e0429`](https://github.com/bearyjd/snitchwatch/commit/b69e0429).
+Status as of 2026-12-19, based on main at [`2f489254`](https://github.com/bearyjd/snitchwatch/commit/2f489254).
 See the [changelog](CHANGELOG.md) for published release history.
 
 ## Publication and deployment
@@ -21,9 +21,10 @@ See the [changelog](CHANGELOG.md) for published release history.
 ## Connection history
 
 - Main has opt-in SQLite capture, retention, gap accounting, a paged reader
-  and an internal control gate. Recording is off by default. Schema v5
-  distinguishes eviction marker kinds. The bridge migrates older supported
-  stores when opening them for recording. Older bridge versions refuse v5.
+  and a control gate exposed over the authenticated WebSocket. Recording is
+  off by default. Schema v5 distinguishes eviction marker kinds. The bridge
+  migrates older supported stores when opening them for recording. Older
+  bridge versions refuse v5.
 - The authenticated WebSocket supports `historyControlV1` with
   `historyPreview`, `historyClear` and `historyDelete`. Preview tokens
   belong to one connection. Replies distinguish a confirmed change from
@@ -31,7 +32,9 @@ See the [changelog](CHANGELOG.md) for published release history.
 - The r17 source adds `historyV1` status, consent, paging, and selected-event rule
   evidence. The desktop shows redacted recorded and current rule snapshots,
   supports page filters and bounded older-page search, and labels gap loss
-  totals as estimates. Tower needs a new bridge pin to ship this protocol.
+  totals as estimates. Plain-language gap-cause labels, a Clear action with a
+  preview, and a raise-only retention picker are also in the source; shortening
+  retention is not in the GUI. Tower needs a new bridge pin to ship this protocol.
   [Connection-history implementation plan](docs/superpowers/plans/2026-10-28-connection-history-implementation.md)
 - The r17 Host Firewall comparison uses the Live and explicitly loaded Saved
   snapshots to show differences in services, ports, and one-sided zones.
