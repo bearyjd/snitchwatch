@@ -1,0 +1,278 @@
+# History PR 10b: retention reduction with scoped eviction, and range delete
+
+Parents: `2026-11-24-history-pr10-control-gate.md` (10a, merged; Decision 9 split this out),
+`2026-10-28-connection-history-implementation.md` (PR 10 section), spec H02 (C1, C2, the
+preview token, the retention preview) and D7 (snapshot cleanup on every deletion path).
+Branch: `feat/history-pr10b-retention-range-delete`, from `origin/main` (eb392067).
+Wire change: yes, one new capability, `historyScopedDeleteV1` (this is the run's only
+wire-changing item).
+
+## Goal
+
+Two operations on top of the 10a gate, each **preview, then confirm with a token**:
+
+1. **Range delete.** Remove the events with `from_ms <= ts_ms < to_ms` that existed at the
+   preview.
+2. **Retention reduction (days).** Lower `retention_days` and remove the events the new
+   limit would evict (`ts_ms < cutoff`, the cutoff frozen at the preview). Today
+   `update_retention` refuses any reduction on a store with data
+   (`RetentionNeedsEviction`); that refusal stays for the old message (see Compatibility).
+
+Both delete **in place, in bounded chunks** (S2), with the writer stopped, through
+`Engine::evict_victims_after`: each chunk is one transaction that deletes the rows, deletes
+every snapshot nothing references any more (D7) and writes the `evicted` marker, so a crash
+leaves rows and no marker or the marker and no rows, never one without the other. No new
+schema (no v5), no new gap cause.
+
+## What is out of scope (and why)
+
+- **Budget (MiB) reduction.** `Engine::new` refuses a store whose file is larger than the
+  new `max_page_count` (`OverBudget`, "never delete"). A lower budget saved after evicting
+  rows, without shrinking the file below the new cap, makes `spawn_capture` fail on resume
+  and recording stays off. Budget reduction needs a capacity-eviction preview and a shrink
+  step; it keeps being refused on a store with data (`RetentionNeedsEviction`). Recorded
+  as a known limitation below. The GUI picker only changes days.
+- **Orphan files, backups, exports** are not touched (S5 wording is unchanged).
+- **GUI.** See "GUI" below: skipped if the diff is not reviewable.
+
+## Wire (capability `historyScopedDeleteV1`)
+
+Advertised next to `historyControlV1` and `historyV1` only on an authenticated GUI socket
+with history control hooked up. Four new client messages (all strict: `deny_unknown_fields`,
+duplicate keys refused, `requestId` validated, exactly as the 10a control messages):
+
+| message | fields | reply |
+|---|---|---|
+| `historyRangePreview` | `requestId`, `fromMs`, `toMs` (`fromMs < toMs`) | `historyControlResult` `previewed` |
+| `historyRangeDelete` | `requestId`, `token` | `removed{events}` or a refusal |
+| `historyRetentionPreview` | `requestId`, `retentionDays` (offered value, lower than now) | `previewed` |
+| `historyRetentionReduce` | `requestId`, `token` | `removed{events}` or a refusal |
+
+The scope is **fixed at preview**; confirm carries only the token, so a client cannot change
+the scope between the two. A token has a scope kind (`all`, `range`, `retention`); every
+confirm checks the kind. `clear` and `delete` refuse a scoped token and the scoped confirms
+refuse an `all` token, with `staleToken` (and the token is consumed, as any wrong spend).
+The preview's `count`, `fromMs`, `toMs` and `approxBytes` mean the previewed set (bytes: the
+stored size of those rows, an estimate; `leftover` is always false).
+
+New `historyControlResult` outcomes: `removed{events}` (done), `partiallyRemoved{events}`
+(some chunks committed, then the work stopped: time limit or a failure; the rest of the scope
+is still stored, preview again), `removedNotResumed{events}` (the removal finished and
+recording could not be restarted). Existing refusals keep their meaning (`busy`,
+`unavailable`, `staleToken`, `changed`, `failed`, `rollbackFailed`, `outcomeUnknown`).
+
+**Unavailable on an older bridge.** An older bridge does not know the four actions and
+answers `invalidRequest`/ignores them; a client must send them only after seeing the
+capability, and shows the controls as unavailable otherwise. A bridge that has the
+capability but no history control (not hooked up, history blocked) answers `unavailable`.
+
+## Compatibility
+
+- `historyRetention` (raise, or equal) is unchanged. A reduction on a store with data still
+  answers `retentionNeedsEviction`; a client with the new capability uses
+  `historyRetentionPreview` instead. The existing test
+  `retention_expansion_keeps_rows_and_refused_shrink_leaves_state_unchanged` stays valid.
+- The `historyControlResult` serialisation of the existing 17 kinds is unchanged; three kinds
+  are added. The Kirigami client is updated in the same PR so its exhaustive result mapping
+  still builds (new kinds read as "unrecognised, refresh" until the GUI item below).
+
+## Design (bridge)
+
+New module `history/control_scoped.rs` (the operation) and `control_scoped_tests.rs`,
+`control_scoped_crash_tests.rs`, `control_scoped_ws_tests.rs`; wire types in
+`ws_messages/history_control_wire.rs`.
+
+### Token and preview
+
+`Token` gains `scope: TokenScope` = `All | Range{from_ms,to_ms} | Retention{cutoff_ms,
+prior_days, days}`. `scan_events` gets a filter (`ts_ms >= from AND ts_ms < to`, `None` = no bound)
+and still scans the id windows up to `max_id` with the same chunking, 100 ms statements and
+reader slot as 10a. The checksum is `(rows, sum(id), sum(repeat_count))` of the **filtered**
+set with `id <= max_id`. The retention cutoff is `now_ms - days * 86_400_000`, computed once
+at preview and stored: confirm never reads the wall clock for the scope. The preview refuses
+a retention day count that is not an offered value, not lower than the current one, or when
+settings do not exist (`Unavailable`).
+
+### Order (the 10a order, with in-place chunks)
+
+1. Operation mutex, `owned_location`, take the token (kind and owner checked), 60 s expiry.
+2. `quiesce` readers (fail closed, `ReaderBusy`, nothing changed), `check_owner`.
+3. Retention only: the saved settings must still equal what the preview saw
+   (`retention_days == prior_days`), else `Changed` and nothing has moved.
+4. `close` (advance the generation, stop accepting), take the capture out of the slot and
+   `quiesce_writer(true)`: queued events are written, pending prompts become one `disabled`
+   gap, the session ends `disabled`. The next session starts with a `disabled` gap over the
+   window in which nothing was recorded: **the closed set of gap causes has no
+   "maintenance"**, `disabled` is the honest existing one (recorded under Known limitations).
+5. **Fail closed on sidecars**: `check_removable` (no journal, wal or shm). A leftover is
+   refused and left for the next start's own recovery; the writer is restarted
+   (`rollback`).
+6. **Recheck with the writer stopped**: scan the same scope with `id <= token.max_id` on a
+   read-only connection and compare the checksum. A mismatch (`repeat_count` raised by
+   coalescing, retention, a second writer) is `Changed`; the writer is restarted; nothing is
+   deleted. Rows accepted after the preview (`id > max_id`) are outside the scope and kept
+   (owner decision 2 of 10a: items after the boundary are kept; no carry is needed because
+   nothing is replaced).
+7. Retention only: save the new settings (`retention_days` lower, everything else as it
+   was). A failure restarts the writer on the old settings and returns `Settings`; no row has
+   been removed. Settings are saved **before** the first chunk, so a crash or failure in the
+   middle leaves "reduced retention, partly evicted", which normal age expiry finishes on
+   later passes (the same outcome the user confirmed), never "rows gone, old retention".
+8. **Evict** with a fresh `Engine` on the store (the budget as saved): chunks of
+   `rows_per_txn` of `Victims::Window{from,to,max_id}` (range) or
+   `Victims::Aged{cutoff,max_id}` (retention) through `evict_victims_after`, until a chunk
+   removes nothing, or `Limits::removal` (20 s) is spent, or a chunk fails. Then
+   `vacuum_all_until` (a failure is logged, not fatal: `secure_delete` already zeroes freed
+   pages). **Neither variant spends the age-expiry budget or obeys its one-tenth cap**
+   (`Victims::Before` does, and stays what the writer's expiry uses): a confirmed user
+   delete is not a clock-jump hazard.
+9. Resume recording (`record_again`, one retry). Drop the readers' guard (reopen),
+   release the mutex, acknowledge.
+
+The `evicted` marker for a window is `EvictionKind::Process`-like (a sparse span,
+`start_exact = false`): rows accepted after the preview may remain inside the span, so it
+must not claim a clean prefix. A retention chunk takes the oldest rows and uses the existing
+prefix marker (`Victims::Aged` is a prefix victim).
+
+### Outcomes
+
+| what happened | reply | state |
+|---|---|---|
+| refused before step 4 (busy, stale, changed at 3) | the refusal | nothing changed |
+| refused at 5, 6 or 7 | the refusal (`RollbackFailed` if recording could not be restarted) | no row removed; recording restarted |
+| all chunks done, recording back | `removed{events}` | scope removed |
+| time limit or a chunk failed after some chunks | `partiallyRemoved{events}` | the removed chunks stay removed, each with its marker; the rest is still stored; recording restarted |
+| nothing removed and a chunk failed first | `failed` | recording restarted |
+| removal done, recording not restarted | `removedNotResumed{events}` | history stays off until restart or enable |
+
+`events` counts repeats (the preview's unit). A panic in the worker is `outcomeUnknown` as
+for every other control message.
+
+### Known limitations recorded in this plan (not papered over)
+
+- **Recording gap during the work.** Readers are closed and the writer is stopped for the
+  duration (bounded by `Limits::removal`, 20 s, plus the writer's drain). Events decided in
+  the window are not recorded; the next session's `disabled` gap says so. Pending prompts
+  are covered by one `disabled` gap (same as disable). A longer window needs the writer to
+  do the eviction itself, which is a lifecycle change not made here.
+- **Retention is saved before the chunks.** A crash or a failure mid-way leaves the reduced
+  retention and some rows still older than it; the writer's own age expiry (one tenth of the
+  rows per pass, expiry-budget bound) removes them gradually. Nothing outside the confirmed
+  scope is ever removed.
+- **Kill window between the last chunk and the resume**: rows are gone, recording is off
+  until restart (enabled stays true, so the restart resumes). A kill between two chunks is
+  harmless (each chunk is atomic). A kill between settings save and the first chunk is the
+  case above.
+- **Budget reduction** (above).
+- **Preview-token slots (#446, closed by #460).** One session holds at most 2 of the 4
+  gate-wide slots, but a caller that opens two authenticated connections can still hold all
+  four. The GUI uses one connection; not closed here because the only fix (a per-peer
+  quota) needs an identity that the system socket does not give, and a per-process quota
+  would only move the starvation. Left documented, as before. The two new previews use the
+  same table and the same limits.
+
+## GUI
+
+Kirigami: skipped, and said so in the PR. The existing Retention picker and Clear UI sit
+behind `historyControlV1`. This PR only keeps the client building and its tests honest: the
+no-wildcard result-kind test now lists `removed`, `partiallyRemoved` and `removedNotResumed`
+as "does not recognise" (the GUI never sends the new requests, so it never gets them).
+Wiring the picker's "shorter" choices and a range-delete dialog to the new messages is a
+second review surface (new dialog, controller state, QML, token purposes) that would more
+than double this diff; it is **left to a follow-up**, and the picker keeps showing
+shortening as unavailable on every bridge, as it does today.
+
+## Tests (written first; each seen to fail before the code existed)
+
+`history/control_scoped_tests.rs` (gate level, `gate_rig`, real writer and store):
+
+1. `a_range_preview_counts_the_window_and_changes_nothing`, and a refusal of an empty or
+   inverted window.
+2. `a_range_delete_removes_exactly_the_window_and_its_orphaned_snapshots` (`from` inclusive,
+   `to` exclusive; snapshots no event references are gone; one `evicted` marker; settings
+   byte-identical; generation advanced; recording resumed).
+3. `what_was_accepted_after_the_preview_survives_inside_the_window` (`id > max_id`).
+4. `a_token_is_authority_for_its_own_operation_only` (clear, delete, range, retention each
+   refuse the wrong kind with `StaleToken`, db and settings bytes unchanged),
+   `another_connection_cannot_spend_a_scoped_token`,
+   `a_stuck_reader_refuses_a_range_delete_with_nothing_changed` (`ReaderBusy`, same capture,
+   same generation, readers reopened).
+5. `a_changed_set_is_refused_and_recording_goes_on` (a repeat count raised with no new max
+   id: `Changed`, nothing removed, recording restarted).
+6. `a_leftover_journal_refuses_and_leaves_the_files_alone` (`Files`, rows intact, recording
+   restarted).
+7. `a_full_removal_takes_every_chunk_with_its_marker` (100 rows, 4 chunks, markers add up to
+   100) and `removal_is_chunked_with_a_marker_and_stops_at_its_time_limit` (limit zero: one
+   chunk, `PartiallyRemoved`, the rest stored, recording resumed).
+8. `the_not_recorded_window_is_a_disabled_gap_not_silence`.
+9. `removed_content_is_gone_from_every_file_and_kept_content_is_not` (S5 canary scan of the
+   history directory, with a positive control).
+10. Retention: `a_retention_reduction_removes_what_the_new_limit_evicts_and_nothing_else`
+    (40 of 42 rows removed in one confirmed action, settings keep budget and consent),
+    `the_new_retention_is_on_disk_before_the_first_chunk`,
+    `a_retention_preview_refuses_what_is_not_a_reduction` (equal, higher, not offered, zero),
+    `retention_changed_since_the_preview_is_refused` (`Changed`),
+    `a_settings_failure_removes_nothing_and_restarts_recording`,
+    `an_old_event_accepted_after_a_retention_preview_is_not_in_its_set`.
+
+`history/control_scoped_crash_tests.rs` (child process, `kill -9`, the 10a harness): kill at
+`Begin`, `SettingsSaved`, after chunk 1, 2 and 3, and `Evicted`. After each: integrity
+check ok, the old rows left are exactly what the committed chunks did not take (70, 70, 38, 6,
+0, 0), the `evicted` markers add up to the rows removed (a chunk and its marker are one
+transaction), the new rows are intact, the retention on disk is the old one at `Begin` and
+the new one from `SettingsSaved` on, and a restarted gate records again.
+
+`ws_messages::history_control_wire` unit tests: strict decoding of the four requests
+(duplicate keys, unknown fields, `fromMs >= toMs`, wrong types, token format, a `token` on a
+preview), Debug not exposing a token, and the three outcomes round-tripping.
+
+`snitchwatch-bridge-cli/tests/history_control_ws.rs`: the capability is advertised exactly
+when history control is (and not on an ephemeral bridge); an end-to-end run on a real
+bridge over the authenticated socket: invalid requests, range preview and delete, the range
+token refused by `historyClear`, `historyDelete` and `historyRetentionReduce`, a retention
+preview that is not a reduction (`unavailable`), a retention preview and reduce, and the new
+limit visible in `historyStatus`.
+
+The Kirigami result-kind test lists the three new kinds.
+
+Not tested, and why: a **wall clock stepped between preview and confirm** (no clock seam in
+the gate; the cutoff is a field of the token and confirm never reads the clock: reading it
+would be visible in `an_old_event_accepted_after_a_retention_preview_is_not_in_its_set` only
+by accident); a **real `opensnitchd`** feeding events during the removal window (the
+`mock_opensnitchd` path covers the 10a barrier; this removal's window is the same stop and
+resume of the writer).
+
+## Mutation checks (applied locally, named test seen to fail, reverted)
+
+- Drop the `id <= max_id` bound from `Victims::Window`: test 3.
+- Skip the recheck after the writer stops: test 5.
+- End the session `clean` instead of `disabled`: test 8.
+- Drop the scope-kind check in `scoped`: test 4.
+- Skip `check_removable`: test 6.
+- Let `clear` spend a scoped token: test 4.
+- Use `Victims::Before` (expiry-budget bound, no id bound) for retention: the
+  `an_old_event_accepted_after...` test.
+- Return after saving the retention and before the chunks: the retention tests and the crash
+  test.
+
+## Files
+
+- New: `history/control_scoped.rs`, `history/control_scoped_tests.rs`,
+  `history/control_scoped_crash_tests.rs`.
+- Edited, minimally: `history/control_preview.rs` (token scope, filtered scan),
+  `history/retention.rs` (two `Victims` variants), `history/control.rs` (`Refused` variants,
+  `Limits::removal`, `rollback`/`record_again` visibility), `history/mod.rs` (module list),
+  `ws_messages/history_control_wire.rs`, `ws_messages.rs`/`curated_wire.rs`/
+  `translator/upstream.rs` (the four client messages), `ws_server/history_control.rs`,
+  `ws_server.rs`, `bridge_capabilities.rs`, `snitchwatch-bridge-cli/tests/history_control_ws.rs`,
+  the Kirigami result-kind test.
+- Not touched: `Cargo.toml`, `Cargo.lock`, the opt-in consent wording, `CHANGELOG.md`,
+  `vendor/`, the schema.
+
+## Verification
+
+`CARGO_TARGET_DIR=/home/user/.sw-h10b-target TMPDIR=/home/user/.sw-h10b-tmp just test-bridge`,
+`cargo clippy -p snitchwatch-bridge -p snitchwatch-bridge-cli --all-targets -- -D warnings`,
+`cargo fmt --all --check`, and `cargo test -p snitchwatch-bridge-cli --test history_control_ws`;
+`cargo build/test -p snitchwatch-kirigami` offscreen for the result mapping. Not verifiable
+here: a real `opensnitchd`, a real Bazzite host, the GUI against a live bridge.
