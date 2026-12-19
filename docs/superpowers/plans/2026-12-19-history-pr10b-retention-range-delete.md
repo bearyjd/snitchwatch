@@ -94,9 +94,13 @@ reader slot as 10a. The checksum is `(rows, sum(id), sum(repeat_count))` of the 
 set with `id <= max_id`. The retention cutoff is `now_ms - days * 86_400_000`, computed once
 at preview and stored: confirm never reads the wall clock for the scope. The preview refuses
 a retention day count that is not an offered value, higher than the current one, or when settings do not exist (`Unavailable`).
-**A day count equal to the current one is a reduction only while events older than it are
-stored** (else `Unavailable`): a reduction that stopped partway has already saved its limit,
-and this is how it is continued by previewing again.
+**A day count equal to the current one is previewed only to continue a reduction that stopped
+partway in this process** (else `Unavailable`): the gate keeps `(days, frozen cutoff)` of a
+run that ended `partiallyRemoved`/`removedNotResumed` with work left, and an equal-days
+preview uses that cutoff, never the wall clock. It is cleared when a run finishes or the
+continuation counts nothing. After a restart the record is gone: the writer's capped age
+expiry finishes the run (see Known limitations). A reduction preview (fewer days) whose
+cutoff leaves **no stored event** is refused with `Unavailable` pointing to `historyClear`.
 
 ### Order (the 10a order, with in-place chunks)
 
@@ -109,11 +113,16 @@ and this is how it is continued by previewing again.
    gap, the session ends `disabled`. The next session starts with a `disabled` gap over the
    window in which nothing was recorded: **the closed set of gap causes has no
    "maintenance"**, `disabled` is the honest existing one (recorded under Known limitations).
+4a. **Finish leftovers first** (before `close`, as `historyClear`/`historyDelete` do): a
+   tombstone and staged store files are unlinked (`StoreDir::finish_leftover`), so a removal
+   is true of every file; a failure changes nothing. The preview reports `leftover: true`
+   when such a file is there (its rows are not counted: they are going).
 5. **Fail closed on sidecars**: `check_removable` (no journal, wal or shm). A leftover is
    refused and left for the next start's own recovery; the writer is restarted
    (`rollback`).
 6. **Recheck with the writer stopped**: scan the same scope with `id <= token.max_id` on a
-   read-only connection and compare the checksum. A mismatch (`repeat_count` raised by
+   read-only connection, **bounded by `Limits::recheck` (20 s)**, and compare the checksum.
+   Past the limit the answer is `busy`, nothing is removed and the writer is restarted. A mismatch (`repeat_count` raised by
    coalescing, retention, a second writer) is `Changed`; the writer is restarted; nothing is
    deleted. Rows accepted after the preview (`id > max_id`) are outside the scope and kept
    (owner decision 2 of 10a: items after the boundary are kept; no carry is needed because
@@ -125,26 +134,37 @@ and this is how it is continued by previewing again.
    later passes (the same outcome the user confirmed), never "rows gone, old retention".
 8. **Evict** with a fresh `Engine` on the store (the budget as saved): chunks of
    `rows_per_txn` of `Victims::Window{from,to,max_id}` (range) or
-   `Victims::Aged{cutoff,max_id}` (retention) through `evict_victims_after`, until a chunk
+   `Victims::Aged{cutoff,max_id}` (retention) through `evict_victims` (no cursor: each chunk
+   picks again from the start of the set, which rescans rows accepted after the preview that
+   sit inside the window and are skipped by `id <= max_id`), until a chunk
    removes nothing, or `Limits::removal` (20 s) is spent, or a chunk fails. Then `vacuum_all_until`, stopped when the same `Limits::removal` (counted from the first
    chunk, so it covers the chunks and the vacuum) is spent (a failure is logged, not fatal:
    `secure_delete` already zeroes freed pages; pages not returned in time are returned by the
    resumed writer's own vacuum). **Neither variant spends the age-expiry budget or obeys its one-tenth cap**
-   (`Victims::Before` does, and stays what the writer's expiry uses). **OPEN, needs the owner:**
-   a retention preview taken while the wall clock is stepped far forward has a cutoff that
-   covers all of history, and one confirm removes it with no one-tenth cap (owner decision
-   2026-11-24 item 4 says a stepped clock cannot erase history in one pass). The only
-   mitigation today is that the preview's `count` shows what would go. Refusing the preview
-   while a clock jump is flagged needs the writer's `ClockWatch` state exposed to the gate (it
-   is private to the writer loop and consumed by each expiry pass); not done without a
-   decision on whether a confirmed reduction may bypass the cap.
+   (`Victims::Before` does, and stays what the writer's expiry uses).
+   **Stepped clock: partly closed, still OPEN, needs the owner.** Owner decision 2026-11-24
+   item 4 says a stepped clock cannot erase history in one pass. A confirmed reduction does
+   not obey the one-tenth cap (the user approved the counted set). Closed here: (a) the
+   "same days" preview, which needed no retention change, only exists to continue a partial
+   run, with that run's frozen cutoff; (b) a reduction whose cutoff leaves no stored event is
+   refused (it is a clear). **Still open:** with the clock stepped forward by less than the
+   whole history, or after traffic arrives, a preview of fewer days removes everything the
+   stepped clock calls old, without the cap, and the only safeguard is the previewed `count`.
+   Refusing while a clock jump is flagged needs the writer's `ClockWatch` state exposed to
+   the gate (it is private to the writer loop and consumed by each expiry pass; a clock
+   wrong from before the start is not seen by it either). Not done without a decision on
+   whether a confirmed reduction may bypass the cap. The GUI does not send these messages yet.
 9. Resume recording (`record_again`, one retry). Drop the readers' guard (reopen),
    release the mutex, acknowledge.
 
 The `evicted` marker for a window is `EvictionKind::Process`-like (a sparse span,
 `start_exact = false`): rows accepted after the preview may remain inside the span, so it
-must not claim a clean prefix. A retention chunk takes the oldest rows and uses the existing prefix marker (`Victims::Aged`
-is a prefix victim), ended at the later of the earliest survivor and the last removed row, so
+must not claim a clean prefix. It reuses `EvictionKind::Process`, the per-process capacity
+kind, because the schema allows no new kind here: anything that words a marker by its kind
+will call a range delete a process eviction, and the first chunk may merge into an unrelated
+`Process` marker that starts at the same instant (cosmetic, ledger accuracy only). A retention chunk takes the oldest rows and uses the existing prefix marker (`Victims::Aged`
+is a prefix victim), ended at the later of the earliest survivor and the last removed row (`Aged` only: the
+writer's `Before` and `Oldest` markers are as they were), so
 that an event accepted after the preview with an older timestamp (clock stepped back, late
 event) cannot end the span before the removal.
 
@@ -156,7 +176,7 @@ event) cannot end the span before the removal.
 | refused at 5, 6 or 7 | the refusal (`RollbackFailed` if recording could not be restarted) | no row removed; recording restarted |
 | all chunks done, recording back | `removed{events}` | scope removed |
 | time limit or a chunk failed after some chunks | `partiallyRemoved{events}` | the removed chunks stay removed, each with its marker; the rest is still stored; recording restarted |
-| nothing removed and a chunk failed first | `failed` | recording restarted |
+| nothing removed and a chunk failed first | `unavailable` ("the first chunk failed and nothing was removed") | recording restarted; a retention's old limit is put back |
 | removal done, recording not restarted | `removedNotResumed{events}` | history stays off until restart or enable |
 | time limit or a chunk failed, and recording not restarted | `removedNotResumed{events}` too | as above; **the wire cannot tell it from a finished removal**, the set may be incomplete (documented on the outcome; a preview shows what is left) |
 
@@ -182,10 +202,19 @@ for every other control message.
 - **History off.** Both scoped operations refuse while history is off (`enabled_settings`: they
   run a writable engine on the store). A user who disabled recording has to re-enable before
   purging a range or reducing retention; `historyDelete` removes everything.
-- **The recheck is unbounded.** `check_unchanged` rescans the set with the writer stopped and
-  readers closed, with no time limit. It adds to the not-recorded window, which the first
-  bullet counts only as `Limits::removal`, the drain and the quiesce. A time limit that
-  refuses with nothing removed is a follow-up.
+- **The not-recorded window is the recheck plus the removal.** `check_unchanged` rescans the
+  set with the writer stopped and readers closed, bounded by `Limits::recheck` (20 s), and the
+  chunks and vacuum by `Limits::removal` (20 s): the window is up to both, plus the drain and
+  the quiesce, not one of them. A store too large to recheck in time answers `busy` every
+  time (use clear, which rechecks unbounded).
+- **A partial retention reduction is continued only until a restart.** The record of its
+  frozen cutoff is in memory; after a restart the limit on disk is lower and the writer's own
+  capped age expiry removes the rest gradually.
+- **A retention preview with fewer days that counts 0** (nothing is older, some event
+  survives) is accepted: its confirm stops the writer, advances the generation (other
+  connections' tokens and cursors die) and writes a `disabled` gap, only to save a setting.
+  Left as is: saving the limit directly needs the live-apply path of `update_retention`,
+  which is outside this PR.
 - **Coalescing refuses ranges over live traffic.** Coalescing raises `repeat_count` on rows
   with `id <= max_id`, so a range that covers recent active traffic is often refused as
   `changed`; preview again.
@@ -242,7 +271,7 @@ shortening as unavailable on every bridge, as it does today.
     `the_new_retention_is_on_disk_before_the_first_chunk`,
     `a_retention_preview_refuses_what_is_not_a_reduction` (equal with nothing older stored, higher, not offered, zero),
     `retention_changed_since_the_preview_is_refused` (`Changed`),
-    `a_settings_failure_removes_nothing`,
+    `a_settings_failure_removes_nothing_and_recording_goes_on`,
     `a_reduction_that_stopped_partway_is_continued_by_previewing_again` (zero time limit: 32
     rows, `PartiallyRemoved`, the same days previewed again counts the 8 left and removes them,
     then the same days are refused),
@@ -268,6 +297,16 @@ token refused by `historyClear`, `historyDelete` and `historyRetentionReduce`, a
 limit visible in `historyStatus`.
 
 The Kirigami result-kind test lists the three new kinds.
+
+Review fixes, `history/control_scoped_review_tests.rs`: an equal-days preview with the limit
+written to disk and no partial run is refused; a reduction that leaves no event is refused
+and says to clear; a continued reduction works once and not again; a range delete finishes a
+planted tombstone and staged files (S5 canary over every file); a recheck past
+`Limits::recheck` (zero, 6000 rows) answers `busy` with every row intact and recording
+resumed. Not testable: `chunks == 0` against `events == 0` and `rows == 0` against
+`repeat_sum <= 0` differ only if the schema's `repeat_count BETWEEN 1 AND 4294967295` is
+relaxed; the code now keys on chunks and rows so that a relaxed CHECK cannot make a removed
+set read as "nothing removed".
 
 A failing **settings save** and a failing **first chunk** are injected through the gate's fault seam (`Fault::SettingsSave`, `Fault::FirstChunk`, the same `take_fault` that `FirstResume` uses): nothing is removed, the old limit is back, recording restarts. A first-chunk failure is reported as `unavailable` ("the first chunk failed and nothing was removed"), not as a files error. A range preview that counts 0 is refused (`unavailable`), so a client cannot loop empty deletes to churn the ledger and kill other connections' tokens; a count-0 retention preview with fewer days still saves the new limit.
 

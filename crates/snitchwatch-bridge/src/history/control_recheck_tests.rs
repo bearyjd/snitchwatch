@@ -36,7 +36,7 @@ fn columns(rig: &GateRig) -> String {
 }
 
 /// Adds `n` copies of the first event, straight into the store.
-fn grow(rig: &GateRig, n: i64) {
+pub(super) fn grow(rig: &GateRig, n: i64) {
     db(rig)
         .execute(
             &format!(

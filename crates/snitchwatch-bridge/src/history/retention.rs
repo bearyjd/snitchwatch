@@ -206,13 +206,16 @@ fn marker(
         // A prefix: everything before the earliest survivor, pre-epoch
         // events (a bad clock) included. A survivor older than what was
         // removed (an event accepted after an aged set was previewed, with
-        // the clock stepped back) must not end the span before the removal.
-        _ => (
-            removed.first_ts.min(0).min(match victims {
-                Victims::Aged { start: Some(s), .. } => s,
-                _ => i64::MAX,
-            }),
+        // the clock stepped back) must not end the span before the removal:
+        // that is `Aged` only, the writer's own evictions are as they were.
+        Victims::Aged { start, .. } => (
+            removed.first_ts.min(0).min(start.unwrap_or(i64::MAX)),
             earliest_remaining.map_or(removed.last_ts, |e| e.max(removed.last_ts)),
+            EvictionKind::Prefix,
+        ),
+        Victims::Oldest | Victims::Before(_) => (
+            removed.first_ts.min(0),
+            earliest_remaining.unwrap_or(removed.last_ts),
             EvictionKind::Prefix,
         ),
     };

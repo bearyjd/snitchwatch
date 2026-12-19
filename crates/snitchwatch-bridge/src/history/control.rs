@@ -122,6 +122,10 @@ pub struct Limits {
     /// How long a range delete or retention reduction may keep removing
     /// chunks (PR 10b) before it stops and says how much it removed.
     pub removal: Duration,
+    /// How long the authoritative recheck of a range delete or retention
+    /// reduction may run with the writer stopped (PR 10b). Past it nothing is
+    /// removed and the answer is `busy`. A clear (10a) rechecks without one.
+    pub recheck: Duration,
 }
 
 impl Default for Limits {
@@ -132,6 +136,7 @@ impl Default for Limits {
             token_ttl: Duration::from_secs(60),
             statement: Duration::from_millis(100),
             removal: Duration::from_secs(20),
+            recheck: Duration::from_secs(20),
         }
     }
 }
@@ -174,6 +179,11 @@ pub(super) struct Inner {
     /// Why history is unavailable (another bridge holds it), if it is.
     pub(super) blocked: Option<String>,
     pub(super) tokens: super::control_preview::Tokens,
+    /// A retention reduction that stopped partway in this process: the days
+    /// it saved and the cutoff frozen at its preview (PR 10b). Only this
+    /// lets the same days be previewed again, with this cutoff, never one
+    /// read from the wall clock.
+    pub(super) partial_reduction: Mutex<Option<(u16, i64)>>,
 }
 
 #[derive(Clone)]
@@ -258,6 +268,7 @@ impl ControlGate {
             writer_lock: Mutex::new(lock),
             blocked,
             tokens: Default::default(),
+            partial_reduction: Mutex::new(None),
         };
         let gate = Self(Arc::new(inner));
         gate.resume();

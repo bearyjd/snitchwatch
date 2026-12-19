@@ -68,19 +68,34 @@ impl PreviewSession {
     /// Counts the events a retention of `days` would evict: those older than
     /// `days`, as of now. The cutoff is fixed in the token.
     ///
-    /// `days` equal to the current limit is a reduction only while events
-    /// older than it are stored: it is how a reduction that stopped partway
-    /// (its limit is already saved) is continued.
+    /// `days` equal to the current limit is previewed only to continue a
+    /// reduction that stopped partway **in this process** (its limit is
+    /// already saved), with the cutoff that reduction froze. A day count that
+    /// is no reduction and no continuation reads the wall clock for nothing
+    /// but to name what it is about to remove, so it is refused: a clock
+    /// that stepped forward must not make "keep 30 days" erase history.
     pub fn preview_retention(&self, days: u16) -> Result<Preview, Refused> {
+        let partial = &self.gate.0.partial_reduction;
         self.preview_scoped(|prior| {
-            if !settings::RETENTION_DAYS.contains(&days) || days > prior.retention_days {
-                return Err(Refused::Unavailable(format!(
+            let not_a_reduction = || {
+                Refused::Unavailable(format!(
                     "{days} days is not a reduction of {} days",
                     prior.retention_days
-                )));
+                ))
+            };
+            if !settings::RETENTION_DAYS.contains(&days) || days > prior.retention_days {
+                return Err(not_a_reduction());
             }
+            let cutoff_ms = if days == prior.retention_days {
+                match *partial.lock().unwrap_or_else(|e| e.into_inner()) {
+                    Some((saved, cutoff)) if saved == days => cutoff,
+                    _ => return Err(not_a_reduction()),
+                }
+            } else {
+                now_ms().saturating_sub(i64::from(days) * DAY_MS)
+            };
             Ok(TokenScope::Retention {
-                cutoff_ms: now_ms().saturating_sub(i64::from(days) * DAY_MS),
+                cutoff_ms,
                 prior_days: prior.retention_days,
                 days,
             })
@@ -104,22 +119,44 @@ impl PreviewSession {
         let scan = gate.scan_file_in(&ticket, &location.db_path(), scope.filter())?;
         // Confirming would stop recording, advance the generation (every
         // other preview token dies) and write a gap, to remove nothing.
-        if matches!(scope, TokenScope::Range { .. }) && scan.checksum.repeat_sum <= 0 {
+        if matches!(scope, TokenScope::Range { .. }) && scan.checksum.rows <= 0 {
             return Err(Refused::Unavailable(
                 "no events are stored in that range".into(),
             ));
         }
         if let TokenScope::Retention {
-            days, prior_days, ..
+            cutoff_ms,
+            days,
+            prior_days,
         } = scope
         {
-            if days == prior_days && scan.checksum.repeat_sum <= 0 {
+            if days == prior_days {
+                if scan.checksum.rows <= 0 {
+                    // Nothing is left of the partial run: it is over.
+                    *gate
+                        .0
+                        .partial_reduction
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = None;
+                    return Err(Refused::Unavailable(format!(
+                        "{days} days is not a reduction of {prior_days} days, \
+                         and nothing older is stored"
+                    )));
+                }
+            } else if !survivor_after(location, cutoff_ms)? {
+                // Every stored event is older than the cutoff: either the
+                // history is idle, or the wall clock is far ahead. Either way
+                // one confirm would empty the store with no pass cap, which is
+                // what clearing is for, with its own preview.
                 return Err(Refused::Unavailable(format!(
-                    "{days} days is not a reduction of {prior_days} days, \
-                     and nothing older is stored"
+                    "{days} days would remove every stored event; \
+                     clear the history to do that"
                 )));
             }
         }
+        let leftover = StoreDir::open(location.dir(), super::open::effective_uid())
+            .and_then(|dir| dir.has_leftover())
+            .unwrap_or(true);
         let token = self.issue_token(Token {
             scope,
             generation,
@@ -132,7 +169,7 @@ impl PreviewSession {
             from_ms: scan.from_ms,
             to_ms: scan.to_ms,
             approx_bytes: scan.bytes,
-            leftover: false,
+            leftover,
             token,
         })
     }
@@ -193,6 +230,13 @@ impl PreviewSession {
                 return Err(Refused::Changed);
             }
         }
+        // What an earlier removal left (a tombstone, a staged store) holds
+        // copies of rows: finished first, as the clear and delete do, so
+        // that "removed" is true of every file. Nothing is closed yet, so a
+        // failure changes nothing.
+        StoreDir::open(location.dir(), super::open::effective_uid())
+            .and_then(|dir| dir.finish_leftover())
+            .map_err(files)?;
         let capture = gate.0.slot.get();
         gate.close(&guard, capture.as_ref())?;
         gate.0.slot.set(None);
@@ -218,8 +262,23 @@ fn enabled_settings(location: &Location) -> Result<Settings, Refused> {
     }
 }
 
+/// Whether an event at or after `cutoff_ms` is stored.
+fn survivor_after(location: &Location, cutoff_ms: i64) -> Result<bool, Refused> {
+    let unavailable = |e: &dyn std::fmt::Display| Refused::Unavailable(e.to_string());
+    let conn = crate::sqlite_file::open_owner_only_readonly(&location.db_path())
+        .map_err(|e| unavailable(&e))?;
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE ts_ms >= ?1)",
+        [cutoff_ms],
+        |r| r.get(0),
+    )
+    .map_err(|e| unavailable(&e))
+}
+
 /// What the work did before it stopped.
 struct Work {
+    /// Chunks that committed.
+    chunks: u32,
     events: u64,
     /// Why it stopped short, if it did.
     stopped: Option<String>,
@@ -264,7 +323,7 @@ impl ControlGate {
         // time nothing is recorded and no reader is admitted.
         let (limit, started) = (self.0.limits.removal, Instant::now());
         let work = evict(&mut engine, token, (started, limit), observe);
-        if work.events == 0 {
+        if work.chunks == 0 {
             if let Some(reason) = work.stopped {
                 drop(engine);
                 // Not `Files`: nothing about the files is wrong, the first
@@ -274,6 +333,19 @@ impl ControlGate {
                 ));
                 return Err(self.undo(location, changed, was_recording, refused));
             }
+        }
+        if let TokenScope::Retention {
+            days, cutoff_ms, ..
+        } = token.scope
+        {
+            // A run that stopped short may be continued by previewing the
+            // same days again, with this cutoff; a finished one may not.
+            *self
+                .0
+                .partial_reduction
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) =
+                work.stopped.is_some().then_some((days, cutoff_ms));
         }
         // Pages not returned in time are returned by the resumed writer.
         if let Err(error) = engine.vacuum_all_until(&mut || started.elapsed() >= limit) {
@@ -307,11 +379,14 @@ impl ControlGate {
         dir.check_removable().map_err(files)?;
         let mut conn = crate::sqlite_file::open_owner_only_readonly(&location.db_path())
             .map_err(|e| Refused::Files(e.to_string()))?;
+        // The writer is stopped and no reader is admitted: the time this
+        // takes is time in which nothing is recorded, so it has a limit.
+        let deadline = Instant::now() + self.0.limits.recheck;
         let scan = scan_events_in(
             &mut conn,
             Some(token.max_id),
             token.scope.filter(),
-            Arc::new(|| false),
+            Arc::new(move || Instant::now() >= deadline),
             None,
         )
         .map_err(|e| match e {
@@ -356,19 +431,21 @@ fn evict(
         },
         TokenScope::All => {
             return Work {
+                chunks: 0,
                 events: 0,
                 stopped: Some("not a scoped token".into()),
             };
         }
     };
     let mut work = Work {
+        chunks: 0,
         events: 0,
         stopped: None,
     };
-    let mut chunks = 0;
     loop {
         #[cfg(test)]
-        if chunks == 0 && super::control_files::take_fault(super::control_files::Fault::FirstChunk)
+        if work.chunks == 0
+            && super::control_files::take_fault(super::control_files::Fault::FirstChunk)
         {
             work.stopped = Some("an injected failure".into());
             return work;
@@ -379,8 +456,8 @@ fn evict(
                 work.events += removed.events;
                 // One run, one marker: the next chunks merge into this one.
                 victims = victims.continuing_from(removed.marker_start);
-                chunks += 1;
-                observe(ScopedStep::Chunk(chunks));
+                work.chunks += 1;
+                observe(ScopedStep::Chunk(work.chunks));
             }
             Err(error) => {
                 work.stopped = Some(error.to_string());

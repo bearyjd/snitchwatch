@@ -15,7 +15,7 @@ use super::control_wire::now_ms;
 
 const DAY_MS: i64 = 86_400_000;
 
-fn rows(rig: &GateRig) -> i64 {
+pub(super) fn rows(rig: &GateRig) -> i64 {
     count(&rig.location, "SELECT COUNT(*) FROM events")
 }
 
@@ -37,7 +37,7 @@ pub(super) fn seed(rig: &GateRig, at: &[(&str, i64)]) {
     wait_for("the rows", || rows(rig) == want);
 }
 
-fn hosts(rig: &GateRig) -> Vec<String> {
+pub(super) fn hosts(rig: &GateRig) -> Vec<String> {
     let db = rusqlite::Connection::open_with_flags(
         rig.location.db_path(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -360,7 +360,7 @@ fn removed_content_is_gone_from_every_file_and_kept_content_is_not() {
     );
 }
 
-fn old_and_new(rig: &GateRig) {
+pub(super) fn old_and_new(rig: &GateRig) {
     let now = now_ms();
     let old: Vec<(String, i64)> = (0..40)
         .map(|i| (format!("old{i}"), now - 10 * DAY_MS + i))
@@ -370,7 +370,7 @@ fn old_and_new(rig: &GateRig) {
     seed(rig, &all);
 }
 
-fn saved(rig: &GateRig) -> super::Settings {
+pub(super) fn saved(rig: &GateRig) -> super::Settings {
     super::settings::load_read_only(&rig.location)
         .unwrap()
         .unwrap()

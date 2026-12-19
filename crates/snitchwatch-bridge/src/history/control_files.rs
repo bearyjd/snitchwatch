@@ -295,6 +295,18 @@ impl StoreDir {
             .map_err(|e| FilesError::Io("the history directory", e))
     }
 
+    /// Whether a tombstone or a staged file is there: what an earlier removal
+    /// left, and [`finish_leftover`](Self::finish_leftover) removes. Changes
+    /// nothing.
+    pub(super) fn has_leftover(&self) -> Result<bool, FilesError> {
+        for name in [TOMBSTONE].into_iter().chain(STAGED_NAMES) {
+            if self.require_plain(name)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Every name that belongs to a store is a plain file or absent, and the
     /// live store has no sidecar. Changes nothing.
     pub(super) fn check_removable(&self) -> Result<(), FilesError> {

@@ -481,6 +481,25 @@ async fn scoped_removal_runs_end_to_end_over_the_authenticated_socket() {
         not_a_reduction["outcome"], "unavailable",
         "{not_a_reduction}"
     );
+    // Every stored event is older than 7 days: that is a clear, not a reduction.
+    let empties = control(
+        &mut client,
+        json!({"action": "historyRetentionPreview", "requestId": "r0", "retentionDays": 7}),
+    )
+    .await;
+    assert_eq!(empties["outcome"], "unavailable", "{empties}");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    rusqlite::Connection::open(location.db_path())
+        .unwrap()
+        .execute(
+            "INSERT INTO events (ts_ms, dst_host, action, answered_by) \
+             VALUES (?1, 'recent.example', 'allow', 'rule')",
+            [now_ms],
+        )
+        .unwrap();
     let preview = control(
         &mut client,
         json!({"action": "historyRetentionPreview", "requestId": "r1", "retentionDays": 7}),
