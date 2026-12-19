@@ -29,10 +29,14 @@ pub const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 /// Up to this much of the interval is added at random, so bridges do not
 /// all call the feed hosts on the same minute.
 pub const JITTER_PERCENT: u64 = 15;
+/// The least time between two fetches of one feed, however they come about
+/// (a failure, or switching it off and on). Spamhaus asks for no more than
+/// one automatic fetch an hour.
+pub const MIN_GAP: Duration = Duration::from_secs(60 * 60);
 /// Wait after the first, second and later failures of one feed.
 pub const BACKOFF: [Duration; 3] = [
-    Duration::from_secs(15 * 60),
-    Duration::from_secs(60 * 60),
+    MIN_GAP,
+    Duration::from_secs(2 * 60 * 60),
     Duration::from_secs(4 * 60 * 60),
 ];
 /// Bodies at most this big are parsed in place rather than on a blocking
@@ -58,6 +62,9 @@ struct Inner {
     feeds: Vec<FeedState>,
     matcher: Matcher,
     ring: Ring,
+    /// When each feed was last fetched. Kept across off and on, so that
+    /// switching cannot be used to fetch more often than `MIN_GAP`.
+    last_fetch: Vec<Option<Instant>>,
 }
 
 pub struct ThreatFeeds {
@@ -113,6 +120,7 @@ impl ThreatFeeds {
     ) -> Arc<Self> {
         let mut inner = Inner {
             feeds: FEEDS.iter().map(|_| FeedState::default()).collect(),
+            last_fetch: vec![None; FEEDS.len()],
             ..Inner::default()
         };
         let consented = store
@@ -220,6 +228,11 @@ impl ThreatFeeds {
             let mut inner = self.lock();
             inner.enabled = true;
             inner.feeds = FEEDS.iter().map(|_| FeedState::default()).collect();
+            let now = Instant::now();
+            let inner = &mut *inner;
+            for (state, last) in inner.feeds.iter_mut().zip(&inner.last_fetch) {
+                state.next_try = last.map(|at| at + MIN_GAP).filter(|at| *at > now);
+            }
         }
         info!("threat feeds turned on");
         self.wake.notify_one();
@@ -278,6 +291,7 @@ impl ThreatFeeds {
     async fn refresh_one(&self, index: usize) {
         let feed = &FEEDS[index];
         debug!(feed = feed.id, "threat feed fetch");
+        self.lock().last_fetch[index] = Some(Instant::now());
         let fetched = match self.fetcher.fetch(feed.url).await {
             Ok(body) => parse_body(feed.format, body).await,
             Err(reason) => Err(reason),

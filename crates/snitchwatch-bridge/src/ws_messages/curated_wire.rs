@@ -391,7 +391,10 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
         return super::history_wire::decode_fields(fields, nested_duplicate);
     }
     if fields.iter().any(|(key, value)| {
-        key == "action" && value.as_str().is_some_and(super::threat_feed_wire::is_request)
+        key == "action"
+            && value
+                .as_str()
+                .is_some_and(super::threat_feed_wire::is_request)
     }) {
         return super::threat_feed_wire::decode_fields(fields, nested_duplicate);
     }

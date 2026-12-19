@@ -319,7 +319,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
         return;
     }
 
-    pump_with_threat_feeds(
+    pump_authenticated(
         sender,
         receiver,
         handles,
@@ -373,34 +373,9 @@ async fn resend_daemon_policy(
     std::future::pending::<()>().await;
 }
 
-/// [`pump_with_threat_feeds`] for a bridge without the threat feed service.
-#[cfg(test)]
-async fn pump_authenticated<S, R>(
-    sender: S,
-    receiver: R,
-    handles: WsHandles,
-    version_rx: watch::Receiver<Option<crate::daemon_config::DaemonVersion>>,
-    peer_uid: Option<u32>,
-    history_client: Option<history_control::Connection>,
-) where
-    S: futures_util::Sink<Message> + Unpin,
-    R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
-{
-    pump_with_threat_feeds(
-        sender,
-        receiver,
-        handles,
-        version_rx,
-        peer_uid,
-        history_client,
-        None,
-    )
-    .await;
-}
-
 /// Kept as sibling futures: failure of either direction releases the lease
 /// and drops the other future, even when its peer never sends another frame.
-async fn pump_with_threat_feeds<S, R>(
+async fn pump_authenticated<S, R>(
     sender: S,
     mut receiver: R,
     handles: WsHandles,
@@ -466,7 +441,9 @@ async fn pump_with_threat_feeds<S, R>(
                 Message::Text(text) => match crate::ws_messages::decode_client_message(&text) {
                     Ok(parsed) => {
                         if threat_feeds::is_request(&parsed) {
-                            if !threat_feeds::answer(threat_feeds.as_ref(), &parsed, &reply_to).await {
+                            if !threat_feeds::answer(threat_feeds.as_ref(), &parsed, &reply_to)
+                                .await
+                            {
                                 break;
                             }
                             continue;

@@ -440,7 +440,10 @@ async fn the_raw_body_fetch_keeps_every_guard() {
         .await
         .unwrap_err();
     assert!(!reason.is_empty());
-    assert_eq!(servers.refused_accepts.load(Ordering::SeqCst), refused_before);
+    assert_eq!(
+        servers.refused_accepts.load(Ordering::SeqCst),
+        refused_before
+    );
     let plain = fetch_body_test("http://127.0.0.2:1/hosts.txt", 1024)
         .await
         .unwrap_err();

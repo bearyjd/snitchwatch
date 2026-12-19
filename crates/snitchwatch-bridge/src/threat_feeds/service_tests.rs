@@ -172,7 +172,7 @@ async fn it_refreshes_about_every_six_hours_with_jitter_and_not_before() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn failures_back_off_15_minutes_then_an_hour_then_four_hours() {
+async fn failures_back_off_an_hour_then_two_then_four() {
     let fetcher = FakeFetcher::healthy();
     fetcher.fail_all("down");
     let s = service(&fetcher);
@@ -184,7 +184,7 @@ async fn failures_back_off_15_minutes_then_an_hour_then_four_hours() {
         waits.push((next - before).as_secs());
         tokio::time::advance(next - before).await;
     }
-    assert_eq!(waits, [15 * 60, 3600, 4 * 3600, 4 * 3600, 4 * 3600]);
+    assert_eq!(waits, [3600, 2 * 3600, 4 * 3600, 4 * 3600, 4 * 3600]);
     assert_eq!(fetcher.call_count(FEODO), 5);
 }
 
@@ -378,4 +378,29 @@ fn the_feed_table_has_unique_ids_and_https_urls() {
     ids.dedup();
     assert_eq!(ids.len(), FEEDS.len());
     assert!(FEEDS.iter().all(|f| f.url.starts_with("https://")));
+}
+
+/// Spamhaus asks for no more than one automatic fetch an hour: turning the
+/// switch off and on again must not be a way around that.
+#[tokio::test(start_paused = true)]
+async fn turning_it_off_and_on_again_never_refetches_a_feed_within_the_hour() {
+    let fetcher = FakeFetcher::healthy();
+    let s = service(&fetcher);
+    s.enable().await.unwrap();
+    s.tick().await;
+    assert_eq!(fetcher.calls().len(), 3);
+
+    for _ in 0..3 {
+        s.disable().await.unwrap();
+        s.enable().await.unwrap();
+        let next = s.tick().await.expect("on, so a next try is scheduled");
+        assert_eq!(fetcher.calls().len(), 3, "no new call within the hour");
+        assert!(next - Instant::now() <= HOUR);
+        tokio::time::advance(Duration::from_secs(60)).await;
+    }
+
+    // Once the hour since each attempt has passed, it fetches again.
+    tokio::time::advance(HOUR).await;
+    s.tick().await;
+    assert_eq!(fetcher.calls().len(), 6);
 }

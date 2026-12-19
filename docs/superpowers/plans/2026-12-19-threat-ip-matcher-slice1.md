@@ -102,9 +102,14 @@ only hook lines.
 - **Refresh** (`refresh.rs`): on enable (and at start when already enabled)
   fetch every feed now, then every 6 h + up to 15 % jitter (`rand`, already a
   dependency). A failed feed keeps its previous good list and backs off
-  15 min, 1 h, 4 h, then the normal interval, in-memory, on
-  `tokio::time` (tests pause the clock, no sleeps). Feeds are fetched one at
-  a time. Disable stops the loop and clears the in-memory lists, matcher and
+  1 h, 2 h, 4 h (`BACKOFF`), in-memory, on `tokio::time` (tests pause the
+  clock, no sleeps). No feed is fetched twice within `MIN_GAP` (1 h, the
+  Spamhaus rule), including by switching it off and on again: the time of
+  the last fetch is kept across disable. A restart with a fresh saved list
+  does not fetch. Known limit: a restart right after a FAILED first fetch
+  (no saved list, and the attempt time is not persisted) fetches again, so a
+  crash-looping bridge on a dead network retries once per restart; systemd's
+  start limit bounds that. Feeds are fetched one at a time. Disable stops the loop and clears the in-memory lists, matcher and
   ring; the cached files are deleted.
 - **Service** (`service.rs`): `ThreatFeeds` holds enabled flag, per-feed
   status, the matcher and the findings ring. `observe(&ConnectionRow)` is
@@ -207,6 +212,9 @@ state on a bridge without `threatFeedsV1`. Read-only: no action buttons.
 - DROP lists whole netblocks: a hit means "an address in a flagged range",
   not "this host is malicious".
 - Findings are lost on restart and capped at 200 (documented).
+- A prompted connection is observed once at `ask_rule` and again when its
+  decided event arrives in `ping`, so its finding count can be 2 for one
+  connection (counts are observations, not unique connections).
 - cxx-qt GUI work cannot be seen in a real display here; only the offscreen
   QML tests are run.
 

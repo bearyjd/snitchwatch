@@ -39,10 +39,10 @@ pub use history_wire::{
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
 pub use rule_wire::{RuleCommandOutcome, RuleHitWire};
+pub use status_wire::{AboutInfo, ConnectionsStatus, DaemonPolicy, StorageStatus, TrafficEvent};
 pub use threat_feed_wire::{
     THREAT_FEEDS_CONSENT_TEXT_ID, ThreatFeedStatus, ThreatFeedsOutcome, ThreatFeedsStatus,
 };
-pub use status_wire::{AboutInfo, ConnectionsStatus, DaemonPolicy, StorageStatus, TrafficEvent};
 pub use verdict_wire::{
     AutoAnswer, ConnectionRow, VerdictAction, VerdictDuration, VerdictScope,
     effective_verdict_duration,
@@ -888,6 +888,6 @@ mod filtering_pause_tests;
 #[cfg(test)]
 mod profile_message_tests;
 #[cfg(test)]
-mod threat_feed_message_tests;
-#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod threat_feed_message_tests;

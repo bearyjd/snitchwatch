@@ -234,7 +234,9 @@ fn history_gate(options: &RunOptions) -> Option<snitchwatch_bridge::history::con
 fn threat_feeds(
     options: &mut RunOptions,
 ) -> Option<Arc<snitchwatch_bridge::threat_feeds::service::ThreatFeeds>> {
-    use snitchwatch_bridge::threat_feeds::{fetch::HttpsFeedFetcher, service::ThreatFeeds, store::Store};
+    use snitchwatch_bridge::threat_feeds::{
+        fetch::HttpsFeedFetcher, service::ThreatFeeds, store::Store,
+    };
     let Storage::Persistent(dir) = &options.storage else {
         return None;
     };

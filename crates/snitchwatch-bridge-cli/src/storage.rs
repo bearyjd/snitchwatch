@@ -124,7 +124,8 @@ pub struct RunOptions {
     pub blocklist_fetcher: Option<Arc<dyn BlocklistFetch>>,
     /// Tests only, like `blocklist_fetcher`: `None` means the production
     /// https fetcher for the threat feeds. Tests never reach the network.
-    pub threat_feed_fetcher: Option<Arc<dyn snitchwatch_bridge::threat_feeds::fetch::ThreatFeedFetch>>,
+    pub threat_feed_fetcher:
+        Option<Arc<dyn snitchwatch_bridge::threat_feeds::fetch::ThreatFeedFetch>>,
     /// Which bridge this is. Only [`BridgeMode::System`] installs
     /// blocklist rules; only `run_system` (and tests) pass it.
     pub mode: BridgeMode,

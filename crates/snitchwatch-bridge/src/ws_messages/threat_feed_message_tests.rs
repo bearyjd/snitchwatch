@@ -56,8 +56,8 @@ fn every_malformed_request_is_refused_with_a_threat_feeds_error_and_its_id() {
         assert!(error.threat_feeds, "{text}");
         assert!(!error.history_api && !error.history_control && error.export.is_none());
     }
-    let error = decode(r#"{"action":"threatFeedsStatus","requestId":"keep-me","extra":1}"#)
-        .unwrap_err();
+    let error =
+        decode(r#"{"action":"threatFeedsStatus","requestId":"keep-me","extra":1}"#).unwrap_err();
     assert_eq!(error.request_id.as_deref(), Some("keep-me"));
 }
 
@@ -79,7 +79,10 @@ fn a_result_round_trips_and_names_its_request() {
     assert_eq!(json["action"], "threatFeedsResult");
     assert_eq!(json["requestId"], "r9");
     assert_eq!(json["outcome"], "unavailable");
-    assert_eq!(serde_json::from_value::<ServerMessage>(json).unwrap(), message);
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(json).unwrap(),
+        message
+    );
 }
 
 #[test]
@@ -118,5 +121,8 @@ fn debug_output_never_prints_findings() {
         },
     };
     let debug = format!("{message:?}");
-    assert!(!debug.contains("203.0.113.77") && !debug.contains("SECRET"), "{debug}");
+    assert!(
+        !debug.contains("203.0.113.77") && !debug.contains("SECRET"),
+        "{debug}"
+    );
 }

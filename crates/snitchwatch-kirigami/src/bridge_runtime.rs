@@ -478,8 +478,7 @@ async fn connect_and_relay(
         state.history = advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_V1);
         state.history_control =
             advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_CONTROL_V1);
-        state.threat_feeds =
-            advertised(snitchwatch_bridge::bridge_capabilities::THREAT_FEEDS_V1);
+        state.threat_feeds = advertised(snitchwatch_bridge::bridge_capabilities::THREAT_FEEDS_V1);
     }
     let policy_v1 = advertised(snitchwatch_bridge::bridge_capabilities::DAEMON_POLICY_V1);
     daemon_policy::mark_advertised(connection, connection_id, policy_v1);
