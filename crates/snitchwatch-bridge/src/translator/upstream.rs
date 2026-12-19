@@ -96,6 +96,11 @@ pub fn apply(
         | ClientMessage::Redo
         | ClientMessage::SetFilteringPaused { .. }
         | ClientMessage::RecheckDiagnostics
+        // Threat feed requests are answered by the authenticated socket itself.
+        | ClientMessage::ThreatFeedsStatus { .. }
+        | ClientMessage::ThreatFeedsEnable { .. }
+        | ClientMessage::ThreatFeedsDisable { .. }
+        | ClientMessage::ThreatFeedsFindings { .. }
         // History requests are routed by the authenticated socket to their private worker.
         | ClientMessage::HistoryStatus { .. }
         | ClientMessage::HistoryQuery { .. }

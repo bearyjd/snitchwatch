@@ -45,6 +45,8 @@ pub struct IntentDecodeError {
     pub export: Option<crate::analysis_export::ExportError>,
     pub history_control: bool,
     pub history_api: bool,
+    /// The request was a `threatFeeds*` one (`threat_feed_wire`).
+    pub threat_feeds: bool,
     pub request_id: Option<String>,
 }
 
@@ -301,6 +303,7 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
         export: None,
         history_control: false,
         history_api: false,
+        threat_feeds: false,
         request_id: None,
     })?;
     let result = decode_fields(fields);
@@ -319,6 +322,7 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
                     export: None,
                     history_control: false,
                     history_api: true,
+                    threat_feeds: false,
                     request_id: Some(request_id),
                 });
             }
@@ -337,6 +341,7 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
                     export: None,
                     history_control: true,
                     history_api: false,
+                    threat_feeds: false,
                     request_id: Some(request_id),
                 });
             }
@@ -351,6 +356,7 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
                     export: None,
                     history_control: false,
                     history_api: false,
+                    threat_feeds: false,
                     request_id: Some(request_id),
                 });
             }
@@ -384,6 +390,11 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
     }) {
         return super::history_wire::decode_fields(fields, nested_duplicate);
     }
+    if fields.iter().any(|(key, value)| {
+        key == "action" && value.as_str().is_some_and(super::threat_feed_wire::is_request)
+    }) {
+        return super::threat_feed_wire::decode_fields(fields, nested_duplicate);
+    }
     let modern = fields
         .iter()
         .any(|(key, value)| key == "action" && value.as_str().is_some_and(modern_action));
@@ -396,6 +407,7 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
             export: None,
             history_control: false,
             history_api: false,
+            threat_feeds: false,
             request_id: None,
         });
     }
@@ -405,6 +417,7 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
         export: None,
         history_control: false,
         history_api: false,
+        threat_feeds: false,
         request_id,
     };
     let mut map = serde_json::Map::new();

@@ -1,0 +1,122 @@
+use super::*;
+
+fn decode(text: &str) -> Result<ClientMessage, IntentDecodeError> {
+    decode_client_message(text)
+}
+
+#[test]
+fn the_four_requests_decode() {
+    assert_eq!(
+        decode(r#"{"action":"threatFeedsStatus","requestId":"a-1"}"#).unwrap(),
+        ClientMessage::ThreatFeedsStatus {
+            request_id: "a-1".into()
+        }
+    );
+    assert_eq!(
+        decode(
+            r#"{"action":"threatFeedsEnable","requestId":"a-2","consentTextId":"threat-feeds-v1"}"#
+        )
+        .unwrap(),
+        ClientMessage::ThreatFeedsEnable {
+            request_id: "a-2".into(),
+            consent_text_id: "threat-feeds-v1".into()
+        }
+    );
+    assert_eq!(
+        decode(r#"{"action":"threatFeedsDisable","requestId":"a-3"}"#).unwrap(),
+        ClientMessage::ThreatFeedsDisable {
+            request_id: "a-3".into()
+        }
+    );
+    assert_eq!(
+        decode(r#"{"action":"threatFeedsFindings","requestId":"a-4"}"#).unwrap(),
+        ClientMessage::ThreatFeedsFindings {
+            request_id: "a-4".into()
+        }
+    );
+}
+
+#[test]
+fn every_malformed_request_is_refused_with_a_threat_feeds_error_and_its_id() {
+    for text in [
+        // wrong or missing consent, and a URL smuggled in
+        r#"{"action":"threatFeedsEnable","requestId":"r1","consentTextId":"connection-history-v1"}"#,
+        r#"{"action":"threatFeedsEnable","requestId":"r1"}"#,
+        r#"{"action":"threatFeedsEnable","requestId":"r1","consentTextId":"threat-feeds-v1","url":"https://evil.example/x"}"#,
+        r#"{"action":"threatFeedsEnable","requestId":"r1","consentTextId":"threat-feeds-v1","feeds":["x"]}"#,
+        // unknown fields, bad ids, duplicates
+        r#"{"action":"threatFeedsStatus","requestId":"r1","extra":1}"#,
+        r#"{"action":"threatFeedsStatus","requestId":"r1","requestId":"r1"}"#,
+        r#"{"action":"threatFeedsStatus"}"#,
+        r#"{"action":"threatFeedsFindings","requestId":""}"#,
+        r#"{"action":"threatFeedsFindings","requestId":"has space"}"#,
+        r#"{"action":"threatFeedsDisable","requestId":7}"#,
+    ] {
+        let error = decode(text).expect_err(text);
+        assert!(error.threat_feeds, "{text}");
+        assert!(!error.history_api && !error.history_control && error.export.is_none());
+    }
+    let error = decode(r#"{"action":"threatFeedsStatus","requestId":"keep-me","extra":1}"#)
+        .unwrap_err();
+    assert_eq!(error.request_id.as_deref(), Some("keep-me"));
+}
+
+#[test]
+fn other_actions_are_not_threat_feed_errors() {
+    let error = decode(r#"{"action":"nonsense"}"#).unwrap_err();
+    assert!(!error.threat_feeds);
+    let error = decode(r#"{"action":"historyStatus"}"#).unwrap_err();
+    assert!(!error.threat_feeds && error.history_api);
+}
+
+#[test]
+fn a_result_round_trips_and_names_its_request() {
+    let message = ServerMessage::ThreatFeedsResult {
+        request_id: "r9".into(),
+        outcome: ThreatFeedsOutcome::Unavailable,
+    };
+    let json = serde_json::to_value(&message).unwrap();
+    assert_eq!(json["action"], "threatFeedsResult");
+    assert_eq!(json["requestId"], "r9");
+    assert_eq!(json["outcome"], "unavailable");
+    assert_eq!(serde_json::from_value::<ServerMessage>(json).unwrap(), message);
+}
+
+#[test]
+fn debug_output_never_prints_findings() {
+    let finding = crate::threat_feeds::findings::Finding {
+        id: 1,
+        feed_id: "f".into(),
+        feed_name: "SECRET-FEED-NAME".into(),
+        matched_entry: "203.0.113.77".into(),
+        list_updated_ms: 1,
+        first_seen_ms: 1,
+        last_seen_ms: 1,
+        count: 1,
+        connection: crate::threat_feeds::findings::ConnectionSummary {
+            process: "p".into(),
+            process_path: None,
+            dst_ip: "203.0.113.77".into(),
+            dst_host: String::new(),
+            dst_port: 1,
+            protocol: "tcp".into(),
+            action: None,
+        },
+    };
+    let message = ServerMessage::ThreatFeedsResult {
+        request_id: "r".into(),
+        outcome: ThreatFeedsOutcome::Findings {
+            status: ThreatFeedsStatus {
+                enabled: true,
+                persistent: false,
+                consent_text_id: THREAT_FEEDS_CONSENT_TEXT_ID.into(),
+                refresh_interval_secs: 1,
+                feeds: vec![],
+            },
+            findings: vec![finding],
+            cap: 200,
+        },
+    };
+    let debug = format!("{message:?}");
+    assert!(!debug.contains("203.0.113.77") && !debug.contains("SECRET"), "{debug}");
+}

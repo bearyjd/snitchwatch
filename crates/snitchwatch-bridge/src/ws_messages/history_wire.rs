@@ -150,6 +150,7 @@ pub(super) fn decode_fields(
         export: None,
         history_control: false,
         history_api: true,
+        threat_feeds: false,
         request_id: super::curated_wire::request_id(&fields),
     };
     if nested_duplicate {

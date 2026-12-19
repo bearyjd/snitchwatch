@@ -15,6 +15,7 @@ mod profile_wire;
 mod reply_to;
 mod rule_wire;
 mod status_wire;
+mod threat_feed_wire;
 mod verdict_wire;
 pub use crate::curated::intent::IntentContext;
 pub use blocklist_wire::{
@@ -38,6 +39,9 @@ pub use history_wire::{
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
 pub use rule_wire::{RuleCommandOutcome, RuleHitWire};
+pub use threat_feed_wire::{
+    THREAT_FEEDS_CONSENT_TEXT_ID, ThreatFeedStatus, ThreatFeedsOutcome, ThreatFeedsStatus,
+};
 pub use status_wire::{AboutInfo, ConnectionsStatus, DaemonPolicy, StorageStatus, TrafficEvent};
 pub use verdict_wire::{
     AutoAnswer, ConnectionRow, VerdictAction, VerdictDuration, VerdictScope,
@@ -456,6 +460,13 @@ pub enum ServerMessage {
     /// Sent after `Authenticated` and on every daemon version change
     /// (capability `daemonPolicyV1`). Older clients ignore the action.
     DaemonPolicy(DaemonPolicy),
+    /// The answer to a `threatFeeds*` request (capability `threatFeedsV1`),
+    /// to the asking connection only; findings are never broadcast.
+    ThreatFeedsResult {
+        request_id: String,
+        #[serde(flatten)]
+        outcome: ThreatFeedsOutcome,
+    },
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -489,6 +500,10 @@ macro_rules! client_message {
     };
 }
 client_message! {
+    ThreatFeedsStatus { request_id: String },
+    ThreatFeedsEnable { request_id: String, consent_text_id: String },
+    ThreatFeedsDisable { request_id: String },
+    ThreatFeedsFindings { request_id: String },
     HistoryStatus { request_id: String },
     HistoryQuery { request_id: String, cursor: Option<HistoryCursor>, limit: Option<usize> },
     HistoryEvidence { request_id: String, event: HistoryCursor },
@@ -834,6 +849,7 @@ impl std::fmt::Debug for ClientMessage {
 impl std::fmt::Debug for ServerMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ThreatFeedsResult { .. } => f.write_str("ServerMessage(ThreatFeedsResult)"),
             Self::HistoryInvalidated { .. } => f.write_str("ServerMessage(HistoryInvalidated)"),
             Self::HistoryResult { .. } => f.write_str("ServerMessage(HistoryResult)"),
             Self::HistoryControlResult { .. } => f.write_str("ServerMessage(HistoryControlResult)"),
@@ -871,5 +887,7 @@ mod daemon_statistics_message_tests;
 mod filtering_pause_tests;
 #[cfg(test)]
 mod profile_message_tests;
+#[cfg(test)]
+mod threat_feed_message_tests;
 #[cfg(test)]
 mod tests;
