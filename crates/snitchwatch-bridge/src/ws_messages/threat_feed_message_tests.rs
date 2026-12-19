@@ -202,3 +202,22 @@ fn debug_output_never_prints_findings() {
         "{debug}"
     );
 }
+
+#[test]
+fn a_request_without_a_digest_serializes_without_the_field() {
+    // What the GUI sends to a v1 bridge, which rejects unknown fields.
+    let wire = serde_json::to_value(ClientMessage::ThreatFeedsEnable {
+        request_id: "a-9".into(),
+        consent_text_id: "threat-feeds-v1".into(),
+        feeds_digest: None,
+    })
+    .unwrap();
+    assert!(wire.get("feedsDigest").is_none(), "{wire}");
+    let with = serde_json::to_value(ClientMessage::ThreatFeedsEnable {
+        request_id: "a-9".into(),
+        consent_text_id: "threat-feeds-v1".into(),
+        feeds_digest: Some("a".repeat(64)),
+    })
+    .unwrap();
+    assert!(with.get("feedsDigest").is_some());
+}

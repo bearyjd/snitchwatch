@@ -132,3 +132,17 @@ fn nat64_and_6to4_addresses_are_looked_up_as_their_embedded_ipv4() {
     // A longer NAT64 prefix (RFC 6052) is a different network: not rewritten.
     assert_eq!(m.lookup_str("64:ff9b:1::3210:10d3"), None);
 }
+
+#[test]
+fn a_6to4_or_nat64_address_a_v6_entry_names_still_matches() {
+    // Normalisation must not hide an IPv6 entry the list really has.
+    let m = build(&[(0, &["2002:c633:6400::/48", "64:ff9b::/96"])]);
+    assert!(m.lookup_str("2002:c633:6400::1").is_some());
+    assert!(m.lookup_str("64:ff9b::1.2.3.4").is_some());
+    // The embedded IPv4 is still tried first.
+    let m = build(&[(0, &["198.51.100.0/24", "2002::/16"])]);
+    assert_eq!(
+        m.lookup_str("2002:c633:6407::1").unwrap().entry,
+        c("198.51.100.0/24")
+    );
+}

@@ -112,7 +112,19 @@ impl Matcher {
     }
 
     pub fn lookup(&self, ip: IpAddr) -> Option<Hit> {
-        let ip = embedded_v4(ip.to_canonical());
+        let ip = ip.to_canonical();
+        // Where the traffic really goes first; a NAT64 or 6to4 address that
+        // no IPv4 entry covers is still an IPv6 address a list may name.
+        let inner = embedded_v4(ip);
+        if inner != ip {
+            if let Some(hit) = self.lookup_exact(inner) {
+                return Some(hit);
+            }
+        }
+        self.lookup_exact(ip)
+    }
+
+    fn lookup_exact(&self, ip: IpAddr) -> Option<Hit> {
         let (table, width) = if ip.is_ipv4() {
             (&self.v4, 32)
         } else {
