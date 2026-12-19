@@ -41,6 +41,7 @@ pub mod geo;
 pub mod geo_model;
 pub(crate) mod history_clear;
 pub mod history_controller;
+pub mod threat_feeds_controller;
 pub(crate) mod host_firewall;
 pub(crate) mod inline_deny;
 pub mod insight;

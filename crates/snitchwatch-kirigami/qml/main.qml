@@ -608,6 +608,12 @@ Kirigami.ApplicationWindow {
             liveFirewallJson: hostFirewallController.liveError ? "" : hostFirewallController.liveJson
         }
     }
+    ThreatFeedsController { id: threatFeedsController }
+
+    Component {
+        id: threatFeedsPageComponent
+        ThreatFeedsPage { controller: threatFeedsController }
+    }
     Component {
         id: trafficPageComponent
         TrafficPage {
@@ -776,6 +782,7 @@ Kirigami.ApplicationWindow {
             rules: rulesPageComponent,
             hostFirewall: hostFirewallPageComponent,
             history: historyPageComponent,
+            threatFeeds: threatFeedsPageComponent,
             blocklists: blocklistsPageComponent,
             traffic: trafficPageComponent,
             profiles: profilesPageComponent,

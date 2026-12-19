@@ -65,6 +65,8 @@ struct ConnectionState {
     history: bool,
     /// `bridge_capabilities::HISTORY_CONTROL_V1`: preview, clear, delete.
     history_control: bool,
+    /// `bridge_capabilities::THREAT_FEEDS_V1`.
+    threat_feeds: bool,
     /// `bridge_capabilities::DAEMON_POLICY_V1` and its latest `DaemonPolicy`.
     daemon_policy: daemon_policy::SessionPolicy,
     /// This session's waiting prompts, for desktop notifications.
@@ -107,6 +109,12 @@ impl BridgeHandles {
     pub fn history_control_session(&self) -> Option<u64> {
         let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
         (state.connected && state.history_control).then_some(state.connection_id)
+    }
+
+    /// The live session only when its bridge advertised `threatFeedsV1`.
+    pub fn threat_feeds_session(&self) -> Option<u64> {
+        let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
+        (state.connected && state.threat_feeds).then_some(state.connection_id)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ReceivedServerMessage> {
@@ -470,6 +478,8 @@ async fn connect_and_relay(
         state.history = advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_V1);
         state.history_control =
             advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_CONTROL_V1);
+        state.threat_feeds =
+            advertised(snitchwatch_bridge::bridge_capabilities::THREAT_FEEDS_V1);
     }
     let policy_v1 = advertised(snitchwatch_bridge::bridge_capabilities::DAEMON_POLICY_V1);
     daemon_policy::mark_advertised(connection, connection_id, policy_v1);
@@ -508,7 +518,9 @@ async fn connect_and_relay(
                         );
                         forward_prompt_slot(&message, connection_id, &shell.slot_tx);
                         let envelope = ReceivedServerMessage { connection_id, message };
-                        if let Some(envelope) = crate::history_controller::route_history_reply(envelope) {
+                        if let Some(envelope) = crate::history_controller::route_history_reply(envelope)
+                            .and_then(crate::threat_feeds_controller::route_threat_feeds_reply)
+                        {
                             let _ = broadcast_tx.send(envelope);
                         }
                     }
@@ -585,6 +597,7 @@ fn mark_connected_with(
     state.analysis_export = false;
     state.history = false;
     state.history_control = false;
+    state.threat_feeds = false;
     state.daemon_policy = Default::default();
     state.pending_rows.clear();
     link_wake::bump();
@@ -640,6 +653,7 @@ fn disconnect_and_discard(
         state.analysis_export = false;
         state.history = false;
         state.history_control = false;
+        state.threat_feeds = false;
         state.daemon_policy = Default::default();
         state.pending_rows.clear();
         link_wake::bump();

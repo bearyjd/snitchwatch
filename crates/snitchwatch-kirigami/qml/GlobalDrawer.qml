@@ -134,6 +134,11 @@ Kirigami.GlobalDrawer {
             onTriggered: drawer.openPage("history")
         },
         Kirigami.Action {
+            text: "Threat Feeds"
+            icon.name: "security-medium"
+            onTriggered: drawer.openPage("threatFeeds")
+        },
+        Kirigami.Action {
             text: "Host Firewall"
             icon.name: "security-high"
             onTriggered: drawer.openPage("hostFirewall")

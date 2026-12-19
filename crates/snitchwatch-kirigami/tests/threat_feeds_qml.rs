@@ -1,0 +1,182 @@
+//! Exercise the Threat Feeds drawer entry and page without a bridge: the
+//! unsupported state, the consent view (exact URLs, nothing fetched), and the
+//! read-only findings view with its false-positive warning.
+
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
+#[allow(unused_imports)]
+use snitchwatch_kirigami::bridge_bindings as _;
+
+mod common;
+use common::{capture_stderr, init_headless_qt_env};
+
+#[test]
+fn threat_feeds_page_is_honest_in_every_state() {
+    init_headless_qt_env();
+    let mut app = QGuiApplication::new();
+    let mut engine = QQmlApplicationEngine::new();
+    let loaded = Arc::new(AtomicBool::new(false));
+    let qml = r#"
+import QtQuick
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import com.snitchwatch.shell
+
+Kirigami.ApplicationWindow {
+    id: root
+    width: 900; height: 720; visible: true
+
+    pageStack.initialPage: Kirigami.Page { title: "Connections" }
+    ThreatFeedsController { id: threatController }
+    StackNav { id: nav; stack: root.pageStack }
+    globalDrawer: GlobalDrawer {
+        id: drawer
+        window: root
+        nav: nav
+        pages: ({threatFeeds: threatPage})
+    }
+    Component {
+        id: threatPage
+        ThreatFeedsPage { controller: threatController }
+    }
+    function find(item, name) {
+        if (item.objectName === name) return item;
+        for (const child of item.children) {
+            const result = find(child, name);
+            if (result) return result;
+        }
+        return null;
+    }
+    function count(item, name) {
+        let n = item.objectName === name ? 1 : 0;
+        for (const child of item.children) n += count(child, name);
+        return n;
+    }
+    function need(cond, message) { if (!cond) throw new Error(message); }
+
+    Timer {
+        interval: 400
+        running: true
+        onTriggered: {
+            try {
+                const entry = drawer.actions.find(item => item.text === "Threat Feeds");
+                root.need(entry, "Threat Feeds action missing");
+                entry.trigger();
+                const page = root.pageStack.currentItem;
+                root.need(page.title === "Threat Feeds", "wrong page " + page.title);
+                // An older bridge: an honest unavailable state, no controls.
+                root.need(root.find(page, "threatFeedsUnavailable").visible, "unavailable not shown");
+                root.need(!root.find(page, "threatFeedsEnable").visible, "enable offered without support");
+
+                // Supported and off: the exact URLs, an explicit Enable, no findings.
+                threatController.available = true;
+                threatController.statusJson = JSON.stringify({enabled:false, persistent:true,
+                    consentTextId:"threat-feeds-v1", refreshIntervalSecs:21600, feeds:[
+                    {id:"a", name:"Feed A", url:"https://a.example/list.txt", terms:"Terms A",
+                     entries:0, lastUpdatedMs:null, lastAttemptMs:null, lastError:null},
+                    {id:"b", name:"Feed B", url:"https://b.example/drop.json", terms:"Terms B",
+                     entries:0, lastUpdatedMs:null, lastAttemptMs:null, lastError:null}]});
+                root.need(!root.find(page, "threatFeedsUnavailable").visible, "unavailable stays");
+                root.need(root.count(page, "threatFeedsUrl") === 2, "both URLs must be listed before consent");
+                root.need(root.find(page, "threatFeedsEnable").visible, "enable must be offered");
+                root.need(!root.find(page, "threatFeedsDisable").visible, "disable shown while off");
+                root.need(!root.find(page, "threatFeedsWarning").visible, "warning shown while off");
+                root.need(root.count(page, "threatFeedsFinding") === 0, "findings shown while off");
+
+                // A bridge that cannot keep the choice offers no Enable.
+                threatController.statusJson = JSON.stringify({enabled:false, persistent:false,
+                    consentTextId:"threat-feeds-v1", refreshIntervalSecs:21600, feeds:[]});
+                root.need(root.find(page, "threatFeedsNotPersistent").visible, "not-persistent note missing");
+                root.need(!root.find(page, "threatFeedsEnable").visible, "enable offered without storage");
+
+                // On, nothing found yet.
+                const status = {enabled:true, persistent:true, consentTextId:"threat-feeds-v1",
+                    refreshIntervalSecs:21600, feeds:[
+                    {id:"a", name:"Feed A", url:"https://a.example/list.txt", terms:"Terms A",
+                     entries:3, lastUpdatedMs:1700000000000, lastAttemptMs:1700000000000, lastError:null},
+                    {id:"b", name:"Feed B", url:"https://b.example/drop.json", terms:"Terms B",
+                     entries:0, lastUpdatedMs:null, lastAttemptMs:1700000000000, lastError:"Couldn't download the list"}]};
+                threatController.statusJson = JSON.stringify(status);
+                threatController.findingsJson = JSON.stringify({findings:[], cap:200});
+                root.need(root.find(page, "threatFeedsEmpty").visible, "empty state missing");
+                root.need(root.find(page, "threatFeedsEmpty").text.indexOf("never included in exports") >= 0,
+                    "local-only note missing");
+                root.need(root.find(page, "threatFeedsWarning").visible, "false-positive warning missing");
+                root.need(root.find(page, "threatFeedsDisable").visible, "disable missing");
+                root.need(!root.find(page, "threatFeedsEnable").visible, "enable shown while on");
+                const lines = [];
+                (function walk(item) {
+                    if (item.objectName === "threatFeedsFeedLine") lines.push(item.text);
+                    for (const child of item.children) walk(child);
+                })(page);
+                root.need(lines.length === 2 && lines[1].indexOf("Couldn't download the list") >= 0,
+                    "per-feed state missing: " + lines.join("|"));
+
+                // A finding, read-only: text only, no action buttons.
+                threatController.findingsJson = JSON.stringify({cap:200, findings:[{id:1, feedId:"a",
+                    feedName:"Feed A", matchedEntry:"203.0.113.77", listUpdatedMs:1700000000000,
+                    firstSeenMs:1700000001000, lastSeenMs:1700000002000, count:2,
+                    connection:{process:"curl", processPath:"/usr/bin/curl", dstIp:"203.0.113.77",
+                    dstHost:"<b>c2.example</b>", dstPort:443, protocol:"tcp", action:"allow"}}]});
+                root.need(root.count(page, "threatFeedsFinding") === 1, "finding not shown");
+                const card = root.find(page, "threatFeedsFinding");
+                const texts = [];
+                (function walk(item) {
+                    if (item.text !== undefined && item.textFormat !== undefined) {
+                        texts.push(item.text);
+                        root.need(item.textFormat === Text.PlainText || item.objectName === "",
+                            "finding text must be plain");
+                    }
+                    for (const child of item.children) walk(child);
+                })(card);
+                const joined = texts.join("\n");
+                root.need(joined.indexOf("curl connected to 203.0.113.77:443") >= 0, "summary: " + joined);
+                root.need(joined.indexOf("Feed A as 203.0.113.77") >= 0, "feed and entry: " + joined);
+                root.need(joined.indexOf("Seen 2 times") >= 0, "count: " + joined);
+                root.need(joined.indexOf("<b>c2.example</b>") >= 0, "host must stay literal text");
+                let buttons = 0;
+                (function walk(item) {
+                    if (item instanceof Controls.AbstractButton) buttons += 1;
+                    for (const child of item.children) walk(child);
+                })(card);
+                root.need(buttons === 0, "findings are read-only; found " + buttons + " buttons");
+                console.warn("THREAT_FEEDS_COMPLETE");
+            } catch (error) {
+                console.warn("THREAT_FEEDS_FAILED " + error);
+            } finally { Qt.quit(); }
+        }
+    }
+}
+"#;
+
+    let guard = engine.as_mut().map(|engine| {
+        let loaded = loaded.clone();
+        engine.on_object_created(move |_, object, _| {
+            loaded.store(!object.is_null(), Ordering::SeqCst);
+        })
+    });
+    let captured = capture_stderr(|| {
+        if let Some(engine) = engine.as_mut() {
+            engine.load_data(
+                &QByteArray::from(qml),
+                &QUrl::from("qrc:/threat_feeds_probe.qml"),
+            );
+        }
+        if loaded.load(Ordering::SeqCst) {
+            if let Some(app) = app.as_mut() {
+                app.exec();
+            }
+        }
+    });
+    drop(guard);
+
+    assert!(loaded.load(Ordering::SeqCst), "{captured}");
+    assert!(captured.contains("THREAT_FEEDS_COMPLETE"), "{captured}");
+    assert!(!captured.contains("TypeError"), "{captured}");
+    assert!(!captured.contains("ReferenceError"), "{captured}");
+    assert!(!captured.contains("Binding loop detected"), "{captured}");
+}
