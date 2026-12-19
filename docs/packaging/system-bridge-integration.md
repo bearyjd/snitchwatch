@@ -265,7 +265,7 @@ creates anything for history until it is enabled.
 | Database | `/var/lib/snitchwatch/history/history.db`, 0600 | `history::DB_FILE` |
 | Settings and consent record | `/var/lib/snitchwatch/history/settings.json`, 0600: the enabled flag, retention, budget and the consent record. It sits beside the database so clearing the database keeps it; deleting history removes it | `history::SETTINGS_FILE` |
 | Writer lock | `history.lock` in the same directory (the single-writer `flock`); clear and delete never remove it | `history/control_lock.rs` |
-| Transient files | `history.db.deleting` (a delete in progress) and `history.db.new` (a clear in progress), plus `history.db-journal` while a commit is open (journal mode is DELETE). A `-wal` or `-shm` next to the database is refused, not used | `history/control_files.rs`; `sqlite_file.rs` |
+| Transient files | `history.db.deleting` (a delete in progress) and `history.db.new` (a clear in progress), plus `history.db-journal` while a commit is open (journal mode is DELETE). The bridge uses no `-wal` or `-shm`; clear and delete refuse to run while any SQLite sidecar of the store exists | `history/control_files.rs`; `sqlite_file.rs` |
 
 The hardening is unchanged by history: `ProtectSystem=strict` with
 `ReadWritePaths=/run/snitchwatch-auth` as the only writable path.
@@ -292,7 +292,8 @@ only that: blocklist subscriptions and profiles live beside it in the same
 state directory and are worth backing up.
 
 ```bash
-# Pick the line for your tool; each excludes only the history directory.
+# Illustrative and not run on a real host: check the exclude syntax of your own
+# tool and version. Each line excludes only the history directory.
 restic backup /var/lib/snitchwatch --exclude=/var/lib/snitchwatch/history
 borg create --exclude=/var/lib/snitchwatch/history ::snitchwatch-{now} /var/lib/snitchwatch
 ```
@@ -310,8 +311,9 @@ the whole host. It does not tag rows by user. Every member of `snitchwatch-ui`
 can connect to the GUI socket (`SocketGroup=snitchwatch-ui`, `SocketMode=0660`)
 and so can read, enable, disable, clear and delete all users' history. Adding a
 user to the group therefore gives that user the whole history. This is the
-design (decisions 1 and 14 of the history plan), is stated in the opt-in text,
-and is not hidden by the GUI. Membership in `snitchwatch-ui` is the only
+design (decisions 1 and 14 of the history plan). The opt-in text tells the user
+that authorized GUI users can *read* the history; the control powers (enable,
+disable, clear, delete) are documented here, not in that text. Membership in `snitchwatch-ui` is the only
 boundary: there is no polkit step or per-user filter for history in v1.
 
 ### Removing history, and uninstalling
@@ -324,7 +326,9 @@ deleted. In this order:
    nothing is deleted yet.
 2. Choose "Delete history…", read the preview and confirm. This removes the
    database and `settings.json`, turns recording off and revokes the consent
-   record, so history needs a fresh opt-in to start again.
+   record, so history needs a fresh opt-in to start again. The empty
+   `history/` directory and `history.lock` stay behind (the bridge never
+   removes them); they hold no connection data.
 3. Remove the Flatpak GUI:
    `flatpak uninstall org.snitchwatch.Snitchwatch`.
 

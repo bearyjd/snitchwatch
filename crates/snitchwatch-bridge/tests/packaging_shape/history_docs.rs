@@ -47,13 +47,20 @@ fn history_dir() -> String {
     format!("{SYSTEM_STATE_DIR}/{DIR_NAME}")
 }
 
-/// Every literal under `src/history/`, concatenated.
+/// Every production source file under `src/history/`, concatenated.
 fn history_source() -> String {
     let dir = workspace_file("crates/snitchwatch-bridge/src/history");
     let mut all = String::new();
     for entry in std::fs::read_dir(&dir).expect("history source dir") {
         let path = entry.expect("entry").path();
-        if path.extension().is_some_and(|e| e == "rs") {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        // Production code only: a stale literal in a test must not satisfy the guard.
+        let test_file = name.ends_with("_tests.rs")
+            || ["tests.rs", "test_support.rs", "reader_fixture.rs"].contains(&name);
+        if name.ends_with(".rs") && !test_file {
             all.push_str(&std::fs::read_to_string(&path).expect("read history source"));
         }
     }
