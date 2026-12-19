@@ -65,6 +65,11 @@ Window {
         }
         return out;
     }
+    function inPopup(item) {
+        const overlay = page.Controls.Overlay.overlay;
+        for (let it = item; it; it = it.parent) if (it.parent === overlay) return true;
+        return false;
+    }
     function same(what, got, want) {
         probe.expect(JSON.stringify(got) === JSON.stringify(want),
                      what + ": " + JSON.stringify(got) + ", expected " + JSON.stringify(want));
@@ -113,16 +118,20 @@ Window {
             page.selectScope("live");
         });
         probe.step("a change to review", null, function () {
+            probe.expect(probe.tabTo(start, "Review change", 24) === "", "no Tab to Review change");
             firewall.previewJson = JSON.stringify({ change: { operation: "add", zone: "work", scope: "live",
                 entry: { service: "https" } }, zone: { interfaces: ["enp1s0"], sources: [], ports: [] },
                 default_zone: "public", service: { ports: [{ port: "443", protocol: "tcp" }] } });
         });
         probe.step("review dialog", function () { return probe.shown("Apply"); }, function () {
+            probe.expect(probe.inPopup(probe.focused()), "after opening the review dialog focus is on " + probe.focusedName() + ", behind it");
+            probe.expect(probe.focusedName() !== "Apply", "focus opened on Apply, which changes the host firewall");
             probe.sweep("review");
             probe.same("review dialog", probe.dialogStops("Cancel"), ["Cancel", "Apply"]);
             probe.key(Qt.Key_Escape);
         });
-        probe.step("Escape closes it", function () { return probe.control("Apply") ? "the dialog to close" : ""; }, function () {
+        probe.step("Escape closes it; focus returns", function () { return probe.control("Apply") ? "the dialog to close" : ""; }, function () {
+            probe.expect(probe.focusedName() === "Review change", "focus after Escape is on " + probe.focusedName());
             firewall.previewJson = "";
         });
         probe.step("names", null, function () {

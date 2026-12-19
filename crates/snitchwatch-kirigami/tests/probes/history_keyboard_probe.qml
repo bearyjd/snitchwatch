@@ -70,6 +70,12 @@ Window {
         }
         return out;
     }
+    // Whether the item with focus is inside a popup (a dialog), not behind it.
+    function inPopup(item) {
+        const overlay = page.Controls.Overlay.overlay;
+        for (let it = item; it; it = it.parent) if (it.parent === overlay) return true;
+        return false;
+    }
     function same(what, got, want) {
         probe.expect(JSON.stringify(got) === JSON.stringify(want),
                      what + ": " + JSON.stringify(got) + ", expected " + JSON.stringify(want));
@@ -127,6 +133,10 @@ Window {
             probe.key(Qt.Key_Space);
         });
         probe.step("consent dialog", function () { return probe.shown("Enable recording"); }, function () {
+            // Entry by keyboard: focus moved into the dialog by itself, and
+            // not onto the button that records.
+            probe.expect(probe.inPopup(probe.focused()), "after opening the consent dialog focus is on " + probe.focusedName() + ", behind it");
+            probe.expect(probe.focusedName() !== "Enable recording", "focus opened on the button that enables recording");
             probe.sweep("consent");
             probe.same("consent dialog", probe.dialogStops("Cancel"), ["Cancel", "Enable recording"]);
             probe.expect(probe.control("Connection history storage disclosure") !== null,
@@ -136,15 +146,23 @@ Window {
         probe.step("Escape closes it; focus returns", function () { return probe.control("Enable recording") ? "the dialog to close" : ""; }, function () {
             probe.expect(probe.focusedName() === "Enable recording…", "focus after Escape is on " + probe.focusedName());
         });
-        probe.step("open the delete dialog", null, function () {
+        probe.step("Tab to Delete history… and press it", null, function () {
+            probe.expect(probe.tabTo(start, "Delete history…", 16) === "", "no Tab to Delete history…");
+            probe.key(Qt.Key_Space);
+            // The bridge's preview reply, which opens the dialog.
             history.deleteJson = JSON.stringify({ count: 3, token: "t" });
         });
         probe.step("delete dialog", function () { return probe.shown("Delete history"); }, function () {
+            probe.expect(probe.inPopup(probe.focused()), "after opening the delete dialog focus is on " + probe.focusedName() + ", behind it");
+            probe.expect(probe.focusedName() !== "Delete history", "focus opened on the button that deletes");
             probe.sweep("delete");
             probe.same("delete dialog", probe.dialogStops("Cancel"), ["Cancel", "Delete history"]);
             probe.key(Qt.Key_Escape);
         });
-        probe.step("names", function () { return probe.control("Delete history") ? "the dialog to close" : ""; }, function () {
+        probe.step("Escape closes it; focus returns", function () { return probe.control("Delete history") ? "the dialog to close" : ""; }, function () {
+            probe.expect(probe.focusedName() === "Delete history…", "focus after Escape is on " + probe.focusedName());
+        });
+        probe.step("names", null, function () {
             probe.sawNames(["Refresh", "Application on this page", "Destination on this page", "Verdict on this page",
                 "Time on this page", probe.rows[0], "Find older match", "Cancel", "Enable recording", "Delete history"]);
             probe.noMissingNames();

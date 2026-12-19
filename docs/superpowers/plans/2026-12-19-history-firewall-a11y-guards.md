@@ -20,12 +20,15 @@ Rust file small.
 ## What each probe asserts
 History: exact Tab itinerary in the states unavailable (old bridge), recording off, events shown,
 one event selected, recording on, consent dialog, delete dialog; Space (fresh) selects the focused
-event while a held Space auto-repeat and Return do not; Escape closes the consent dialog and focus
-returns to "Enable recording..."; the disclosure text region is named; every control named.
+event while a held Space auto-repeat and Return do not; Escape closes the consent and delete dialogs and focus
+returns to the button that opened them; on opening each dialog focus moves into it (not left
+behind the modal) and not onto the button that records or deletes; the disclosure text region is
+named; every control named.
 
 Host Firewall: exact Tab itinerary with nothing loaded, Live with zones, a port entry, Saved, and
 the review dialog; Space on a zone card chooses that zone; every control named; the review dialog
-traps Tab (Cancel, Apply) and Escape closes it.
+traps Tab (Cancel, Apply), focus enters it without landing on Apply, and Escape closes it and
+returns focus to "Review change".
 
 ## Findings the guard must fail on first (TDD)
 - HostFirewallPage zone cards (`Kirigami.AbstractCard`, `checkable`) have `focusPolicy` NoFocus
@@ -33,8 +36,9 @@ traps Tab (Cancel, Apply) and Escape closes it.
   edit. They also report a ListItem role the name guard never looks at.
   Fix: `focusPolicy: Qt.StrongFocus` and `Accessible.role: Accessible.RadioButton` (one zone
   chosen at a time; `checked` is already exposed).
-- HistoryPage: the guard passes on first run (all controls were already named and reachable); the
-  evidence is the mutation check below, not a code change.
+- HistoryPage: the guard passes on first run (all controls were already named and reachable, and
+  the dialogs already take focus); the evidence is the mutation check below, not a code change.
+  Likewise the Host Firewall dialog entry and names pass unchanged.
 
 ## Mutation check (reported in the PR)
 Each guard is run against a broken copy of the QML and must fail: remove an `Accessible.name`
