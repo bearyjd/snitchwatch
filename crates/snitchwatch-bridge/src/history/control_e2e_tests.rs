@@ -49,10 +49,20 @@ fn disable_and_reenable_with_prompts_pending_writes_one_gap_and_nothing_else() {
     settle(second);
     assert_eq!(count(&rig.location, "SELECT COUNT(*) FROM events"), 0);
     // The one gap for the two prompts, then the ordinary `disabled` interval
-    // the new session records for the time history was off.
-    assert_eq!(
-        gaps(&rig),
-        vec![("disabled".to_owned(), 2), ("disabled".to_owned(), 1)]
+    // the new session records for the time history was off. The two touch:
+    // the prompts' gap ends where the session ends. The ledger merges
+    // same-cause gaps that touch, and the wall clock has millisecond
+    // resolution, so whether the writer read the same millisecond for both
+    // ends decides whether they are two rows or one. Either way the prompts
+    // are one tally and the interval one more: never a row per prompt.
+    let rows = gaps(&rig);
+    let (prompts_then_interval, merged) = (
+        vec![("disabled".to_owned(), 2), ("disabled".to_owned(), 1)],
+        vec![("disabled".to_owned(), 3)],
+    );
+    assert!(
+        rows == prompts_then_interval || rows == merged,
+        "expected {prompts_then_interval:?} or {merged:?}, got {rows:?}"
     );
     assert_eq!(new.pins_for_test(), 0, "no pin left behind");
     assert_eq!(old.pins_for_test(), 0, "none leaked by the old capture");
