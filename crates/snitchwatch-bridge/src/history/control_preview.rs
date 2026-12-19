@@ -284,11 +284,28 @@ pub(super) type Cancelled = Arc<dyn Fn() -> bool + Send + Sync>;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ScanError {
     Cancelled,
+    /// The store was locked by a writer (`SQLITE_BUSY`/`SQLITE_LOCKED`): the
+    /// history is not broken, the scan lost a race and may be retried.
+    Contended,
     Failed(String),
 }
 
-fn sql(e: rusqlite::Error) -> ScanError {
-    ScanError::Failed(e.to_string())
+impl From<ScanError> for Refused {
+    fn from(error: ScanError) -> Self {
+        match error {
+            ScanError::Cancelled | ScanError::Contended => Refused::Busy,
+            ScanError::Failed(reason) => Refused::Unavailable(reason),
+        }
+    }
+}
+
+pub(super) fn sql(e: rusqlite::Error) -> ScanError {
+    match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            ScanError::Contended
+        }
+        _ => ScanError::Failed(e.to_string()),
+    }
 }
 
 /// Scans `events` with `id <= upto` (the current max when `None`), window by
@@ -432,10 +449,7 @@ pub(super) fn recheck_tombstone(location: &super::Location, token: &Token) -> Re
         let mut conn = crate::sqlite_file::open_owner_only_readonly(&path)
             .map_err(|e| Refused::Unavailable(e.to_string()))?;
         scan_events(&mut conn, None, Arc::new(|| false), None)
-            .map_err(|e| match e {
-                ScanError::Cancelled => Refused::Busy,
-                ScanError::Failed(reason) => Refused::Unavailable(reason),
-            })?
+            .map_err(Refused::from)?
             .checksum
     } else {
         Checksum::default()
@@ -502,10 +516,7 @@ impl ControlGate {
                     Arc::new(move || seen.is_cancelled()),
                     Some(self.0.limits.statement),
                 )
-                .map_err(|e| match e {
-                    ScanError::Cancelled => Refused::Busy,
-                    ScanError::Failed(reason) => Refused::Unavailable(reason),
-                })
+                .map_err(Refused::from)
             }
             Err(crate::sqlite_file::OpenError::Io(e))
                 if e.kind() == std::io::ErrorKind::NotFound =>

@@ -20,6 +20,7 @@ pub mod capture;
 mod capture_stats;
 pub mod control;
 mod control_clear;
+mod control_clock;
 mod control_files;
 mod control_lock;
 pub mod control_preview;
@@ -256,6 +257,8 @@ mod caps_tests;
 #[cfg(test)]
 mod control_clear_tests;
 #[cfg(test)]
+mod control_clock_tests;
+#[cfg(test)]
 mod control_crash_tests;
 #[cfg(test)]
 mod control_e2e_tests;
@@ -289,6 +292,8 @@ mod control_recheck_tests;
 mod control_refusal_tests;
 #[cfg(test)]
 mod control_scoped_crash_tests;
+#[cfg(test)]
+mod control_scoped_guard_tests;
 #[cfg(test)]
 mod control_scoped_review_tests;
 #[cfg(test)]

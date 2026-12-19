@@ -114,7 +114,12 @@ fn a_recheck_that_outlasts_its_limit_refuses_with_nothing_removed() {
     grow(&rig, 6000);
     let client = rig.gate.preview_client();
     let token = client.preview_range(0, 1_000).unwrap().token;
-    assert_eq!(client.delete_range(token), Err(Refused::Busy));
+    // Not `busy`: a retry would cost the other sessions their tokens and
+    // write another gap, and a store this size never rechecks in time.
+    let Err(Refused::Unavailable(reason)) = client.delete_range(token) else {
+        panic!("a recheck past its limit is not a retry");
+    };
+    assert!(reason.contains("nothing was removed"), "{reason}");
     assert_eq!(rows(&rig), 6001, "nothing was removed");
     assert!(rig.gate.slot().get().is_some(), "recording restarted");
 }

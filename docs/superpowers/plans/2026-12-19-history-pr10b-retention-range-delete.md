@@ -56,7 +56,8 @@ the scope between the two. A token has a scope kind (`all`, `range`, `retention`
 confirm checks the kind. `clear` and `delete` refuse a scoped token and the scoped confirms
 refuse an `all` token, with `staleToken` (and the token is consumed, as any wrong spend).
 The preview's `count`, `fromMs`, `toMs` and `approxBytes` mean the previewed set (bytes: the
-stored size of those rows, an estimate; `leftover` is always false).
+stored size of those rows, an estimate; `leftover` is true when a tombstone or staged file is
+beside the store, see 4a).
 
 New `historyControlResult` outcomes: `removed{events}` (done), `partiallyRemoved{events}`
 (some chunks committed, then the work stopped: time limit or a failure; the rest of the scope
@@ -115,14 +116,21 @@ cutoff leaves **no stored event** is refused with `Unavailable` pointing to `his
    "maintenance"**, `disabled` is the honest existing one (recorded under Known limitations).
 4a. **Finish leftovers first** (before `close`, as `historyClear`/`historyDelete` do): a
    tombstone and staged store files are unlinked (`StoreDir::finish_leftover`), so a removal
-   is true of every file; a failure changes nothing. The preview reports `leftover: true`
+   is true of every file. A failure here has closed nothing yet, but may already have unlinked the
+   tombstone before failing on a staged file: it is the leftover that is finished, not the
+   set, that has changed. The preview reports `leftover: true`
    when such a file is there (its rows are not counted: they are going).
 5. **Fail closed on sidecars**: `check_removable` (no journal, wal or shm). A leftover is
    refused and left for the next start's own recovery; the writer is restarted
    (`rollback`).
 6. **Recheck with the writer stopped**: scan the same scope with `id <= token.max_id` on a
    read-only connection, **bounded by `Limits::recheck` (20 s)**, and compare the checksum.
-   Past the limit the answer is `busy`, nothing is removed and the writer is restarted. A mismatch (`repeat_count` raised by
+   Past the limit nothing is removed and the writer is restarted, and the answer is
+   `unavailable` ("too many to check again in time ... clear the history instead"), not
+   `busy`: the generation has advanced and a `disabled` gap is written by then, so a retry on
+   `busy` would cost the other sessions their tokens each time. A mismatch, or a newest id below the token's `max_id` (ids are reused: no AUTOINCREMENT, so
+   a new row could carry the id of a deleted one and leave the checksum unchanged), is
+   `Changed`; a mismatch (`repeat_count` raised by
    coalescing, retention, a second writer) is `Changed`; the writer is restarted; nothing is
    deleted. Rows accepted after the preview (`id > max_id`) are outside the scope and kept
    (owner decision 2 of 10a: items after the boundary are kept; no carry is needed because
@@ -142,18 +150,23 @@ cutoff leaves **no stored event** is refused with `Unavailable` pointing to `his
    `secure_delete` already zeroes freed pages; pages not returned in time are returned by the
    resumed writer's own vacuum). **Neither variant spends the age-expiry budget or obeys its one-tenth cap**
    (`Victims::Before` does, and stays what the writer's expiry uses).
-   **Stepped clock: partly closed, still OPEN, needs the owner.** Owner decision 2026-11-24
+   **Stepped clock: mostly closed, the cap question still OPEN, needs the owner.** Owner decision 2026-11-24
    item 4 says a stepped clock cannot erase history in one pass. A confirmed reduction does
    not obey the one-tenth cap (the user approved the counted set). Closed here: (a) the
    "same days" preview, which needed no retention change, only exists to continue a partial
    run, with that run's frozen cutoff; (b) a reduction whose cutoff leaves no stored event is
-   refused (it is a clear). **Still open:** with the clock stepped forward by less than the
-   whole history, or after traffic arrives, a preview of fewer days removes everything the
-   stepped clock calls old, without the cap, and the only safeguard is the previewed `count`.
-   Refusing while a clock jump is flagged needs the writer's `ClockWatch` state exposed to
-   the gate (it is private to the writer loop and consumed by each expiry pass; a clock
-   wrong from before the start is not seen by it either). Not done without a decision on
-   whether a confirmed reduction may bypass the cap. The GUI does not send these messages yet.
+   refused (it is a clear), also when it is a continuation; (c) a retention preview that
+   reads the wall clock (a reduction, not a continuation) is refused when the wall clock has
+   stepped, either way, since the gate started: `control_clock.rs` compares the wall clock
+   with `/proc/uptime` (boot time, suspended time included; `Instant` if unreadable) from
+   the gate's start, tolerance `CLOCK_JUMP_THRESHOLD_MS` plus 0.1% of the uptime. A range
+   preview names its own bounds and does not read the clock; (d) a stopped reduction's
+   frozen cutoff carries the generation it left, so a clear, delete, disable, update or
+   other removal since ends it. **Still open for the owner:** a clock already wrong when the
+   bridge started is not seen (nothing to compare with; the stored timestamps were written
+   by it too), and whether a confirmed, previewed reduction may bypass the one-tenth cap at
+   all (it does today; the previewed `count` is the user's approval). The messages are
+   advertised (`historyScopedDeleteV1`) to any authenticated client, though the GUI does not send them yet.
 9. Resume recording (`record_again`, one retry). Drop the readers' guard (reopen),
    release the mutex, acknowledge.
 
@@ -205,8 +218,8 @@ for every other control message.
 - **The not-recorded window is the recheck plus the removal.** `check_unchanged` rescans the
   set with the writer stopped and readers closed, bounded by `Limits::recheck` (20 s), and the
   chunks and vacuum by `Limits::removal` (20 s): the window is up to both, plus the drain and
-  the quiesce, not one of them. A store too large to recheck in time answers `busy` every
-  time (use clear, which rechecks unbounded).
+  the quiesce, not one of them. A store too large to recheck in time is refused every
+  time with `unavailable` and a pointer to clear, which rechecks unbounded.
 - **A partial retention reduction is continued only until a restart.** The record of its
   frozen cutoff is in memory; after a restart the limit on disk is lower and the writer's own
   capped age expiry removes the rest gradually.
@@ -302,7 +315,7 @@ Review fixes, `history/control_scoped_review_tests.rs`: an equal-days preview wi
 written to disk and no partial run is refused; a reduction that leaves no event is refused
 and says to clear; a continued reduction works once and not again; a range delete finishes a
 planted tombstone and staged files (S5 canary over every file); a recheck past
-`Limits::recheck` (zero, 6000 rows) answers `busy` with every row intact and recording
+`Limits::recheck` (zero, 6000 rows) answers `unavailable` (not `busy`) with every row intact and recording
 resumed. Not testable: `chunks == 0` against `events == 0` and `rows == 0` against
 `repeat_sum <= 0` differ only if the schema's `repeat_count BETWEEN 1 AND 4294967295` is
 relaxed; the code now keys on chunks and rows so that a relaxed CHECK cannot make a removed
@@ -351,3 +364,16 @@ resume of the writer).
 `rustfmt --check` on the touched files in the style each file already has on main (main is not uniformly formatted, and import-only reordering is deliberately not part of this PR), and `cargo test -p snitchwatch-bridge-cli --test history_control_ws`;
 `cargo build/test -p snitchwatch-kirigami` offscreen for the result mapping. Not verifiable
 here: a real `opensnitchd`, a real Bazzite host, the GUI against a live bridge.
+
+## Review round 2 (PR #477)
+
+`control_scoped_guard_tests.rs`, `control_clock_tests.rs` and edits to the run, review and
+scoped tests, each shown to fail with its fix removed: a scan that meets the writer's lock
+(`SQLITE_BUSY`/`LOCKED`, in the preview scan and in `survivor_after`) is `busy`, not
+`unavailable`; the 70k-row test stops the writer around its bulk insert; a stepped clock
+refuses a retention preview; a stopped reduction does not outlive a generation change; a
+continuation that would empty the store is refused; a reused id after the newest row went is
+`changed`; a settings save that wrote and then failed is rolled back (the fault now saves and
+then fails). Range delete has **no** "would remove every stored event" guard on purpose: the
+user names the bounds, and `fromMs`/`toMs` spanning everything is a deliberate clear with its
+own preview count; the retention guard exists because the user names days, not the cutoff.

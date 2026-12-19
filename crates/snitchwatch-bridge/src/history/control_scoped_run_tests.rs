@@ -21,6 +21,9 @@ fn a_range_delete_of_thousands_of_chunks_leaves_one_marker_and_touches_nothing_e
         removal: Duration::from_secs(600),
         ..Limits::default()
     });
+    // The writer is stopped for the bulk insert: a preview must not race its
+    // own test's commit of 70k rows for the store's lock.
+    rig.gate.slot().get().unwrap().quiesce_writer_for_test();
     // Older history that is kept, with a gap whose cause must survive.
     let conn = rusqlite::Connection::open(rig.location.db_path()).unwrap();
     conn.busy_timeout(Duration::from_secs(30)).unwrap();

@@ -22,7 +22,7 @@ use super::budget::Budget;
 use super::control::{ControlGate, Refused};
 use super::control_files::{FilesError, StoreDir};
 use super::control_preview::{
-    scan_events_in, Leftover, Preview, PreviewSession, ScanError, Token, TokenId, TokenScope,
+    scan_events_in, sql, Leftover, Preview, PreviewSession, ScanError, Token, TokenId, TokenScope,
 };
 use super::control_wire::now_ms;
 use super::reader_registry::NotAdmitted;
@@ -87,11 +87,21 @@ impl PreviewSession {
                 return Err(not_a_reduction());
             }
             let cutoff_ms = if days == prior.retention_days {
+                // Only as of the generation the stopped run left: any clear,
+                // delete, disable, enable or other removal since has ended it,
+                // and its cutoff must not name what is stored now.
                 match *partial.lock().unwrap_or_else(|e| e.into_inner()) {
-                    Some((saved, cutoff)) if saved == days => cutoff,
+                    Some((saved, cutoff, generation))
+                        if saved == days && generation == self.gate.0.generation.current() =>
+                    {
+                        cutoff
+                    }
                     _ => return Err(not_a_reduction()),
                 }
             } else {
+                // A cutoff read from a wall clock that has stepped since the
+                // bridge started would call everything old: refuse it.
+                self.gate.0.clock.check(now_ms())?;
                 now_ms().saturating_sub(i64::from(days) * DAY_MS)
             };
             Ok(TokenScope::Retention {
@@ -130,20 +140,19 @@ impl PreviewSession {
             prior_days,
         } = scope
         {
-            if days == prior_days {
-                if scan.checksum.rows <= 0 {
-                    // Nothing is left of the partial run: it is over.
-                    *gate
-                        .0
-                        .partial_reduction
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = None;
-                    return Err(Refused::Unavailable(format!(
-                        "{days} days is not a reduction of {prior_days} days, \
-                         and nothing older is stored"
-                    )));
-                }
-            } else if !survivor_after(location, cutoff_ms)? {
+            if days == prior_days && scan.checksum.rows <= 0 {
+                // Nothing is left of the partial run: it is over.
+                *gate
+                    .0
+                    .partial_reduction
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(Refused::Unavailable(format!(
+                    "{days} days is not a reduction of {prior_days} days, \
+                     and nothing older is stored"
+                )));
+            }
+            if !survivor_after(location, cutoff_ms)? {
                 // Every stored event is older than the cutoff: either the
                 // history is idle, or the wall clock is far ahead. Either way
                 // one confirm would empty the store with no pass cap, which is
@@ -263,16 +272,16 @@ fn enabled_settings(location: &Location) -> Result<Settings, Refused> {
 }
 
 /// Whether an event at or after `cutoff_ms` is stored.
-fn survivor_after(location: &Location, cutoff_ms: i64) -> Result<bool, Refused> {
-    let unavailable = |e: &dyn std::fmt::Display| Refused::Unavailable(e.to_string());
+pub(super) fn survivor_after(location: &Location, cutoff_ms: i64) -> Result<bool, Refused> {
     let conn = crate::sqlite_file::open_owner_only_readonly(&location.db_path())
-        .map_err(|e| unavailable(&e))?;
+        .map_err(|e| Refused::Unavailable(e.to_string()))?;
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM events WHERE ts_ms >= ?1)",
         [cutoff_ms],
         |r| r.get(0),
     )
-    .map_err(|e| unavailable(&e))
+    // A writer holding the lock is `busy` (try again), not a broken store.
+    .map_err(|e| Refused::from(sql(e)))
 }
 
 /// What the work did before it stopped.
@@ -303,12 +312,17 @@ impl ControlGate {
                     retention_days: days,
                     ..prior.clone()
                 };
+                // Before the save: it can fail after its rename took effect,
+                // and then the prior settings must be written back.
+                changed = Some(prior.clone());
                 #[cfg(test)]
                 if super::control_files::take_fault(super::control_files::Fault::SettingsSave) {
+                    // A save that wrote the file and then failed (its
+                    // directory sync).
+                    let _ = settings::save(location, &next);
                     return Err(Refused::Settings("an injected failure".into()));
                 }
                 settings::save(location, &next).map_err(|e| Refused::Settings(e.to_string()))?;
-                changed = Some(prior.clone());
                 current = next;
                 observe(ScopedStep::SettingsSaved);
             }
@@ -344,8 +358,10 @@ impl ControlGate {
                 .0
                 .partial_reduction
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) =
-                work.stopped.is_some().then_some((days, cutoff_ms));
+                .unwrap_or_else(|e| e.into_inner()) = work
+                .stopped
+                .is_some()
+                .then(|| (days, cutoff_ms, self.0.generation.current()));
         }
         // Pages not returned in time are returned by the resumed writer.
         if let Err(error) = engine.vacuum_all_until(&mut || started.elapsed() >= limit) {
@@ -390,9 +406,24 @@ impl ControlGate {
             None,
         )
         .map_err(|e| match e {
-            ScanError::Cancelled => Refused::Busy,
-            ScanError::Failed(reason) => Refused::Unavailable(reason),
+            // The limit ran out with the writer stopped and nothing removed.
+            // Not `busy`: a retry costs the other sessions their tokens and
+            // writes another gap, and a store this size never rechecks in time.
+            ScanError::Cancelled => Refused::Unavailable(
+                "the stored events are too many to check again in time; \
+                 nothing was removed. Clear the history instead"
+                    .into(),
+            ),
+            other => Refused::from(other),
         })?;
+        // Ids are reused (no AUTOINCREMENT): if the newest row at the preview
+        // is gone, a new row may carry an id the checksum already counted.
+        let newest: i64 = conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0))
+            .map_err(|e| Refused::from(sql(e)))?;
+        if newest < token.max_id {
+            return Err(Refused::Changed);
+        }
         if scan.checksum == token.checksum {
             Ok(())
         } else {

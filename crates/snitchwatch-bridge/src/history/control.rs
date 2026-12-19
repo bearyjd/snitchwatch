@@ -180,10 +180,13 @@ pub(super) struct Inner {
     pub(super) blocked: Option<String>,
     pub(super) tokens: super::control_preview::Tokens,
     /// A retention reduction that stopped partway in this process: the days
-    /// it saved and the cutoff frozen at its preview (PR 10b). Only this
+    /// it saved, the cutoff frozen at its preview and the generation it left
+    /// behind (PR 10b; any later operation advances it). Only this
     /// lets the same days be previewed again, with this cutoff, never one
     /// read from the wall clock.
-    pub(super) partial_reduction: Mutex<Option<(u16, i64)>>,
+    pub(super) partial_reduction: Mutex<Option<(u16, i64, u64)>>,
+    /// The wall clock against a steady one since this gate started.
+    pub(super) clock: super::control_clock::ClockAnchor,
 }
 
 #[derive(Clone)]
@@ -269,6 +272,7 @@ impl ControlGate {
             blocked,
             tokens: Default::default(),
             partial_reduction: Mutex::new(None),
+            clock: super::control_clock::ClockAnchor::new(),
         };
         let gate = Self(Arc::new(inner));
         gate.resume();

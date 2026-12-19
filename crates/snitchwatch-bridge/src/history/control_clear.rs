@@ -25,7 +25,7 @@ use super::budget::Budget;
 use super::control::{persist_off, restore_settings, spawn_capture, ControlGate, Refused};
 use super::control_files::{FileId, FilesError, Replaced, Step, StoreDir, STAGED};
 use super::control_preview::{
-    recheck_tombstone, scan_events, Checksum, PreviewSession, ScanError, Token, TokenId, TokenScope,
+    recheck_tombstone, scan_events, Checksum, PreviewSession, Token, TokenId, TokenScope,
 };
 use super::{schema, settings, Location, Settings, DB_FILE};
 
@@ -531,12 +531,8 @@ fn recheck(
     carry: bool,
     scan_budget: Option<std::time::Duration>,
 ) -> Result<Carry, Refused> {
-    let scan = scan_events(conn, Some(token.max_id), Arc::new(|| false), scan_budget).map_err(
-        |e| match e {
-            ScanError::Cancelled => Refused::Busy,
-            ScanError::Failed(reason) => Refused::Unavailable(reason),
-        },
-    )?;
+    let scan = scan_events(conn, Some(token.max_id), Arc::new(|| false), scan_budget)
+        .map_err(Refused::from)?;
     let same: Checksum = scan.checksum;
     if same != token.checksum {
         return Err(Refused::Changed);
