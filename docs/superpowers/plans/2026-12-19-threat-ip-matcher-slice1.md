@@ -67,7 +67,9 @@ only hook lines.
   `snitchwatch/<version>`.
 - **Caps.** Body at most 4 MiB (`MAX_FEED_BODY_BYTES`; real DROP v4 is ~108
   KiB), at most 50,000 entries per feed (`MAX_ENTRIES_PER_FEED`), lines at
-  most 256 bytes.
+  most 512 bytes (`MAX_LINE_BYTES`). Entries broader than /8 (IPv4) or /16 (IPv6)
+  are rejected (`MIN_PREFIX_V4`, `MIN_PREFIX_V6`): a corrupt or hostile feed
+  must not be able to flag most of the internet, so such a feed fails whole.
 - **Parser** (`parse.rs`): strict and bounded. Lines are CRLF-tolerant; `#`
   and `;` comments (whole-line and trailing); blank lines ignored. Text
   format: an IP, or a CIDR. NDJSON: one JSON object per line, `cidr` string
@@ -79,7 +81,10 @@ only hook lines.
   rejected as garbage (a feed that really goes empty keeps the old list and
   shows "last refresh failed"; that is the conservative failure). No panics:
   proptest-style fuzz over arbitrary bytes plus a `garbage.bin`-like fixture
-  under `tests/fixtures/threat_feeds/`.
+  under `tests/fixtures/threat_feeds/` (Feodo text with CRLF and trailing
+  comments, a Spamhaus DROP NDJSON sample with its metadata footer, and a
+  binary `garbage.bin`; see the README there). The sample entries use
+  documentation ranges, not real listings.
 - **Matcher** (`matcher.rs`): per address family, a `Vec` per prefix length
   that is present, sorted by masked network. A lookup masks the address per
   present length (at most 33 for v4, 129 for v6) and binary-searches, most
@@ -109,13 +114,14 @@ only hook lines.
   name, matched entry as text, list-updated time, first/last seen, count,
   connection summary: process, process path, dst ip/host/port, protocol,
   action). Repeats of the same (feed, entry, dst ip, process path) bump
-  `count` and `last_seen` instead of adding rows (daemon pings repeat
+  `count` and `last_seen` instead of adding rows (the count is observations
+  of the same program reaching the same listed address, not unique connections) (daemon pings repeat
   events). Oldest by last seen is evicted. Process and host text is
   attacker-influenced and passes through `translator::verdict::sanitize_for_display`
   before it is stored. In memory only: a bridge restart forgets findings.
   That is documented in the page.
 - **Hook**: one `observe` per new decided row in `grpc_server` `ping` (after
-  the cache and rules locks, after the broadcast) and one in `ask_rule`
+  the cache and rules locks, before the broadcast send, with no lock held) and one in `ask_rule`
   (prompted connections). Both the same bounded call. Nothing scans the
   history store: slice 1 touches no recorded history and has no rescan mode.
   (Recorded history is only ever scanned if recording is on; slice 1 does not
@@ -184,8 +190,9 @@ state on a bridge without `threatFeedsV1`. Read-only: no action buttons.
    keeps the previous list, 6 h cadence, backoff, disable clears.
 5. `threat_feed_wire` tests: strict decode, unknown id/field rejected,
    capability only when built.
-6. `tests/threat_feeds_ws.rs`: real Unix WebSocket, mock-daemon-style scripted
-   rows, enable/status/findings round trip, privacy of replies, capability.
+6. `tests/threat_feeds_ws.rs` (bridge) and `tests/threat_feeds_ws.rs`
+   (bridge-cli, a whole bridge with a persistent state folder and a restart):
+   real Unix WebSocket, scripted rows through `observe`, enable/status/findings round trip, privacy of replies, capability.
 7. Export / diagnostics exclusion tests (above).
 8. Fetcher regression: the existing tests unchanged, plus a new test that
    `fetch_body_checked` enforces the cap, https only.
