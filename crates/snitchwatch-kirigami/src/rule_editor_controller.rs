@@ -98,6 +98,19 @@ pub mod qobject {
         #[cxx_name = "prefill"]
         fn prefill(self: Pin<&mut RuleEditorController>, form_json: &QString) -> QString;
 
+        /// Start a new rule that denies one destination: an address, or (with
+        /// `asNetwork`) a listed range, from a threat-feed finding. Free text
+        /// that is not one gives no draft and says so in `statusText`.
+        /// Nothing is sent or saved; Save sends `AddRule`. Returns its draft
+        /// as JSON, or empty.
+        #[qinvokable]
+        #[cxx_name = "denyDestination"]
+        fn deny_destination(
+            self: Pin<&mut RuleEditorController>,
+            text: &QString,
+            as_network: bool,
+        ) -> QString;
+
         /// Edit a cached rule (`RulesModel.editableRuleJson`); returns its
         /// draft as JSON, or empty with the reason in `statusText`.
         #[qinvokable]
@@ -244,6 +257,22 @@ impl qobject::RuleEditorController {
         let draft = editor::prefill(&form);
         self.start("", None, &draft);
         draft_json(&draft)
+    }
+
+    /// A fresh draft, like `prefill`: `editingName` is cleared by `start`, so
+    /// Save adds a rule and cannot overwrite one edited just before.
+    fn deny_destination(mut self: Pin<&mut Self>, text: &QString, as_network: bool) -> QString {
+        match crate::threat_deny::draft_for(&text.to_string(), as_network) {
+            Some(draft) => {
+                self.start("", None, &draft);
+                draft_json(&draft)
+            }
+            None => {
+                self.as_mut()
+                    .set_status("That is not an address Snitchwatch can make a rule for.");
+                QString::from("")
+            }
+        }
     }
 
     fn load(self: Pin<&mut Self>, editable_json: &QString) -> QString {

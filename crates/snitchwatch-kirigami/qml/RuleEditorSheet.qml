@@ -86,6 +86,12 @@ SizedOverlaySheet {
         return !!sheet.controller && sheet.begin(sheet.controller.prefill(formJson));
     }
 
+    // A new rule denying one destination (a threat-feed finding): an address,
+    // or with `asNetwork` a listed range. Nothing is saved until Save.
+    function startDenyDestination(text, asNetwork) {
+        return !!sheet.controller && sheet.begin(sheet.controller.denyDestination(text, asNetwork));
+    }
+
     // A new rule for profile `profileId` (the Profiles page).
     function startProfileRule(profileId) {
         return !!sheet.controller && sheet.begin(sheet.controller.newProfileRule(profileId));

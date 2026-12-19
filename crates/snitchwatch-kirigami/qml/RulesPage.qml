@@ -203,6 +203,11 @@ Kirigami.ScrollablePage {
         return prefillJson ? ruleEditor.startPrefill(prefillJson) : ruleEditor.startNew();
     }
 
+    // "Deny this address" on a threat finding: the editor, prefilled.
+    function openDenyDestination(text, asNetwork) {
+        return ruleEditor.startDenyDestination(text, asNetwork);
+    }
+
     function checkEditable() {
         const json = page.model ? page.model.editableRuleJson(page.inspectName) : "";
         page.inspectNotEditable = json ? JSON.parse(json).notEditable

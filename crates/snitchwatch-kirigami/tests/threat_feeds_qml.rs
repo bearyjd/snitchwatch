@@ -1,6 +1,7 @@
 //! Exercise the Threat Feeds drawer entry and page without a bridge: the
 //! unsupported state, the consent view (exact URLs, nothing fetched), and the
-//! read-only findings view with its false-positive warning.
+//! findings view with its false-positive warning and its one action, which
+//! only asks for the rule editor.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -141,10 +142,12 @@ Kirigami.ApplicationWindow {
                 const card = root.find(page, "threatFeedsFinding");
                 const texts = [];
                 (function walk(item) {
+                    // A button's own text is fixed words, set in this file.
+                    if (item.objectName.indexOf("threatFeedsDeny") === 0) return;
                     if (item.text !== undefined && item.textFormat !== undefined) {
                         texts.push(item.text);
                         root.need(item.textFormat === Text.PlainText || item.objectName === "",
-                            "finding text must be plain");
+                            "finding text must be plain: " + item);
                     }
                     for (const child of item.children) walk(child);
                 })(card);
@@ -153,12 +156,66 @@ Kirigami.ApplicationWindow {
                 root.need(joined.indexOf("Feed A as 203.0.113.77") >= 0, "feed and entry: " + joined);
                 root.need(joined.indexOf("Reported 2 times") >= 0, "count: " + joined);
                 root.need(joined.indexOf("<b>c2.example</b>") >= 0, "host must stay literal text");
+                // One action only: open the rule editor on the exact address.
+                // A single-address entry offers no range.
+                const denied = [];
+                page.denyDestinationRequested.connect(function (address, asNetwork) {
+                    denied.push(address + "|" + asNetwork);
+                });
                 let buttons = 0;
                 (function walk(item) {
-                    if (item instanceof Controls.AbstractButton) buttons += 1;
+                    if (item.pressed !== undefined && item.display !== undefined && item.visible) { buttons += 1; return; }
                     for (const child of item.children) walk(child);
                 })(card);
-                root.need(buttons === 0, "findings are read-only; found " + buttons + " buttons");
+                root.need(buttons === 1, "a single-address finding offers one button; found " + buttons);
+                root.need(!root.find(card, "threatFeedsDenyRange").visible, "range offered for one address");
+                const deny = root.find(card, "threatFeedsDenyAddress");
+                root.need(deny.visible && deny.text === "Deny this address\u2026", "deny button: " + deny.text);
+                root.need(denied.length === 0, "denied before any click");
+                deny.clicked();
+                root.need(denied.length === 1 && denied[0] === "203.0.113.77|false", "emitted " + denied);
+                root.need(!threatController.busy, "the page sent something");
+
+                // A listed range: the exact address stays the default; the range
+                // says what it covers before it can be chosen.
+                const rangeFinding = function (id, ip, text) {
+                    return {id:id, feedId:"b", feedName:text, matchedEntry:"198.51.100.0/24",
+                        listUpdatedMs:1700000000000, firstSeenMs:1700000001000,
+                        lastSeenMs:1700000002000, count:1,
+                        connection:{process:text, processPath:"", dstIp:ip, dstHost:"",
+                        dstPort:443, protocol:"tcp", action:""}};
+                };
+                const hostile = "<a href=\"file:///etc/passwd\">x</a><img src=\"http://x/\">";
+                threatController.findingsJson = JSON.stringify({cap:200, findings:[
+                    rangeFinding(1, "198.51.100.9", hostile), rangeFinding(2, "198.51.100.77", "curl")]});
+                root.need(root.count(page, "threatFeedsFinding") === 2, "two findings expected");
+                const first = root.find(page, "threatFeedsFinding");
+                const rangeButton = root.find(first, "threatFeedsDenyRange");
+                root.need(rangeButton.visible, "range not offered for a range entry");
+                root.need(!root.find(first, "threatFeedsRangeNote").visible, "range note before it was asked for");
+                rangeButton.clicked();
+                const note = root.find(first, "threatFeedsRangeNote");
+                root.need(note.visible && note.textFormat === Text.PlainText, "range note missing");
+                root.need(note.text.indexOf("198.51.100.0/24 covers 256 addresses") === 0, "note: " + note.text);
+                root.need(note.text.indexOf("2 of the findings listed here") >= 0, "note: " + note.text);
+                root.need(note.text.indexOf("Nothing is blocked until you save") >= 0, "note: " + note.text);
+                root.need(denied.length === 1, "choosing the range emitted before its confirmation");
+                root.find(first, "threatFeedsDenyRangeOpen").clicked();
+                root.need(denied.length === 2 && denied[1] === "198.51.100.0/24|true", "emitted " + denied);
+                root.find(first, "threatFeedsDenyAddress").clicked();
+                root.need(denied[2] === "198.51.100.9|false", "exact is not the range: " + denied);
+                // Hostile text from a feed or a connection stays literal text.
+                const shown = [];
+                (function walk(item) {
+                    // A button's own text is fixed words, set in this file.
+                    if (item.objectName.indexOf("threatFeedsDeny") === 0) return;
+                    if (item.text !== undefined && item.textFormat !== undefined) {
+                        shown.push(item.text);
+                        root.need(item.textFormat === Text.PlainText, "rich text for " + item.text);
+                    }
+                    for (const child of item.children) walk(child);
+                })(first);
+                root.need(shown.join("\n").indexOf(hostile) >= 0, "hostile text was changed");
                 console.warn("THREAT_FEEDS_COMPLETE");
             } catch (error) {
                 console.warn("THREAT_FEEDS_FAILED " + error);

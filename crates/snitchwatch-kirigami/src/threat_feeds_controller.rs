@@ -17,6 +17,22 @@ use crate::bridge_runtime::ReceivedServerMessage;
 static REPLIES: LazyLock<broadcast::Sender<ReceivedServerMessage>> =
     LazyLock::new(|| broadcast::channel(4).0);
 
+/// A receiver of the private replies, for the background notice task
+/// (`crate::threat_watch`); each consumer ignores ids it did not send.
+pub(crate) fn subscribe_replies() -> broadcast::Receiver<ReceivedServerMessage> {
+    REPLIES.subscribe()
+}
+
+/// What a finding offers to deny (`crate::threat_deny::choices`), as JSON,
+/// from the finding and the loaded findings list (both JSON, both untrusted:
+/// anything unreadable offers nothing).
+pub(crate) fn deny_choices(finding_json: &str, findings_json: &str) -> String {
+    let finding: Value = serde_json::from_str(finding_json).unwrap_or_default();
+    let all: Value = serde_json::from_str(findings_json).unwrap_or_default();
+    let all = all["findings"].as_array().cloned().unwrap_or_default();
+    crate::threat_deny::choices(&finding, &all).to_string()
+}
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[cxx_qt::bridge]
@@ -49,6 +65,11 @@ pub mod qobject {
         fn disable(self: Pin<&mut ThreatFeedsController>);
         #[qinvokable]
         fn suspend(self: Pin<&mut ThreatFeedsController>);
+        /// What a finding (JSON) offers to deny: its exact address, and its
+        /// listed range with what that covers, as JSON. Sends nothing.
+        #[qinvokable]
+        #[cxx_name = "denyChoices"]
+        fn deny_choices(self: &ThreatFeedsController, finding_json: &QString) -> QString;
     }
 
     impl cxx_qt::Threading for ThreatFeedsController {}
@@ -100,19 +121,27 @@ pub(crate) enum Update {
     Notice(&'static str),
 }
 
+/// Text in a reply is untrusted (it came from a feed and from connections,
+/// through a bridge): stripped of control and direction characters and capped
+/// here, before QML sees it, and shown only as plain text.
+fn cleaned(mut value: Value) -> String {
+    crate::threat_deny::clean_value(&mut value, 600);
+    value.to_string()
+}
+
 pub(crate) fn interpret(reply: &Value) -> Option<Update> {
     match reply["outcome"].as_str()? {
         "status" if reply["status"].is_object() => {
-            Some(Update::Status(reply["status"].to_string()))
+            Some(Update::Status(cleaned(reply["status"].clone())))
         }
         "findings" if reply["status"].is_object() && reply["findings"].is_array() => {
             Some(Update::Findings {
-                status: reply["status"].to_string(),
-                findings: json!({"findings": reply["findings"], "cap": reply["cap"]}).to_string(),
+                status: cleaned(reply["status"].clone()),
+                findings: cleaned(json!({"findings": reply["findings"], "cap": reply["cap"]})),
             })
         }
         "disableIncomplete" if reply["status"].is_object() => Some(Update::StatusWithNotice(
-            reply["status"].to_string(),
+            cleaned(reply["status"].clone()),
             if reply["choiceSavedOff"].as_bool() == Some(true) {
                 "Turned off, but some saved files could not be removed. \
                  They stay off and are not used."
@@ -132,6 +161,13 @@ pub(crate) fn interpret(reply: &Value) -> Option<Update> {
 }
 
 impl qobject::ThreatFeedsController {
+    fn deny_choices(&self, finding_json: &QString) -> QString {
+        QString::from(&deny_choices(
+            &finding_json.to_string(),
+            &self.findings_json.to_string(),
+        ))
+    }
+
     fn start(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().active = true;
         if !self.feed_started {
@@ -314,6 +350,55 @@ mod tests {
         let findings: Value = serde_json::from_str(&findings).unwrap();
         assert_eq!(findings["cap"], 200);
         assert_eq!(findings["findings"][0]["id"], 1);
+    }
+
+    #[test]
+    fn untrusted_text_is_cleaned_and_capped_before_it_reaches_the_page() {
+        let hostile = "<img src=\"http://x/\"><b>x</b>";
+        let reply = json!({"outcome":"findings",
+            "status":{"enabled":true,"feeds":[{"name":"n\u{202E}ame","lastError":"e".repeat(2000)}]},
+            "findings":[{"feedName": "F".repeat(500), "matchedEntry": "1.2.3.0/24\u{7}",
+                "connection":{"process": hostile, "dstHost": "h\nost\u{202E}", "dstPort": 443}}],
+            "cap":200});
+        let Some(Update::Findings { status, findings }) = interpret(&reply) else {
+            panic!("expected findings");
+        };
+        let findings: Value = serde_json::from_str(&findings).unwrap();
+        let f = &findings["findings"][0];
+        assert_eq!(f["feedName"].as_str().unwrap().chars().count(), 80);
+        assert_eq!(f["matchedEntry"], "1.2.3.0/24");
+        // Markup stays text: nothing is stripped, the labels are PlainText.
+        assert_eq!(f["connection"]["process"], hostile);
+        assert_eq!(f["connection"]["dstHost"], "host");
+        assert_eq!(f["connection"]["dstPort"], 443);
+        let status: Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(status["feeds"][0]["name"], "name");
+        assert!(
+            status["feeds"][0]["lastError"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 600
+        );
+    }
+
+    #[test]
+    fn deny_choices_come_from_the_finding_and_the_loaded_list() {
+        let finding =
+            json!({"matchedEntry":"198.51.100.0/24","connection":{"dstIp":"198.51.100.7"}});
+        let all = json!({"findings":[finding.clone()],"cap":200});
+        let out = deny_choices(&finding.to_string(), &all.to_string());
+        let out: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(out["address"], "198.51.100.7");
+        assert_eq!(out["network"], "198.51.100.0/24");
+        assert_eq!(out["networkFindings"], 1);
+        // Garbage in, nothing offered.
+        let none: Value = serde_json::from_str(&deny_choices("{", "[")).unwrap();
+        assert_eq!(
+            (none["address"].as_str(), none["network"].as_str()),
+            (Some(""), Some(""))
+        );
     }
 
     #[test]

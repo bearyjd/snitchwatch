@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import com.snitchwatch.shell
 
-// Known-malware addresses, opt-in and read-only. Off until the owner presses
+// Known-malware addresses, opt-in. A finding can only ask for the rule editor. Off until the owner presses
 // Enable, which is the only thing that makes the bridge contact the feeds.
 // Findings are shown here and nowhere else: not in exports or support files.
 Kirigami.ScrollablePage {
@@ -13,6 +13,9 @@ Kirigami.ScrollablePage {
     title: "Threat Feeds"
     property bool textTraceTitle: true
     required property ThreatFeedsController controller
+    // "Deny this address": ask for the rule editor, prefilled. Nothing is
+    // saved or sent from here; the user confirms with the editor's Save.
+    signal denyDestinationRequested(string address, bool asNetwork)
     readonly property var status: controller.statusJson ? JSON.parse(controller.statusJson) : null
     readonly property var found: controller.findingsJson ? JSON.parse(controller.findingsJson) : null
     readonly property var findings: found ? found.findings : []
@@ -188,6 +191,10 @@ Kirigami.ScrollablePage {
                 required property var modelData
                 Layout.fillWidth: true
                 objectName: "threatFeedsFinding"
+                // `ThreatFeedsController.denyChoices`: the exact address and,
+                // for a listed range, what choosing it would cover.
+                readonly property var choices: JSON.parse(page.controller.denyChoices(JSON.stringify(modelData)))
+                property bool rangeOpen: false
                 contentItem: ColumnLayout {
                     spacing: 0
                     Controls.Label {
@@ -215,6 +222,36 @@ Kirigami.ScrollablePage {
                             + ", first " + page.when(modelData.firstSeenMs)
                             + ", last " + page.when(modelData.lastSeenMs)
                             + (modelData.connection.action ? ". Your rules: " + modelData.connection.action : "")
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        RoundedButton {
+                            objectName: "threatFeedsDenyAddress"
+                            visible: choices.address !== ""
+                            text: "Deny this address\u2026"
+                            icon.name: "dialog-cancel"
+                            onClicked: page.denyDestinationRequested(choices.address, false)
+                        }
+                        RoundedButton {
+                            objectName: "threatFeedsDenyRange"
+                            visible: choices.network !== ""
+                            text: "Deny the whole listed range\u2026"
+                            onClicked: rangeOpen = !rangeOpen
+                        }
+                    }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        objectName: "threatFeedsRangeNote"
+                        visible: rangeOpen && choices.network !== ""
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: choices.networkText
+                    }
+                    RoundedButton {
+                        objectName: "threatFeedsDenyRangeOpen"
+                        visible: rangeOpen && choices.network !== ""
+                        text: "Open the rule editor for this range"
+                        onClicked: page.denyDestinationRequested(choices.network, true)
                     }
                 }
             }
