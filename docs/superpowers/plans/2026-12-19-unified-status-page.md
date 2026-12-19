@@ -83,3 +83,21 @@ bridge messages, no new Rust, no controls that change anything.
 None. No new message, field or capability string. Everything shown is already
 delivered to the GUI; on an older bridge the existing models simply stay in
 their default state, which this page words as unknown.
+
+## As shipped (corrections after review, review-leftovers PR)
+
+- State words in use: Healthy, Warning, Problem, Unknown, and "See page" for a
+  row that only links (History). "Off" is not emitted.
+- The process-monitor fallback, blocklist over-limit, not-enforced, leftover
+  rules, per-user blocklists and unreadable storage are "Warning", not
+  "Problem". "Problem" is for the transport (retrying, failed, stopped) and a
+  daemon `hasProblem`.
+- The daemon row is Healthy only for the model's one healthy sentence; any
+  other sentence (pending, a future one) is Unknown.
+- The History row says "See page" instead of a permanent "Unknown", which read
+  as a verdict. The page still cannot show the history store's state; that
+  needs a refcounted history read and is left to a follow-up.
+- Each state word carries the accessible name "<heading>: <state>".
+- `tests/status_page_qml.rs` clicks `b.clicked()`, which bypasses GuardedButton:
+  the "Space auto-repeat does not open" claim above is NOT tested here. The
+  drawer probe change adds an entry only; it does not check first-control focus.

@@ -9,9 +9,10 @@
 //!   decide is flagged, and cites that one. The scan keeps the *first* of
 //!   identical stop rules (deny, reject, `precedence`) and the *last* of
 //!   identical non-stop rules, as [`super::shadow`] does. A rule differing in
-//!   any operand, direction, case flag, condition type, action, duration,
-//!   precedence or logging is not a duplicate, and neither is anything with
-//!   a condition the simulator can't read. Disabled rules, rules managed
+//!   any operand, direction, case flag, condition type, action,
+//!   precedence or logging is not a duplicate, and neither is a timed rule
+//!   (each expires on its own clock) or anything with a condition the
+//!   simulator can't read. Disabled rules, rules managed
 //!   elsewhere and profile rules (`850-profile:`) are neither flagged nor
 //!   cited.
 //! - **Over-broad**: an allow rule that constrains no destination (no
@@ -142,6 +143,12 @@ fn duplicates(active: &[&Rule], cancel: &AtomicBool, found: &mut Overlaps) -> Op
             return None;
         }
         if is_managed(rule) || is_reserved_profile_name(&rule.name) {
+            continue;
+        }
+        // A timed rule expires on its own clock (from its creation), which
+        // the identity does not hold: two alike can stop deciding at
+        // different times, so neither is called a duplicate.
+        if rule.duration != "always" {
             continue;
         }
         if let Some(key) = identity(rule) {

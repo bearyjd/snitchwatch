@@ -44,6 +44,8 @@ ColumnLayout {
                 : row.stateWord === "Warning" ? Kirigami.Theme.neutralTextColor
                 : Kirigami.Theme.textColor
             text: row.stateWord
+            // Heard with its heading, not as a bare "Healthy" or "Problem".
+            Accessible.name: row.heading + ": " + row.stateWord
         }
     }
     SelectableText {

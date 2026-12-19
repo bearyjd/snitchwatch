@@ -135,6 +135,11 @@ fn split_tokens(query: &str) -> Vec<(String, bool)> {
 }
 
 /// The prefixes that make a token a typed term (and, in `chips.rs`, a chip).
+/// Why every `country:` term matches nothing without a GeoIP database; the
+/// summary and the filter chips both say it.
+pub(crate) const NO_GEO_DB_NOTE: &str =
+    "country: matches nothing because no GeoIP database is installed.";
+
 const TERM_PREFIXES: [&str; 5] = ["verdict", "app", "host", "port", "country"];
 
 /// The verdict a `verdict:` value names, or `None` when it names none.
@@ -242,6 +247,12 @@ impl ConnectionFilter {
             pending_only,
             ..Self::default()
         }
+    }
+
+    /// Whether `country:` terms can match anything: a resolver with a GeoIP
+    /// database is attached. The chip bar asks the same question.
+    pub fn geo_database_installed(&self) -> bool {
+        self.geo.as_ref().is_some_and(|g| g.has_database())
     }
 
     /// Attach the country resolver `country:` terms consult.
@@ -441,9 +452,7 @@ impl ConnectionFilter {
                 Term::BadVerdict(v) => format!(
                     "verdict:{v} is not pending, allow, deny or blocklist, so no rows match."
                 ),
-                Term::Country(_) if !self.geo.as_ref().is_some_and(|g| g.has_database()) => {
-                    "country: matches nothing because no GeoIP database is installed.".to_string()
-                }
+                Term::Country(_) if !self.geo_database_installed() => NO_GEO_DB_NOTE.to_string(),
                 _ => continue,
             };
             if !text.is_empty() {

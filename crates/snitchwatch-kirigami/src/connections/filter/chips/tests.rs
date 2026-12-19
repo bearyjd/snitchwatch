@@ -169,14 +169,14 @@ fn a_malformed_chip_can_be_removed_like_any_other() {
 
 #[test]
 fn json_carries_kind_value_and_problem() {
-    let json = chips_json("host:a.com port:abc");
+    let json = chips_json("host:a.com port:abc", true);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v[0]["kind"], "host");
     assert_eq!(v[0]["value"], "a.com");
     assert!(v[0]["problem"].is_null());
     assert_eq!(v[1]["kind"], "port");
     assert!(v[1]["problem"].is_string());
-    assert_eq!(chips_json(""), "[]");
+    assert_eq!(chips_json("", true), "[]");
 }
 
 #[test]
@@ -207,4 +207,72 @@ fn spanned_tokenizer_agrees_with_split_tokens_and_spans_slice_the_input() {
             );
         }
     }
+}
+
+#[test]
+fn a_country_chip_without_a_geoip_database_says_so_like_the_summary() {
+    let all = chips_with("country:DE", false);
+    let note = all[0]
+        .problem
+        .as_deref()
+        .expect("flagged without a database");
+    assert!(note.contains("no GeoIP database"), "{note}");
+    // The same words the filter summary uses, from one place.
+    let summary = ConnectionFilter::new("country:DE", false).summary();
+    assert!(summary.contains(note), "{summary} / {note}");
+    // With a database a valid code is a clean chip.
+    assert_eq!(chips_with("country:DE", true)[0].problem, None);
+    // The plain `chips` view assumes a database (it has no model to ask).
+    assert_eq!(chips("country:DE")[0].problem, None);
+}
+
+#[test]
+fn a_country_chip_that_is_not_a_two_letter_code_is_flagged_with_or_without_a_database() {
+    for has_db in [true, false] {
+        for bad in ["XYZ", "1", "d", "D3", "d-e"] {
+            let all = chips_with(&format!("country:{bad}"), has_db);
+            let note = all[0].problem.as_deref().unwrap_or_default();
+            assert!(note.contains("two-letter"), "{bad} (db {has_db}): {note:?}");
+        }
+    }
+    // Lower case is fine: matching upper-cases the code.
+    assert_eq!(chips_with("country:de", true)[0].problem, None);
+}
+
+#[test]
+fn the_json_view_flags_country_chips_by_database_state() {
+    let flagged = |has_db| {
+        let v: serde_json::Value = serde_json::from_str(&chips_json("country:DE", has_db)).unwrap();
+        v[0]["problem"].is_string()
+    };
+    assert!(flagged(false));
+    assert!(!flagged(true));
+}
+
+#[test]
+fn a_filter_without_a_geo_resolver_reports_no_database() {
+    assert!(!ConnectionFilter::new("country:DE", false).geo_database_installed());
+}
+
+#[test]
+fn adding_an_equivalent_spelling_of_an_existing_chip_changes_nothing() {
+    // Same port, same verdict: different text, same meaning.
+    assert_eq!(add_chip("port:80", "port", "080").unwrap(), "port:80");
+    assert_eq!(
+        add_chip("verdict:allow", "verdict", "allowed").unwrap(),
+        "verdict:allow"
+    );
+    assert_eq!(
+        add_chip("verdict:Denied", "verdict", "deny").unwrap(),
+        "verdict:Denied"
+    );
+    // A different value is still appended.
+    assert_eq!(
+        add_chip("port:80", "port", "8080").unwrap(),
+        "port:80 port:8080"
+    );
+    assert_eq!(
+        add_chip("verdict:allow", "verdict", "deny").unwrap(),
+        "verdict:allow verdict:deny"
+    );
 }

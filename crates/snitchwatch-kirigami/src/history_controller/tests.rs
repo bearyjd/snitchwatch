@@ -159,17 +159,27 @@ fn partial_and_unknown_outcomes_never_claim_a_clean_result() {
     }
     let ok = text(Outcome::Cleared);
     assert!(ok.contains("cleared") && !ok.contains("could not"));
-    for refused in [
-        Outcome::Busy,
-        Outcome::Unavailable,
-        Outcome::StaleToken,
-        Outcome::Changed,
-        Outcome::TooManyCarried,
-        Outcome::InvalidRequest,
-    ] {
+    // Refused before anything is touched: "Nothing was cleared" is true.
+    for refused in [Outcome::StaleToken, Outcome::InvalidRequest] {
         assert!(
             text(refused.clone()).contains("Nothing was cleared"),
             "{}",
+            label(&refused)
+        );
+    }
+    // Refused after the bridge may already have finished an earlier removal's
+    // leftover: only the current history is certainly untouched.
+    for refused in [
+        Outcome::Busy,
+        Outcome::Unavailable,
+        Outcome::Changed,
+        Outcome::TooManyCarried,
+    ] {
+        let notice = text(refused.clone());
+        assert!(
+            notice.contains("current history was not cleared")
+                && !notice.contains("Nothing was cleared"),
+            "{}: {notice}",
             label(&refused)
         );
     }
@@ -205,4 +215,35 @@ fn retention_can_only_be_raised_and_keeps_the_budget() {
         retention_request(&json!({"retentionDays": 7}), 30).is_err(),
         "no budget"
     );
+}
+
+#[test]
+fn a_lost_reply_to_clear_or_retention_is_never_silent() {
+    for op in [Op::Clear, Op::Retention(30)] {
+        let held = lost_reply_notice(&op, None).expect("a destructive request lost its reply");
+        assert!(
+            held.contains("may or may not"),
+            "{op:?} must not claim a result: {held}"
+        );
+    }
+    // A clear whose follow-up status check was lost keeps what the clear said.
+    let kept = lost_reply_notice(&Op::Other, Some("History cleared.".into())).unwrap();
+    assert_eq!(kept, "History cleared.");
+    // A lost page or status reply says nothing: the refresh that follows repairs it.
+    assert_eq!(lost_reply_notice(&Op::Other, None), None);
+    assert_eq!(lost_reply_notice(&Op::Preview(Purpose::Clear), None), None);
+}
+
+#[test]
+fn a_timed_out_request_keeps_the_outcome_it_was_holding() {
+    let plain = unconfirmed_notice(&Op::Other, None);
+    assert!(plain.contains("did not confirm") && plain.contains("Refresh"));
+    let held = unconfirmed_notice(&Op::Other, Some("History cleared."));
+    assert!(
+        held.starts_with("History cleared. ") && held.contains("did not confirm"),
+        "{held}"
+    );
+    let clear = unconfirmed_notice(&Op::Clear, None);
+    assert!(clear.contains("may or may not"), "{clear}");
+    assert!(unconfirmed_notice(&Op::Retention(90), None).contains("retention"));
 }

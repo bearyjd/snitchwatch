@@ -108,13 +108,16 @@ fn the_order_of_list_members_and_the_description_do_not_matter() {
     assert_eq!(on(&[first, second], "100-a"), dup("200-b"));
 }
 
+// Two identical timed rules expire at different times (the duration counts
+// from each rule's own creation), so the earlier one can outlive the cited
+// decider and then decide alone: neither is a plain duplicate.
 #[test]
-fn identical_timed_rules_with_the_same_duration_are_duplicates() {
+fn identical_timed_rules_with_the_same_duration_are_not_duplicates() {
     let mut a = allow("100-a", x());
     let mut b = allow("200-b", x());
     a.duration = "5m".into();
     b.duration = "5m".into();
-    assert_eq!(on(&[a, b], "100-a"), dup("200-b"));
+    no_duplicate(&[a, b]);
 }
 
 // ---- duplicates: negatives ----------------------------------------------

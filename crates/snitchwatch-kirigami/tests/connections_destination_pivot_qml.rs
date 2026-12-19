@@ -201,7 +201,7 @@ Window {
             const bar = probe.named("destinationPivotBar");
             probe.expect(bar && bar.visible, "the pivot bar is not shown");
             const text = probe.named("destinationPivotText");
-            probe.expect(text && text.text.indexOf("example.com") >= 0, "bar text: " + (text ? text.text : "missing"));
+            probe.expect(text && text.text.indexOf("the domain example.com") >= 0, "bar text: " + (text ? text.text : "missing"));
             probe.send({ action: "insertConnectionRows", rows: [
                 probe.conn("r5", "wget", "cdn.example.com", "1.1.1.1"),
                 probe.conn("r6", "dig", "elsewhere.net", "5.5.5.5")] });
@@ -212,6 +212,16 @@ Window {
             probe.expect(model.destinationPivotKey === "example.com", "the pivot must survive row updates");
             probe.expect(model.setDestinationPivot("", ""), "clearing must succeed");
             probe.expect(model.destinationPivotKind === "", "kind after clear: " + model.destinationPivotKind);
+            // A domain-level header of IP-only rows is keyed by the raw IP: the
+            // bar must not call an address "the domain".
+            const text = probe.named("destinationPivotText");
+            for (const ip of ["192.0.2.7", "2001:db8::7"]) {
+                probe.expect(model.setDestinationPivot("domain", ip), "pivot on " + ip + " refused");
+                probe.expect(text.text.indexOf("Apps that connected to " + ip + ".") === 0,
+                             "IP pivot text: " + text.text);
+                probe.expect(text.text.indexOf("the domain") < 0, "an address was called a domain: " + text.text);
+            }
+            probe.expect(model.setDestinationPivot("", ""), "clearing the IP pivot must succeed");
         } },
         // 6: everything is back, chronyd collapsed again; open the menu on example.com.
         { wait: () => probe.appsAre(["firefox", "curl", "slack", "nc", "wget", "dig"]) && probe.headerIndex(1, "example.com") >= 0

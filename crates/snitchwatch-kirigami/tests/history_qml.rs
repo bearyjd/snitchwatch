@@ -97,7 +97,7 @@ Kirigami.ApplicationWindow {
                 const expected = {
                     "bridge-down": "bridge was not running",
                     "daemon-disconnected": "disconnected from the bridge",
-                    "upstream-loss": "dropped events",
+                    "upstream-loss": "daemon reported dropped events",
                     "queue-overflow": "too fast to be recorded",
                     "admission-drop": "not admitted",
                     "write-failed": "could not be written",
@@ -111,6 +111,9 @@ Kirigami.ApplicationWindow {
                     if (typeof label !== "string" || label.length === 0 || label.includes(cause)
                         || !label.includes(expected[cause]))
                         throw new Error("Gap cause " + cause + " has no plain label: " + label);
+                    // The row shows no number, so no label may point at one.
+                    if (/at least|this many/i.test(label))
+                        throw new Error("Gap cause " + cause + " names a count the row does not show: " + label);
                 }
                 for (const odd of ["future-cause", "", null, undefined, 7]) {
                     const label = page.labelGapCause(odd);

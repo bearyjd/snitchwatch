@@ -27,6 +27,7 @@ Kirigami.ScrollablePage {
     signal openPage(string key)
 
     readonly property bool bridgeUp: page.bridge !== null && page.bridge.ok === true
+    readonly property string healthySummary: "Daemon reachable; firewall checks passed"
     readonly property string downText: "Not known while the background service is not connected."
 
     function transportRow() {
@@ -53,8 +54,11 @@ Kirigami.ScrollablePage {
         if (!h || !page.bridgeUp) return ["Unknown", page.downText];
         const summary = String(h.statusSummary);
         if (h.hasProblem) return ["Problem", summary];
-        if (summary.indexOf("Waiting") === 0) return ["Unknown", summary];
-        return ["Healthy", summary];
+        // Only the model's one healthy sentence is Healthy; a pending, partial
+        // or future sentence is Unknown (DaemonHealthModel's SUMMARY_HEALTHY,
+        // pinned by the "healthy" scenario of tests/status_page_qml.rs).
+        if (summary === page.healthySummary) return ["Healthy", summary];
+        return ["Unknown", summary];
     }
 
     function daemonNote() {
@@ -136,7 +140,7 @@ Kirigami.ScrollablePage {
         StatusRow {
             key: "history"
             heading: "Connection history"
-            stateWord: "Unknown"
+            stateWord: "See page"
             detail: "Recording state and coverage gaps are shown on the Connection History page, not here."
             linkText: "Open Connection History"
             linkKey: "history"

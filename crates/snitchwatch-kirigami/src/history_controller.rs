@@ -11,7 +11,9 @@ use snitchwatch_bridge::ws_messages::{ClientMessage, ServerMessage, HISTORY_CONS
 use tokio::sync::broadcast;
 
 use crate::bridge_runtime::ReceivedServerMessage;
-use crate::history_clear::{clear_result, retention_request, Op, Previews, Purpose};
+use crate::history_clear::{
+    clear_result, lost_reply_notice, retention_request, unconfirmed_notice, Op, Previews, Purpose,
+};
 
 const PAGE_SIZE: usize = 50;
 const NEWER_LIMIT: usize = 32;
@@ -155,7 +157,13 @@ impl qobject::HistoryController {
                                     && object.active
                                     && object.session == Some(session)
                                 {
-                                    object.as_mut().rust_mut().pending = None;
+                                    // The dropped reply may have been a Clear's or a
+                                    // retention change's: say so rather than refresh over it.
+                                    let mut this = object.as_mut().rust_mut();
+                                    let op = std::mem::take(&mut this.pending_op);
+                                    let held = this.held_notice.take();
+                                    this.pending = None;
+                                    this.held_notice = lost_reply_notice(&op, held);
                                     object.as_mut().set_busy(false);
                                     object.invalidate_view();
                                 }
@@ -253,13 +261,12 @@ impl qobject::HistoryController {
             .is_some_and(|(_, time)| time.elapsed() > Duration::from_secs(15))
         {
             let mut this = self.as_mut().rust_mut();
+            let op = std::mem::take(&mut this.pending_op);
+            let held = this.held_notice.take();
             this.pending = None;
-            this.pending_op = Op::Other;
-            this.held_notice = None;
             self.as_mut().set_busy(false);
-            self.as_mut().set_notice(QString::from(
-                "The bridge did not confirm the request. Refresh to check its current state.",
-            ));
+            self.as_mut()
+                .set_notice(QString::from(unconfirmed_notice(&op, held.as_deref())));
         }
         if self.refresh_needed && !self.busy && session.is_some() {
             self.refresh();
