@@ -269,7 +269,13 @@ impl BridgeHandles {
         }
         // The id and the action name only, never the payload (O04-1): the
         // bridge logs the same id, so one grep follows a request across both.
-        let (action, request_id) = (message.action(), message.request_id().map(str::to_owned));
+        let (action, request_id) = (
+            message.action(),
+            message
+                .request_id()
+                .filter(|id| snitchwatch_bridge::ws_messages::valid_request_id(id))
+                .map(str::to_owned),
+        );
         self.inbound_tx
             .try_send(QueuedClientMessage {
                 connection_id: connection.connection_id,
@@ -540,7 +546,9 @@ async fn connect_and_relay(
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<ServerMessage>(&text) {
                     Ok(message) => {
                         if let ServerMessage::RuleCommandResult { request_id: id, .. } = &message {
-                            tracing::debug!(corr = %id, "bridge answered a rule request");
+                            if snitchwatch_bridge::ws_messages::valid_request_id(id) {
+                                tracing::debug!(corr = %id, "bridge answered a rule request");
+                            }
                         }
                         pending_rows::observe(connection, connection_id, &message);
                         daemon_policy::observe(connection, connection_id, &message);
