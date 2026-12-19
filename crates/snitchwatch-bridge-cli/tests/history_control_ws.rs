@@ -29,6 +29,10 @@ async fn connect(bridge: &RunningBridge, history: bool) -> Client {
             history
         );
         assert_eq!(caps.iter().any(|value| value == "historyV1"), history);
+        assert_eq!(
+            caps.iter().any(|value| value == "historyScopedDeleteV1"),
+            history
+        );
         client
     })
     .await
@@ -340,4 +344,185 @@ async fn v1_records_explicit_consent_and_persists_authoritative_settings() {
     assert_eq!(state_after["status"]["enabled"], false);
     assert_eq!(state_after["status"]["health"], "off", "{state_after}");
     restarted.shutdown();
+}
+
+async fn control(client: &mut Client, message: Value) -> Value {
+    let id = message["requestId"].clone();
+    timeout(WAIT, async {
+        client
+            .send(Message::Text(message.to_string()))
+            .await
+            .unwrap();
+        while let Some(frame) = client.next().await {
+            let Message::Text(text) = frame.unwrap() else {
+                continue;
+            };
+            let reply: Value = serde_json::from_str(&text).unwrap();
+            if reply["action"] == "historyControlResult" && reply["requestId"] == id {
+                return reply;
+            }
+        }
+        panic!("connection closed before reply to {id}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no history reply to {id}"))
+}
+
+#[tokio::test]
+async fn scoped_removal_runs_end_to_end_over_the_authenticated_socket() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let location = locate(Mode::User, Some(&state)).unwrap();
+    enable(
+        &location,
+        Consent {
+            text_id: "history-control-ws-test".into(),
+            accepted_ms: 1,
+        },
+    )
+    .unwrap();
+    let bridge = run_with_options(
+        BridgeConfig::user_unix_for_tests(temp.path()),
+        RunOptions {
+            storage: Storage::Persistent(state),
+            ..RunOptions::in_process()
+        },
+    )
+    .await
+    .unwrap();
+    let mut client = connect(&bridge, true).await;
+    // The store exists once the bridge records; rows are put in beside it.
+    let db = rusqlite::Connection::open(location.db_path()).unwrap();
+    // The bridge's writer may hold the lock for a moment.
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    for ts in [100, 200, 300] {
+        db.execute(
+            "INSERT INTO events (ts_ms, dst_host, action, answered_by) \
+             VALUES (?1, 'scoped.example', 'allow', 'rule')",
+            [ts],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    for bad in [
+        json!({"action": "historyRangePreview", "requestId": "inverted", "fromMs": 5, "toMs": 5}),
+        json!({"action": "historyRangePreview", "requestId": "text", "fromMs": "1", "toMs": 9}),
+        json!({"action": "historyRangePreview", "requestId": "extra", "fromMs": 1, "toMs": 9, "x": 1}),
+        json!({"action": "historyRangeDelete", "requestId": "no-token"}),
+        json!({"action": "historyRetentionPreview", "requestId": "no-days"}),
+    ] {
+        assert_eq!(control(&mut client, bad).await["outcome"], "invalidRequest");
+    }
+    let range = control(
+        &mut client,
+        json!({"action": "historyRangePreview", "requestId": "p1", "fromMs": 150, "toMs": 350}),
+    )
+    .await;
+    assert_eq!(range["outcome"], "previewed", "{range}");
+    assert_eq!(
+        (range["count"].as_u64(), range["fromMs"].as_i64()),
+        (Some(2), Some(200))
+    );
+    // A range token is spent by its own confirm only: each round previews a
+    // fresh one, so that a refusal can only be the kind check.
+    for (round, action) in ["historyClear", "historyDelete", "historyRetentionReduce"]
+        .into_iter()
+        .enumerate()
+    {
+        let fresh = if round == 0 {
+            range.clone()
+        } else {
+            control(
+                &mut client,
+                json!({"action": "historyRangePreview", "requestId": "fresh", "fromMs": 150, "toMs": 350}),
+            )
+            .await
+        };
+        assert_eq!(fresh["outcome"], "previewed", "{fresh}");
+        let token = fresh["token"].as_str().unwrap().to_owned();
+        let wrong = control(
+            &mut client,
+            json!({"action": action, "requestId": "wrong", "token": token}),
+        )
+        .await;
+        assert_eq!(wrong["outcome"], "staleToken", "{action}: {wrong}");
+        let again = control(
+            &mut client,
+            json!({"action": "historyRangePreview", "requestId": "again", "fromMs": 150, "toMs": 350}),
+        )
+        .await;
+        assert_eq!(again["outcome"], "previewed", "{again}");
+        let token = again["token"].as_str().unwrap().to_owned();
+        let removed = control(
+            &mut client,
+            json!({"action": "historyRangeDelete", "requestId": "go", "token": token}),
+        )
+        .await;
+        assert_eq!(removed["outcome"], "removed", "{removed}");
+        assert_eq!(removed["events"], 2);
+        // Put the rows back for the next round.
+        let db = rusqlite::Connection::open(location.db_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        for ts in [200, 300] {
+            db.execute(
+                "INSERT INTO events (ts_ms, dst_host, action, answered_by) \
+                 VALUES (?1, 'scoped.example', 'allow', 'rule')",
+                [ts],
+            )
+            .unwrap();
+        }
+    }
+
+    let not_a_reduction = control(
+        &mut client,
+        json!({"action": "historyRetentionPreview", "requestId": "up", "retentionDays": 90}),
+    )
+    .await;
+    assert_eq!(
+        not_a_reduction["outcome"], "unavailable",
+        "{not_a_reduction}"
+    );
+    // Every stored event is older than 7 days: that is a clear, not a reduction.
+    let empties = control(
+        &mut client,
+        json!({"action": "historyRetentionPreview", "requestId": "r0", "retentionDays": 7}),
+    )
+    .await;
+    assert_eq!(empties["outcome"], "unavailable", "{empties}");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let db = rusqlite::Connection::open(location.db_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db.execute(
+        "INSERT INTO events (ts_ms, dst_host, action, answered_by) \
+             VALUES (?1, 'recent.example', 'allow', 'rule')",
+        [now_ms],
+    )
+    .unwrap();
+    let preview = control(
+        &mut client,
+        json!({"action": "historyRetentionPreview", "requestId": "r1", "retentionDays": 7}),
+    )
+    .await;
+    assert_eq!(preview["outcome"], "previewed", "{preview}");
+    assert_eq!(preview["count"], 3, "all three rows are decades old");
+    let token = preview["token"].as_str().unwrap().to_owned();
+    let reduced = control(
+        &mut client,
+        json!({"action": "historyRetentionReduce", "requestId": "r2", "token": token}),
+    )
+    .await;
+    assert_eq!(reduced["outcome"], "removed", "{reduced}");
+    assert_eq!(reduced["events"], 3);
+    let status = history(
+        &mut client,
+        json!({"action": "historyStatus", "requestId": "s"}),
+    )
+    .await;
+    assert_eq!(status["status"]["retentionDays"], 7);
+    bridge.shutdown();
 }

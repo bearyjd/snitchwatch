@@ -48,6 +48,10 @@ pub(super) struct Checksum {
     pub rows: i64,
     pub id_sum: i64,
     pub repeat_sum: i64,
+    /// Sum of `ts_ms % 1000000007` (the column is unbounded, and SQLite's
+    /// `SUM` errors on overflow; each term here is small): a reused id that now carries another timestamp (the
+    /// writer deleted rows and new events took their ids) moves it.
+    pub ts_sum: i64,
 }
 
 pub(super) struct Scan {
@@ -55,6 +59,52 @@ pub(super) struct Scan {
     pub checksum: Checksum,
     pub from_ms: Option<i64>,
     pub to_ms: Option<i64>,
+    /// Stored size of the scanned rows, an estimate; only a filtered scan
+    /// (PR 10b) measures it.
+    pub bytes: u64,
+}
+
+/// Which events a scan counts: `from <= ts_ms < to`, an absent bound open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct Filter {
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+}
+
+/// What a token is authority for. Every confirm checks the kind: a clear or
+/// delete spends only an `All` token, a range delete only a `Range`, a
+/// retention reduction only a `Retention` (PR 10b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TokenScope {
+    All,
+    Range {
+        from_ms: i64,
+        to_ms: i64,
+    },
+    /// The cutoff is fixed at the preview: confirm never reads the clock.
+    Retention {
+        cutoff_ms: i64,
+        /// The retention the preview was made against, and the lower one it
+        /// is for.
+        prior_days: u16,
+        days: u16,
+    },
+}
+
+impl TokenScope {
+    pub(super) fn filter(self) -> Filter {
+        match self {
+            Self::All => Filter::default(),
+            Self::Range { from_ms, to_ms } => Filter {
+                from: Some(from_ms),
+                to: Some(to_ms),
+            },
+            Self::Retention { cutoff_ms, .. } => Filter {
+                from: None,
+                to: Some(cutoff_ms),
+            },
+        }
+    }
 }
 
 /// What a preview saw of the tombstone, checked again at confirm before the
@@ -71,6 +121,7 @@ pub(super) enum Leftover {
 }
 
 pub(super) struct Token {
+    pub scope: TokenScope,
     pub generation: u64,
     pub max_id: i64,
     pub checksum: Checksum,
@@ -237,11 +288,28 @@ pub(super) type Cancelled = Arc<dyn Fn() -> bool + Send + Sync>;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ScanError {
     Cancelled,
+    /// The store was locked by a writer (`SQLITE_BUSY`/`SQLITE_LOCKED`): the
+    /// history is not broken, the scan lost a race and may be retried.
+    Contended,
     Failed(String),
 }
 
-fn sql(e: rusqlite::Error) -> ScanError {
-    ScanError::Failed(e.to_string())
+impl From<ScanError> for Refused {
+    fn from(error: ScanError) -> Self {
+        match error {
+            ScanError::Cancelled | ScanError::Contended => Refused::Busy,
+            ScanError::Failed(reason) => Refused::Unavailable(reason),
+        }
+    }
+}
+
+pub(super) fn sql(e: rusqlite::Error) -> ScanError {
+    match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            ScanError::Contended
+        }
+        _ => ScanError::Failed(e.to_string()),
+    }
 }
 
 /// Scans `events` with `id <= upto` (the current max when `None`), window by
@@ -250,6 +318,17 @@ fn sql(e: rusqlite::Error) -> ScanError {
 pub(super) fn scan_events(
     conn: &mut Connection,
     upto: Option<i64>,
+    cancelled: Cancelled,
+    budget: Option<Duration>,
+) -> Result<Scan, ScanError> {
+    scan_events_in(conn, upto, Filter::default(), cancelled, budget)
+}
+
+/// [`scan_events`] counting only the events `filter` admits.
+pub(super) fn scan_events_in(
+    conn: &mut Connection,
+    upto: Option<i64>,
+    filter: Filter,
     cancelled: Cancelled,
     budget: Option<Duration>,
 ) -> Result<Scan, ScanError> {
@@ -276,6 +355,7 @@ pub(super) fn scan_events(
         checksum: Checksum::default(),
         from_ms: None,
         to_ms: None,
+        bytes: 0,
     };
     let mut low = 0;
     while low < max_id {
@@ -284,7 +364,7 @@ pub(super) fn scan_events(
         }
         *window.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let high = (low + CHUNK).min(max_id);
-        add_window(conn, &mut scan, low, high)?;
+        add_window(conn, &mut scan, filter, (low, high))?;
         low = high;
     }
     conn.progress_handler(0, None::<fn() -> bool>)
@@ -292,13 +372,46 @@ pub(super) fn scan_events(
     Ok(scan)
 }
 
-fn add_window(conn: &Connection, scan: &mut Scan, low: i64, high: i64) -> Result<(), ScanError> {
-    let (rows, ids, repeats, from, to): (i64, i64, i64, Option<i64>, Option<i64>) = conn
+fn add_window(
+    conn: &Connection,
+    scan: &mut Scan,
+    filter: Filter,
+    (low, high): (i64, i64),
+) -> Result<(), ScanError> {
+    // Only a filtered scan (a scoped preview) measures bytes.
+    let bytes = if filter == Filter::default() {
+        "0".to_owned()
+    } else {
+        format!("SUM({})", super::measure::row_bytes_sql())
+    };
+    let (rows, ids, repeats, stamps, from, to, size): (
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    ) = conn
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(id), 0), COALESCE(SUM(repeat_count), 0), \
-             MIN(ts_ms), MAX(ts_ms) FROM events WHERE id > ?1 AND id <= ?2",
-            [low, high],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(id), 0), COALESCE(SUM(repeat_count), 0), \
+                 COALESCE(SUM(ts_ms % 1000000007), 0), MIN(ts_ms), MAX(ts_ms), {bytes} FROM events \
+                 WHERE id > ?1 AND id <= ?2 AND (?3 IS NULL OR ts_ms >= ?3) \
+                 AND (?4 IS NULL OR ts_ms < ?4)"
+            ),
+            rusqlite::params![low, high, filter.from, filter.to],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
         )
         .map_err(|e| {
             if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
@@ -311,8 +424,10 @@ fn add_window(conn: &Connection, scan: &mut Scan, low: i64, high: i64) -> Result
     sum.rows += rows;
     sum.id_sum += ids;
     sum.repeat_sum += repeats;
+    sum.ts_sum = sum.ts_sum.wrapping_add(stamps);
     scan.from_ms = [scan.from_ms, from].into_iter().flatten().min();
     scan.to_ms = [scan.to_ms, to].into_iter().flatten().max();
+    scan.bytes += u64::try_from(size.unwrap_or(0)).unwrap_or(0);
     Ok(())
 }
 
@@ -322,6 +437,7 @@ fn empty_scan() -> Scan {
         checksum: Checksum::default(),
         from_ms: None,
         to_ms: None,
+        bytes: 0,
     }
 }
 
@@ -340,10 +456,7 @@ pub(super) fn recheck_tombstone(location: &super::Location, token: &Token) -> Re
         let mut conn = crate::sqlite_file::open_owner_only_readonly(&path)
             .map_err(|e| Refused::Unavailable(e.to_string()))?;
         scan_events(&mut conn, None, Arc::new(|| false), None)
-            .map_err(|e| match e {
-                ScanError::Cancelled => Refused::Busy,
-                ScanError::Failed(reason) => Refused::Unavailable(reason),
-            })?
+            .map_err(Refused::from)?
             .checksum
     } else {
         Checksum::default()
@@ -387,22 +500,30 @@ impl ControlGate {
     /// Scans one file with a reader slot's cancel token; a missing file is
     /// an empty scan.
     fn scan_file(&self, ticket: &ReaderTicket, path: &Path) -> Result<Scan, Refused> {
+        self.scan_file_in(ticket, path, Filter::default())
+    }
+
+    /// [`scan_file`](Self::scan_file) counting only what `filter` admits.
+    pub(super) fn scan_file_in(
+        &self,
+        ticket: &ReaderTicket,
+        path: &Path,
+        filter: Filter,
+    ) -> Result<Scan, Refused> {
         match crate::sqlite_file::open_owner_only_readonly(path) {
             Ok(mut conn) => {
                 let _ = conn.busy_timeout(Duration::from_millis(20));
                 let cancel = ticket.cancel_token();
                 cancel.attach(conn.get_interrupt_handle());
                 let seen = cancel.clone();
-                scan_events(
+                scan_events_in(
                     &mut conn,
                     None,
+                    filter,
                     Arc::new(move || seen.is_cancelled()),
                     Some(self.0.limits.statement),
                 )
-                .map_err(|e| match e {
-                    ScanError::Cancelled => Refused::Busy,
-                    ScanError::Failed(reason) => Refused::Unavailable(reason),
-                })
+                .map_err(Refused::from)
             }
             Err(crate::sqlite_file::OpenError::Io(e))
                 if e.kind() == std::io::ErrorKind::NotFound =>
@@ -486,6 +607,7 @@ impl PreviewSession {
         // the same rows. Both files are checked and both copies can be removed.
         let count = rows(&store) + rows(&left);
         let token = self.issue_token(Token {
+            scope: TokenScope::All,
             generation,
             max_id: store.max_id,
             checksum: store.checksum,

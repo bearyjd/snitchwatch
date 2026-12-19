@@ -65,10 +65,36 @@ pub enum HistoryControlOutcome {
     ClearedNotDurable,
     ClearedWithWarnings,
     OutcomeUnknown,
+    /// A range delete or retention reduction removed `events` (repeats
+    /// counted, the preview's unit). Capability `historyScopedDeleteV1`.
+    Removed {
+        events: u64,
+    },
+    /// Some chunks were removed and then the work stopped (its time limit, the
+    /// one-tenth pass cap of a retention reduction, or a failed chunk): what was removed stays removed, the rest of the scope
+    /// is still stored. Preview again.
+    PartiallyRemoved {
+        events: u64,
+    },
+    /// The removal ran and recording could not be started again. The set is
+    /// not necessarily complete (a run that also stopped early reads the same):
+    /// preview again to see what is left.
+    RemovedNotResumed {
+        events: u64,
+    },
 }
 
 pub(super) fn is_request(action: &str) -> bool {
-    matches!(action, "historyPreview" | "historyClear" | "historyDelete")
+    matches!(
+        action,
+        "historyPreview"
+            | "historyClear"
+            | "historyDelete"
+            | "historyRangePreview"
+            | "historyRangeDelete"
+            | "historyRetentionPreview"
+            | "historyRetentionReduce"
+    )
 }
 
 #[derive(Deserialize)]
@@ -88,6 +114,27 @@ enum RequestDto {
     },
     #[serde(rename = "historyDelete")]
     Delete {
+        request_id: String,
+        token: HistoryControlToken,
+    },
+    #[serde(rename = "historyRangePreview")]
+    RangePreview {
+        request_id: String,
+        from_ms: i64,
+        to_ms: i64,
+    },
+    #[serde(rename = "historyRangeDelete")]
+    RangeDelete {
+        request_id: String,
+        token: HistoryControlToken,
+    },
+    #[serde(rename = "historyRetentionPreview")]
+    RetentionPreview {
+        request_id: String,
+        retention_days: u16,
+    },
+    #[serde(rename = "historyRetentionReduce")]
+    RetentionReduce {
         request_id: String,
         token: HistoryControlToken,
     },
@@ -122,6 +169,30 @@ pub(super) fn decode_fields(
         }
         Ok(RequestDto::Delete { request_id, token }) if valid_request_id(&request_id) => {
             Ok(ClientMessage::HistoryDelete { request_id, token })
+        }
+        Ok(RequestDto::RangePreview {
+            request_id,
+            from_ms,
+            to_ms,
+        }) if valid_request_id(&request_id) && from_ms < to_ms => {
+            Ok(ClientMessage::HistoryRangePreview {
+                request_id,
+                from_ms,
+                to_ms,
+            })
+        }
+        Ok(RequestDto::RangeDelete { request_id, token }) if valid_request_id(&request_id) => {
+            Ok(ClientMessage::HistoryRangeDelete { request_id, token })
+        }
+        Ok(RequestDto::RetentionPreview {
+            request_id,
+            retention_days,
+        }) if valid_request_id(&request_id) => Ok(ClientMessage::HistoryRetentionPreview {
+            request_id,
+            retention_days,
+        }),
+        Ok(RequestDto::RetentionReduce { request_id, token }) if valid_request_id(&request_id) => {
+            Ok(ClientMessage::HistoryRetentionReduce { request_id, token })
         }
         _ => Err(error),
     }
@@ -199,5 +270,66 @@ mod tests {
         )
         .unwrap();
         assert!(!format!("{confirm:?}").contains("ffffffffffffffff"));
+    }
+
+    #[test]
+    fn scoped_requests_are_strict_and_their_outcomes_round_trip() {
+        for valid in [
+            r#"{"action":"historyRangePreview","requestId":"r-1","fromMs":-5,"toMs":9}"#,
+            r#"{"action":"historyRangeDelete","requestId":"r-1","token":"0123456789abcdef"}"#,
+            r#"{"action":"historyRetentionPreview","requestId":"r-1","retentionDays":7}"#,
+            r#"{"action":"historyRetentionReduce","requestId":"r-1","token":"0123456789abcdef"}"#,
+        ] {
+            let message = decode_client_message(valid).unwrap();
+            assert_eq!(format!("{message:?}"), "ClientMessage(HistoryControl)");
+            assert!(
+                serde_json::from_str::<ClientMessage>(valid).is_ok(),
+                "{valid}"
+            );
+        }
+        for invalid in [
+            r#"{"action":"historyRangePreview","requestId":"r-1","fromMs":9,"toMs":9}"#,
+            r#"{"action":"historyRangePreview","requestId":"r-1","fromMs":9,"toMs":3}"#,
+            r#"{"action":"historyRangePreview","requestId":"r-1","fromMs":"1","toMs":3}"#,
+            r#"{"action":"historyRangePreview","requestId":"r-1","fromMs":1.5,"toMs":3}"#,
+            r#"{"action":"historyRangePreview","requestId":"r-1","fromMs":1,"toMs":3,"token":"0123456789abcdef"}"#,
+            r#"{"action":"historyRangePreview","requestId":"r-1","fromMs":1,"fromMs":2,"toMs":3}"#,
+            r#"{"action":"historyRangeDelete","requestId":"r-1"}"#,
+            r#"{"action":"historyRangeDelete","requestId":"r-1","token":"0123456789ABCDEF"}"#,
+            r#"{"action":"historyRetentionPreview","requestId":"r-1","retentionDays":-1}"#,
+            r#"{"action":"historyRetentionPreview","requestId":"r-1","retentionDays":7,"budgetMib":16}"#,
+            r#"{"action":"historyRetentionReduce","requestId":"r-1","token":"0123456789abcdef","retentionDays":7}"#,
+            r#"{"action":"historyRetentionReduce","requestId":"."}"#,
+        ] {
+            let error = decode_client_message(invalid).unwrap_err();
+            assert!(error.history_control, "{invalid}");
+            assert!(
+                serde_json::from_str::<ClientMessage>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        for (outcome, wire) in [
+            (HistoryControlOutcome::Removed { events: 7 }, "removed"),
+            (
+                HistoryControlOutcome::PartiallyRemoved { events: 7 },
+                "partiallyRemoved",
+            ),
+            (
+                HistoryControlOutcome::RemovedNotResumed { events: 7 },
+                "removedNotResumed",
+            ),
+        ] {
+            let message = ServerMessage::HistoryControlResult {
+                request_id: "r".into(),
+                outcome,
+            };
+            let value = serde_json::to_value(&message).unwrap();
+            assert_eq!(value["outcome"], wire);
+            assert_eq!(value["events"], 7);
+            assert_eq!(
+                serde_json::from_value::<ServerMessage>(value).unwrap(),
+                message
+            );
+        }
     }
 }

@@ -350,7 +350,7 @@ const DURABLE_MODULES: [&str; 10] = [
 ];
 
 /// The files that implement and test the durable half.
-const DURABLE_OWNERS: [&str; 60] = [
+const DURABLE_OWNERS: [&str; 62] = [
     "timeline.rs",
     "timeline_tests.rs",
     "gap_counts.rs",
@@ -404,6 +404,8 @@ const DURABLE_OWNERS: [&str; 60] = [
     "control_tests.rs",
     "capture_control.rs",
     "control_crash_tests.rs",
+    "control_scoped_crash_tests.rs",
+    "control_scoped_run_tests.rs",
     "control_reader_tests.rs",
     "control_two_bridge_tests.rs",
     "control_owner_tests.rs",
@@ -482,6 +484,9 @@ const CAPTURE_OWNERS: &[&str] = &[
     "control_preview.rs",
     "control_wire.rs",
     "control_crash_tests.rs",
+    "control_scoped.rs",
+    "control_scoped_crash_tests.rs",
+    "control_scoped_run_tests.rs",
     "control_wiring_tests.rs",
     "control_e2e_tests.rs",
     "capture_control.rs",
@@ -512,6 +517,7 @@ const HOOK_FILES: &[(&str, &[&str])] = &[
         &[
             "history::control::ControlGate",
             "history::control::Refused",
+            "history::control_preview::Preview",
             "history::control_preview::PreviewSession",
             "history::control_preview::PreviewSessionGuard",
             "history::control_preview::TokenId",

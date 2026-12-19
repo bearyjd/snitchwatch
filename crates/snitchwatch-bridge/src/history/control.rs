@@ -88,6 +88,17 @@ pub enum Refused {
     /// a power loss may bring the old store back.
     #[error("history was cleared, but the change may not survive a power loss: {0}")]
     ClearedNotDurable(String),
+    /// A range delete or retention reduction removed `events` and then
+    /// stopped (its time limit, the one-tenth pass cap of a retention reduction, or a failed chunk): what was removed stays
+    /// removed, each chunk with its marker, and the rest of the scope is still
+    /// stored. Preview again to continue.
+    #[error("{events} events were removed, then the work stopped: {reason}; preview again")]
+    PartiallyRemoved { events: u64, reason: String },
+    /// The removal ran and recording could not be started again. The set is
+    /// not necessarily complete (the reason says if the run also stopped
+    /// early).
+    #[error("{events} events were removed; recording could not be resumed: {reason}")]
+    RemovedNotResumed { events: u64, reason: String },
     /// The clear happened, but a subsequent check or recovery step failed.
     #[error("history was cleared, but {0}")]
     ClearedWithWarnings(String),
@@ -108,6 +119,14 @@ pub struct Limits {
     /// How long one statement of the advisory preview scan may run. The
     /// authoritative recheck at confirm is not bounded by it.
     pub statement: Duration,
+    /// How long a range delete or retention reduction may keep removing
+    /// chunks (PR 10b) before it stops and says how much it removed.
+    pub removal: Duration,
+    /// How long the authoritative recheck of a range delete or retention
+    /// reduction may run with the writer stopped (PR 10b). Past it nothing is
+    /// removed and the answer is `unavailable` (a retry would not fit either).
+    /// A clear (10a) rechecks without one.
+    pub recheck: Duration,
 }
 
 impl Default for Limits {
@@ -117,6 +136,8 @@ impl Default for Limits {
             extension: Duration::from_secs(3),
             token_ttl: Duration::from_secs(60),
             statement: Duration::from_millis(100),
+            removal: Duration::from_secs(20),
+            recheck: Duration::from_secs(20),
         }
     }
 }
@@ -159,6 +180,14 @@ pub(super) struct Inner {
     /// Why history is unavailable (another bridge holds it), if it is.
     pub(super) blocked: Option<String>,
     pub(super) tokens: super::control_preview::Tokens,
+    /// A retention reduction that stopped partway in this process: the days
+    /// it saved, the cutoff frozen at its preview and the generation it left
+    /// behind (PR 10b; any later operation advances it). Only this
+    /// lets the same days be previewed again, with this cutoff, never one
+    /// read from the wall clock.
+    pub(super) partial_reduction: Mutex<Option<(u16, i64, u64)>>,
+    /// The wall clock against a steady one since this gate started.
+    pub(super) clock: super::control_clock::ClockAnchor,
 }
 
 #[derive(Clone)]
@@ -243,6 +272,8 @@ impl ControlGate {
             writer_lock: Mutex::new(lock),
             blocked,
             tokens: Default::default(),
+            partial_reduction: Mutex::new(None),
+            clock: super::control_clock::ClockAnchor::new(),
         };
         let gate = Self(Arc::new(inner));
         gate.resume();

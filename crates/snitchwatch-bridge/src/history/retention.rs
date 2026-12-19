@@ -34,6 +34,50 @@ pub(super) enum Victims<'a> {
     Process(&'a str),
     /// Events older than the cutoff (tier 1).
     Before(i64),
+    /// A confirmed range delete (PR 10b): events with `from <= ts_ms < to`
+    /// and `id <= max_id`, the rows the preview counted. Spends no expiry
+    /// budget: the user approved exactly this set. `start` is where the
+    /// run's first chunk began its marker: later chunks start theirs there
+    /// too, so one run leaves one merged marker, not one per chunk.
+    Window {
+        from: i64,
+        to: i64,
+        max_id: i64,
+        start: Option<i64>,
+    },
+    /// A confirmed retention reduction (PR 10b): events older than the
+    /// cutoff frozen at the preview, `id <= max_id`. Like `Before`, but the
+    /// user approved the set, so it spends no expiry budget; the caller
+    /// caps a pass at one tenth of the stored rows (`pass_cap`, owner
+    /// decision 2026-12-19). `start` is as for `Window`.
+    Aged {
+        cutoff: i64,
+        max_id: i64,
+        start: Option<i64>,
+    },
+}
+
+impl Victims<'_> {
+    /// The same victims, their markers starting at `start` (the first
+    /// chunk's, see [`Removed::marker_start`]) so that they merge into it.
+    pub(super) fn continuing_from(self, start: i64) -> Self {
+        match self {
+            Victims::Window {
+                from, to, max_id, ..
+            } => Victims::Window {
+                from,
+                to,
+                max_id,
+                start: Some(start),
+            },
+            Victims::Aged { cutoff, max_id, .. } => Victims::Aged {
+                cutoff,
+                max_id,
+                start: Some(start),
+            },
+            other => other,
+        }
+    }
 }
 
 /// A row picked for deletion.
@@ -50,6 +94,8 @@ struct Picked {
 #[derive(Debug, Default)]
 pub(super) struct Removed {
     pub(super) rows: u64,
+    /// Events removed, repeats counted (the preview's unit).
+    pub(super) events: u64,
     pub(super) first_ts: i64,
     pub(super) last_ts: i64,
     /// Event bytes per process, by [`row_bytes_sql`].
@@ -61,6 +107,8 @@ pub(super) struct Removed {
     /// `(ts_ms, id)` of the last row removed: where the next chunk of the
     /// same victims may start.
     pub(super) cursor: Option<(i64, i64)>,
+    /// Where the chunk's marker starts.
+    pub(super) marker_start: i64,
 }
 
 impl Removed {
@@ -80,6 +128,8 @@ pub(super) fn pick_sql(victims: Victims<'_>, cursor: bool) -> String {
         Victims::Oldest => ("1", 0),
         Victims::Process(_) => ("coalesce(process_path, '') = ?1", 1),
         Victims::Before(_) => ("ts_ms < ?1", 1),
+        Victims::Window { .. } => ("ts_ms >= ?1 AND ts_ms < ?2 AND id <= ?3", 3),
+        Victims::Aged { .. } => ("ts_ms < ?1 AND id <= ?2", 2),
     };
     let select = format!(
         "SELECT id, ts_ms, coalesce(process_path, ''), rule_hash, {}, repeat_count FROM events \
@@ -114,6 +164,10 @@ fn pick(
         Victims::Oldest => vec![],
         Victims::Process(p) => vec![p.to_string().into()],
         Victims::Before(cutoff) => vec![cutoff.into()],
+        Victims::Window {
+            from, to, max_id, ..
+        } => vec![from.into(), to.into(), max_id.into()],
+        Victims::Aged { cutoff, max_id, .. } => vec![cutoff.into(), max_id.into()],
     };
     if let Some((ts, id)) = after {
         args.extend([ts.into(), id.into()]);
@@ -142,10 +196,25 @@ fn marker(
     count: u64,
 ) -> (Gap, EvictionKind) {
     let (start_ms, end_ms, kind) = match victims {
+        // A window may leave rows accepted after its preview inside the span,
+        // so it claims no more than a sparse span, as a process does.
         Victims::Process(_) => (removed.first_ts, removed.last_ts, EvictionKind::Process),
+        Victims::Window { start, .. } => (
+            start.map_or(removed.first_ts, |s| s.min(removed.first_ts)),
+            removed.last_ts,
+            EvictionKind::Process,
+        ),
         // A prefix: everything before the earliest survivor, pre-epoch
-        // events (a bad clock) included.
-        _ => (
+        // events (a bad clock) included. A survivor older than what was
+        // removed (an event accepted after an aged set was previewed, with
+        // the clock stepped back) must not end the span before the removal:
+        // that is `Aged` only, the writer's own evictions are as they were.
+        Victims::Aged { start, .. } => (
+            removed.first_ts.min(0).min(start.unwrap_or(i64::MAX)),
+            earliest_remaining.map_or(removed.last_ts, |e| e.max(removed.last_ts)),
+            EvictionKind::Prefix,
+        ),
+        Victims::Oldest | Victims::Before(_) => (
             removed.first_ts.min(0),
             earliest_remaining.unwrap_or(removed.last_ts),
             EvictionKind::Prefix,
@@ -235,10 +304,12 @@ fn delete_chunk(
     if let Victims::Process(process) = victims {
         removed.snapshot_owner_changed = snapshot_owner_changed(conn, &hashes, process)?;
     }
+    removed.events = count;
     if removed.rows > 0 {
         let earliest: Option<i64> =
             conn.query_row("SELECT min(ts_ms) FROM events", [], |r| r.get(0))?;
         let (marker, kind) = marker(victims, &removed, earliest, count);
+        removed.marker_start = marker.start_ms;
         record_eviction(conn, &marker, kind, limits)?;
     }
     Ok(removed)
@@ -288,6 +359,22 @@ impl Engine {
         Ok((report, removed))
     }
 
+    /// How many rows one confirmed age reduction may remove: the writer's
+    /// own one-tenth pass cap (owner decision 2026-12-19: a confirmed
+    /// reduction obeys it too, and previewing the same days again continues).
+    pub(super) fn aged_pass_cap(&self) -> Result<u64, WriteError> {
+        let total: i64 = self
+            .connection()
+            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
+        Ok(pass_cap(total.max(0) as u64, self.budget().rows_per_txn))
+    }
+
+    /// Whether any of `victims` is left (a confirmed scoped removal that ran
+    /// out of time asks, so that it does not call a finished job partial).
+    pub(super) fn victims_left(&self, victims: Victims<'_>) -> Result<bool, WriteError> {
+        Ok(!pick(self.connection(), victims, 1, None)?.is_empty())
+    }
+
     /// One chunk of the oldest events of all (tier 3).
     pub fn evict_chunk(&mut self) -> Result<TxnReport, WriteError> {
         self.evict_victims(Victims::Oldest, u64::MAX)
@@ -301,6 +388,14 @@ const DAY_MS: i64 = 86_400_000;
 /// whatever the clock says (owner decision 2026-11-24, item 4): a wall clock
 /// stepped far forward cannot erase history in one pass.
 const PASS_DIVISOR: u64 = 10;
+
+/// Rows one pass may remove from a store of `events` rows: one tenth, and
+/// at least one chunk when the whole store fits in one.
+pub(super) fn pass_cap(events: u64, chunk_rows: u64) -> u64 {
+    let floor = if events <= chunk_rows { chunk_rows } else { 0 };
+    (events / PASS_DIVISOR).max(floor)
+}
+
 /// Most processes the released-bytes log keeps: admission's ledger holds no
 /// more.
 const MAX_RELEASED: usize = super::admission::MAX_BUCKETS;
@@ -369,14 +464,13 @@ impl Engine {
             .query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
         let events = total.max(0) as u64;
         let chunk = self.budget().rows_per_txn;
-        let floor = if events <= chunk { chunk } else { 0 };
         let now = self.expiry.now_ms();
-        let cap = (events / PASS_DIVISOR)
-            .max(floor)
-            .min(
-                self.expiry
-                    .allowance(now, events, chunk, self.retention_days),
-            );
+        let cap = pass_cap(events, chunk).min(self.expiry.allowance(
+            now,
+            events,
+            chunk,
+            self.retention_days,
+        ));
         let mut removed = 0;
         let mut stopped = false;
         while removed < cap {

@@ -326,7 +326,11 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
             Ok(
                 ClientMessage::HistoryPreview { request_id }
                 | ClientMessage::HistoryClear { request_id, .. }
-                | ClientMessage::HistoryDelete { request_id, .. },
+                | ClientMessage::HistoryDelete { request_id, .. }
+                | ClientMessage::HistoryRangePreview { request_id, .. }
+                | ClientMessage::HistoryRangeDelete { request_id, .. }
+                | ClientMessage::HistoryRetentionPreview { request_id, .. }
+                | ClientMessage::HistoryRetentionReduce { request_id, .. },
             ) => {
                 return Err(IntentDecodeError {
                     modern: true,

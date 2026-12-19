@@ -168,6 +168,7 @@ fn a_new_generation_releases_old_preview_capacity() {
 
 fn token_draft(generation: u64) -> Token {
     Token {
+        scope: super::control_preview::TokenScope::All,
         generation,
         max_id: 0,
         checksum: Checksum::default(),

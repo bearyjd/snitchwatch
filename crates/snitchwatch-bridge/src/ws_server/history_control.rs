@@ -12,6 +12,7 @@ use crate::history::reader_registry::{
 use crate::ws_messages::{HistoryCursor, HistoryOutcome};
 
 use crate::history::control::Refused;
+use crate::history::control_preview::Preview;
 use crate::history::control_preview::PreviewSession;
 use crate::history::control_preview::PreviewSessionGuard;
 use crate::history::control_preview::TokenId;
@@ -117,6 +118,10 @@ enum Command {
     Preview,
     Clear(HistoryControlToken),
     Delete(HistoryControlToken),
+    RangePreview(i64, i64),
+    RangeDelete(HistoryControlToken),
+    RetentionPreview(u16),
+    RetentionReduce(HistoryControlToken),
     Api(Api),
 }
 
@@ -181,6 +186,21 @@ impl Request {
             }
             ClientMessage::HistoryDelete { request_id, token } => {
                 (request_id, Command::Delete(*token))
+            }
+            ClientMessage::HistoryRangePreview {
+                request_id,
+                from_ms,
+                to_ms,
+            } => (request_id, Command::RangePreview(*from_ms, *to_ms)),
+            ClientMessage::HistoryRangeDelete { request_id, token } => {
+                (request_id, Command::RangeDelete(*token))
+            }
+            ClientMessage::HistoryRetentionPreview {
+                request_id,
+                retention_days,
+            } => (request_id, Command::RetentionPreview(*retention_days)),
+            ClientMessage::HistoryRetentionReduce { request_id, token } => {
+                (request_id, Command::RetentionReduce(*token))
             }
             _ => return None,
         };
@@ -269,7 +289,10 @@ pub(super) async fn work(pending: Option<mpsc::Receiver<Job>>) {
         // The guard stays on the socket. A queued job cannot revive it.
         let read_only = matches!(
             request.command,
-            Command::Preview | Command::Api(Api::Status | Api::Read(_))
+            Command::Preview
+                | Command::RangePreview(..)
+                | Command::RetentionPreview(_)
+                | Command::Api(Api::Status | Api::Read(_))
         );
         let api = matches!(request.command, Command::Api(_));
         let request_id = request.request_id.clone();
@@ -344,19 +367,31 @@ fn reject(reply: mpsc::OwnedPermit<ServerMessage>, request: Request, busy: bool)
 
 fn run_control(command: Command, owner: &PreviewSession) -> Outcome {
     let result = match command {
-        Command::Preview => owner.preview().map(|preview| Outcome::Previewed {
-            token: HistoryControlToken(preview.token.0),
-            count: preview.count,
-            from_ms: preview.from_ms,
-            to_ms: preview.to_ms,
-            approx_bytes: preview.approx_bytes,
-            leftover: preview.leftover,
-        }),
+        Command::Preview => owner.preview().map(previewed),
+        Command::RangePreview(from, to) => owner.preview_range(from, to).map(previewed),
+        Command::RetentionPreview(days) => owner.preview_retention(days).map(previewed),
         Command::Clear(token) => owner.clear(TokenId(token.0)).map(|()| Outcome::Cleared),
         Command::Delete(token) => owner.delete(TokenId(token.0)).map(|()| Outcome::Deleted),
+        Command::RangeDelete(token) => owner
+            .delete_range(TokenId(token.0))
+            .map(|events| Outcome::Removed { events }),
+        Command::RetentionReduce(token) => owner
+            .reduce_retention(TokenId(token.0))
+            .map(|events| Outcome::Removed { events }),
         Command::Api(_) => unreachable!("handled separately"),
     };
     result.unwrap_or_else(refused)
+}
+
+fn previewed(preview: Preview) -> Outcome {
+    Outcome::Previewed {
+        token: HistoryControlToken(preview.token.0),
+        count: preview.count,
+        from_ms: preview.from_ms,
+        to_ms: preview.to_ms,
+        approx_bytes: preview.approx_bytes,
+        leftover: preview.leftover,
+    }
 }
 
 fn refused(error: Refused) -> Outcome {
@@ -376,6 +411,8 @@ fn refused(error: Refused) -> Outcome {
         Refused::ClearedNotDurable(_) => Outcome::ClearedNotDurable,
         Refused::ClearedWithWarnings(_) => Outcome::ClearedWithWarnings,
         Refused::ClearOutcomeUnknown(_) => Outcome::OutcomeUnknown,
+        Refused::PartiallyRemoved { events, .. } => Outcome::PartiallyRemoved { events },
+        Refused::RemovedNotResumed { events, .. } => Outcome::RemovedNotResumed { events },
     }
 }
 

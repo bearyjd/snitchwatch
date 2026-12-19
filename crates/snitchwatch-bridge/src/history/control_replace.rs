@@ -290,6 +290,13 @@ pub(in crate::history) enum Fault {
     StagedUnlinkAndSync,
     /// The first try to record on the replaced store fails.
     FirstResume,
+    /// Saving the new retention before a reduction's first chunk fails.
+    SettingsSave,
+    /// A scoped removal's first chunk fails.
+    FirstChunk,
+    /// The generation moves after a scoped preview read its settings and
+    /// before it has its reader ticket.
+    AdvanceBeforeTicket,
 }
 
 #[cfg(test)]

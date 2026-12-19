@@ -506,6 +506,23 @@ client_message! {
         request_id: String,
         token: HistoryControlToken,
     },
+    HistoryRangePreview {
+        request_id: String,
+        from_ms: i64,
+        to_ms: i64,
+    },
+    HistoryRangeDelete {
+        request_id: String,
+        token: HistoryControlToken,
+    },
+    HistoryRetentionPreview {
+        request_id: String,
+        retention_days: u16,
+    },
+    HistoryRetentionReduce {
+        request_id: String,
+        token: HistoryControlToken,
+    },
     RequestCacheSummaryExport {
         request_id: String,
         schema_version: u64,
@@ -798,7 +815,11 @@ impl std::fmt::Debug for ClientMessage {
             | Self::HistoryRetention { .. } => f.write_str("ClientMessage(History)"),
             Self::HistoryPreview { .. }
             | Self::HistoryClear { .. }
-            | Self::HistoryDelete { .. } => f.write_str("ClientMessage(HistoryControl)"),
+            | Self::HistoryDelete { .. }
+            | Self::HistoryRangePreview { .. }
+            | Self::HistoryRangeDelete { .. }
+            | Self::HistoryRetentionPreview { .. }
+            | Self::HistoryRetentionReduce { .. } => f.write_str("ClientMessage(HistoryControl)"),
             Self::RequestCacheSummaryExport { .. } => {
                 f.write_str("ClientMessage(RequestCacheSummaryExport)")
             }

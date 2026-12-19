@@ -61,6 +61,13 @@ pub const HISTORY_V1: &str = "historyV1";
 
 pub const HISTORY_CONTROL_V1: &str = "historyControlV1";
 
+/// Scoped history removal (PR 10b): `historyRangePreview`/`historyRangeDelete`
+/// and `historyRetentionPreview`/`historyRetentionReduce`, answered with the
+/// `removed`, `partiallyRemoved` and `removedNotResumed` outcomes. Advertised
+/// with [`HISTORY_CONTROL_V1`]; a bridge without it ignores the four actions,
+/// so a client sends them only after seeing this string.
+pub const HISTORY_SCOPED_DELETE_V1: &str = "historyScopedDeleteV1";
+
 /// The bridge sends `ServerMessage::DaemonPolicy` right after the
 /// acknowledgement and again whenever the daemon's version changes: what the
 /// connected daemon refuses (`crate::rule_policy::PolicyContext`). Without it
