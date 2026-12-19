@@ -237,6 +237,17 @@ Kirigami.ScrollablePage {
         }
     }
 
+    // The row menu's Clone. A rule the editor can't express has no
+    // readOnlyReason, so the menu offers Clone for it; when it is refused,
+    // open the inspector with the reason shown (as the inspector's own Clone
+    // does) instead of doing nothing.
+    function cloneFromRow(row) {
+        if (page.cloneRule(row.name)) return;
+        const reason = ruleEditorController.statusText;
+        page.openInspector(row);
+        page.inspectNotEditable = reason;
+    }
+
     // `rule` is `selectRuleByName`'s JSON shape.
     function fillInspector(rule) {
         page.inspectName = rule.name;
@@ -609,7 +620,7 @@ Kirigami.ScrollablePage {
                 copyText: row.copyLines().join("\n")
                 // Clone (R02); rules that can't be edited can't be cloned.
                 extraText: row.readOnlyReason.length > 0 ? "" : "Clone…"
-                onExtraTriggered: page.cloneRule(row.name)
+                onExtraTriggered: page.cloneFromRow(row)
             }
 
             contentItem: RowLayout {

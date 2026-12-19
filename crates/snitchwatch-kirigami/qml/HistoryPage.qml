@@ -81,7 +81,7 @@ Kirigami.ScrollablePage {
         switch (cause) {
         case "bridge-down": return "The Snitchwatch bridge was not running";
         case "daemon-disconnected": return "The firewall daemon was disconnected from the bridge";
-        case "upstream-loss": return "The daemon reported dropped events (at least this many)";
+        case "upstream-loss": return "The daemon reported dropped events";
         case "queue-overflow": return "Events arrived too fast to be recorded and some were dropped";
         case "admission-drop": return "Some events were not admitted to the recorder";
         case "write-failed": return "Some events could not be written to the history file";

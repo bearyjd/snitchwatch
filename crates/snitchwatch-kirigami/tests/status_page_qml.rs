@@ -45,6 +45,11 @@ Window {
                property string statusText: "SECRET-RUNTIME-ERROR" }
     QtObject { id: traffic; property bool statsReceived: false; property string daemonVersion: "" }
     DaemonHealthModel { id: health }
+    // A summary sentence the page has never seen (a future "pending" or
+    // "partial report" line): it must not read as Healthy.
+    QtObject { id: fakeHealth; property bool hasProblem: false
+               property string statusSummary: "Checking the daemon\u2026"
+               property string monitorStatus: "" }
     BlocklistsModel { id: lists }
 
     readonly property var interactive: [Accessible.Button, Accessible.CheckBox,
@@ -70,7 +75,8 @@ Window {
         const out = {};
         for (const k of ["transport", "daemon", "monitor", "history", "blocklists"])
             out[k] = { state: text(page, "statusState_" + k), detail: text(page, "statusDetail_" + k),
-                       link: named(page, "statusLink_" + k).filter(i => i.visible).length };
+                       link: named(page, "statusLink_" + k).filter(i => i.visible).length,
+                       stateName: String(named(page, "statusState_" + k)[0].Accessible.name) };
         out.daemonNote = text(page, "statusNote_daemon");
         return out;
     }
@@ -122,6 +128,10 @@ Window {
             bridge.ok = false; bridge.linkState = "retrying";
             r.healthyBridgeDown = snap(page);
             bridge.ok = true; bridge.linkState = "connected";
+
+            page.daemonHealth = fakeHealth;
+            r.unknownSummary = snap(page);
+            page.daemonHealth = health;
 
             report([{ kind: "daemon_reachable", status: { status: "ok" } },
                     { kind: "firewall_running", status: { status: "failed", detail: "<b>SECRET-DETAIL</b>" } },
@@ -252,7 +262,7 @@ fn the_page_says_what_each_signal_is_never_guesses_and_links_by_name() {
         "{v}"
     );
     assert_eq!(row(&v, "initial", "blocklists"), ("Unknown", DOWN), "{v}");
-    assert_eq!(row(&v, "initial", "history").0, "Unknown", "{v}");
+    assert_eq!(row(&v, "initial", "history").0, "See page", "{v}");
 
     // Transport: one fixed sentence per link token; an unknown token is unknown.
     for (link, state, detail) in [
@@ -360,15 +370,43 @@ fn the_page_says_what_each_signal_is_never_guesses_and_links_by_name() {
         "{v}"
     );
 
-    // History: fixed text, a link, never a state it could not know.
+    // A summary this page does not know is Unknown, never Healthy.
+    assert_eq!(
+        row(&v, "unknownSummary", "daemon"),
+        ("Unknown", "Checking the daemon\u{2026}"),
+        "{v}"
+    );
+    assert_eq!(
+        v["unknownSummary"]["daemonNote"], "(0 items)",
+        "no stats note beside an unknown summary: {v}"
+    );
+
+    // History: fixed text, a link, and a pointer instead of a state word it
+    // could never change (a permanent "Unknown" would read as a verdict).
     let (state, detail) = row(&v, "healthy", "history");
-    assert_eq!(state, "Unknown", "{v}");
+    assert_eq!(state, "See page", "{v}");
     assert_eq!(
         detail,
         "Recording state and coverage gaps are shown on the Connection History page, not here.",
         "{v}"
     );
     assert_eq!(v["healthy"]["history"]["link"], 1, "{v}");
+
+    // The state word is announced with its heading, never bare.
+    for (scenario, key, heading) in [
+        ("healthy", "transport", "Background service connection"),
+        ("healthy", "daemon", "opensnitchd (firewall daemon)"),
+        ("healthy", "monitor", "Process monitor"),
+        ("healthy", "history", "Connection history"),
+        ("problem", "blocklists", "Blocklists"),
+    ] {
+        let state = v[scenario][key]["state"].as_str().unwrap();
+        assert_eq!(
+            v[scenario][key]["stateName"],
+            format!("{heading}: {state}"),
+            "{scenario}/{key}: {v}"
+        );
+    }
 
     // Every link is named, tabbable and opens its own page.
     let buttons = v["buttons"].as_array().expect("buttons");

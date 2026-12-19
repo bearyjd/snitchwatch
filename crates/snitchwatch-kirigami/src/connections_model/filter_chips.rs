@@ -7,7 +7,10 @@ use crate::connections::filter::chips;
 
 impl qobject::ConnectionsModel {
     pub(super) fn filter_chips_json(&self, query: &QString) -> QString {
-        QString::from(chips::chips_json(&query.to_string()))
+        QString::from(chips::chips_json(
+            &query.to_string(),
+            self.store.filter().geo_database_installed(),
+        ))
     }
 
     pub(super) fn remove_filter_chip(self: Pin<&mut Self>, index: i32) {

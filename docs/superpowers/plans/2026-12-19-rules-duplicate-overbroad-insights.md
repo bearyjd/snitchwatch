@@ -88,3 +88,23 @@ over 3 narrower rules: a, b, c, so none of them decides."
 None. The analysis runs client-side over the cached rule list: no new
 message, no capability string, and no "older bridge" state (it works with any
 bridge that sends rules).
+
+## As shipped (corrections after review, review-leftovers PR)
+
+The design above was written before the code; the shipped design differs:
+
+- `shadow.rs` IS modified: `analyze_until` calls `overlap::find` itself (after
+  the shadow scan, with its findings), not `Run::execute`. `state.rs` carries
+  the result.
+- The QML test is `tests/rules_overlap_qml.rs` (new), not `rules_insights_qml.rs`.
+- The sample wording above is indicative; the shipped text is in `overlap.rs`
+  (it begins "Same as <rule>: identical conditions, action, duration, ...").
+- Timed rules are never duplicates (changed in the review-leftovers PR): the
+  duration counts from each rule's own creation, which the identity does not
+  hold, so two alike rules expire at different times and the cited decider can
+  go first. `identity()` still includes `duration`, but only "always" rules
+  reach it now.
+- Not verified by this plan: that a "findings cleared on rules change / new run"
+  state test and a "banned words" check exist for every path.
+- Known gap: no differential test checks a duplicate or over-broad finding's
+  cited decider against the simulator (only hand-written unit cases do).

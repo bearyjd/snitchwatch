@@ -125,6 +125,22 @@ Window {
                     chips = probe.chipItems();
                     probe.expect(chips.length === 1 && chips[0].malformed, "empty host: not shown");
                     probe.expect(model.count === 4, "host: still ignored for matching: " + model.count);
+                    // A country: term that can match nothing is flagged on the chip,
+                    // not only in the summary line (a bad code, or no GeoIP database).
+                    model.setFilterQuery("country:XYZ");
+                    chips = probe.chipItems();
+                    probe.expect(chips.length === 1 && chips[0].malformed, "country:XYZ not shown as malformed");
+                    probe.expect(probe.named("filterChipProblem") !== null
+                                 && probe.named("filterChipProblem").text.indexOf("two-letter") >= 0,
+                                 "no reason shown for country:XYZ");
+                    probe.expect(model.count === 0, "country:XYZ matches nothing: " + model.count);
+                    // Whatever the database state, a well-formed code is flagged exactly
+                    // when the filter's own summary says it matches nothing.
+                    model.setFilterQuery("country:DE");
+                    chips = probe.chipItems();
+                    probe.expect(chips.length === 1
+                                 && chips[0].malformed === (model.filterSummary.indexOf("GeoIP") >= 0),
+                                 "country:DE chip disagrees with the summary: " + model.filterSummary);
                     // Keyboard: Tab-focusable, and Delete / Backspace / Enter remove.
                     model.setFilterQuery("app:curl host:x.example port:8080");
                     probe.expect(probe.chipItems().length === 3, "three chips");

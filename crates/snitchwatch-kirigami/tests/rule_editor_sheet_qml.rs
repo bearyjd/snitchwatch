@@ -164,6 +164,18 @@ Window {
                 probeWindow.expect(sheet.opened && sheet.draft.name === "899-curl-copy"
                     && controller.editingName === "", "the row menu's Clone didn't open the copy");
                 sheet.close();
+                // A rule the editor can't express still gets the menu item
+                // (the row has no readOnlyReason); choosing it must say why,
+                // not do nothing: the inspector opens with the Clone reason.
+                const hashMenu = menuOf("899-hashed");
+                probeWindow.expect(!!hashMenu && hashMenu.extraText === "Clone…", "no Clone item on the hash row");
+                hashMenu.extraTriggered();
+                probeWindow.expect(!sheet.opened && page.inspectorSheet.visible
+                    && page.inspectName === "899-hashed", "a refused row Clone showed nothing");
+                probeWindow.expect(page.inspectNotEditable.indexOf("Clone isn't available") === 0,
+                    "refused row Clone reason: " + page.inspectNotEditable);
+                page.inspectorSheet.close();
+                controller.statusText = "";
                 // "New rule…" afterwards is not titled as a clone.
                 probeWindow.expect(page.openEditor("") && sheet.title === "New rule", "title: " + sheet.title);
                 sheet.close();

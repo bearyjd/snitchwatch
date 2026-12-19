@@ -64,7 +64,10 @@ pub(crate) struct ClearResult {
 
 /// What the bridge said about a clear, in words that claim no more than the
 /// reply does. "Nothing was cleared" is said only for the refusals the bridge
-/// returns before it touches anything.
+/// makes before it touches anything (a stale token, a bad request). The ones
+/// it can make after finishing an earlier removal's leftover (busy,
+/// unavailable, changed, too many carried) say the *current* history was not
+/// cleared, which stays true.
 pub(crate) fn clear_result(reply: &Value) -> ClearResult {
     let (notice, refresh) = match reply["outcome"].as_str() {
         Some("cleared") => (
@@ -123,11 +126,11 @@ pub(crate) fn clear_result(reply: &Value) -> ClearResult {
             true,
         ),
         Some("busy") => (
-            "The history service is busy. Nothing was cleared; try again.".to_owned(),
+            "The history service is busy. The current history was not cleared; try again.".to_owned(),
             false,
         ),
         Some("unavailable") => (
-            "History is unavailable on the bridge right now. Nothing was cleared.".to_owned(),
+            "History is unavailable on the bridge right now. The current history was not cleared.".to_owned(),
             false,
         ),
         Some("staleToken") => (
@@ -136,12 +139,12 @@ pub(crate) fn clear_result(reply: &Value) -> ClearResult {
             false,
         ),
         Some("changed") => (
-            "History changed since the preview. Nothing was cleared; preview again.".to_owned(),
+            "History changed since the preview. The current history was not cleared; preview again.".to_owned(),
             false,
         ),
         Some("tooManyCarried") => (
-            "Too many events were recorded since the preview to carry over. Nothing was \
-             cleared; preview again."
+            "Too many events were recorded since the preview to carry over. The current \
+             history was not cleared; preview again."
                 .to_owned(),
             false,
         ),
@@ -178,5 +181,45 @@ pub(crate) fn retention_request(status: &Value, days: i32) -> Result<Value, &'st
         Err("Retention can only be raised here.")
     } else {
         Ok(json!({"action": "historyRetention", "retentionDays": days, "budgetMib": budget}))
+    }
+}
+
+/// What to hold for the user when the reply to the request in flight (`op`) was
+/// dropped (the broadcast lagged), or `None` when nothing needs saying: a lost
+/// page or status reply is repaired by the refresh that follows. `held` is an
+/// outcome already waiting for a status check; it is kept, not replaced.
+pub(crate) fn lost_reply_notice(op: &Op, held: Option<String>) -> Option<String> {
+    match op {
+        Op::Clear => Some(
+            "The bridge's answer to Clear history was lost. History may or may not have \
+             been cleared; check the status below."
+                .to_owned(),
+        ),
+        Op::Retention(_) => Some(
+            "The bridge's answer to the retention change was lost. The retention may or \
+             may not have changed; check the status below."
+                .to_owned(),
+        ),
+        _ => held,
+    }
+}
+
+/// The notice when the request in flight (`op`) got no reply in time. An
+/// outcome already `held` for the status check that never answered comes first,
+/// so the request's real result is not replaced by the timeout.
+pub(crate) fn unconfirmed_notice(op: &Op, held: Option<&str>) -> String {
+    let base = match op {
+        Op::Clear => {
+            "The bridge did not confirm Clear history. History may or may not have been \
+             cleared. Refresh to check its current state."
+        }
+        Op::Retention(_) => {
+            "The bridge did not confirm the retention change. Refresh to check the retention."
+        }
+        _ => "The bridge did not confirm the request. Refresh to check its current state.",
+    };
+    match held {
+        Some(held) => format!("{held} {base}"),
+        None => base.to_owned(),
     }
 }

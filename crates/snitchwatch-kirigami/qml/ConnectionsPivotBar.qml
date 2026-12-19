@@ -18,6 +18,9 @@ RowLayout {
     readonly property string kind: model ? model.destinationPivotKind : ""
     readonly property string key: model ? model.destinationPivotKey : ""
     readonly property bool active: kind !== ""
+    // A domain-level group of IP-only rows is keyed by the address itself
+    // (IPv4 dotted quad, or IPv6, which a domain name can never contain a colon in).
+    readonly property bool keyIsAddress: /^\d{1,3}(\.\d{1,3}){3}$/.test(key) || key.indexOf(":") >= 0
 
     visible: active
     height: active ? implicitHeight : 0
@@ -26,7 +29,7 @@ RowLayout {
     SelectableText {
         objectName: "destinationPivotText"
         Layout.fillWidth: true
-        text: "Apps that connected to " + (pivot.kind === "domain" ? "the domain " : "") + pivot.key
+        text: "Apps that connected to " + (pivot.kind === "domain" && !pivot.keyIsAddress ? "the domain " : "") + pivot.key
               + ". Background and system connections are included."
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
