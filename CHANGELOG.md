@@ -70,6 +70,46 @@ separately built Flatpak to ship to users.
   [Retention #457](https://github.com/bearyjd/snitchwatch/pull/457) ·
   [Expiry #459](https://github.com/bearyjd/snitchwatch/pull/459)
 
+- The History page shows plain-language labels for the ten gap causes instead of the raw wire value. An
+  unrecognized cause is shown as unrecognized, and labels keep loss figures described as estimates.
+  [#468](https://github.com/bearyjd/snitchwatch/pull/468)
+- History has a Clear action and a retention picker. Clear previews the exact count the bridge reports and
+  then confirms with that preview. Recording and settings stay as they were. The picker can only raise
+  retention (7, 30 or 90 days); shortening is shown as unavailable. Both appear only when the bridge
+  advertises `historyControlV1`, and older bridges show a single unavailable message. Checked with headless
+  Qt tests only, not against a live bridge or on screen.
+  [#475](https://github.com/bearyjd/snitchwatch/pull/475)
+- Operator docs cover where history lives on disk, excluding it from backups, multi-user systems, and the
+  order to uninstall in. A packaging check keeps the docs in step with the code and the service unit.
+  [#469](https://github.com/bearyjd/snitchwatch/pull/469)
+
+### Desktop and rules
+
+These are client-side changes in the Kirigami GUI. They need no bridge change and were checked with headless
+Qt tests, not on a real display.
+
+- A read-only Status page shows the background service, opensnitchd, process monitor, connection history and
+  blocklists together, each as Healthy, Warning, Problem or Unknown with a link to its detail page. The
+  history row is fixed text with a link, not live state.
+  [#476](https://github.com/bearyjd/snitchwatch/pull/476)
+- Connections shows its `verdict:`, `app:`, `host:`, `port:` and `country:` search terms as removable chips.
+  The search text stays the single source of truth, malformed terms are shown with a warning, and `verdict:`
+  is now a recognized term.
+  [#471](https://github.com/bearyjd/snitchwatch/pull/471)
+- Connections can pivot from a destination to the applications that connected to it, with an exact match
+  on the destination, and a Clear pivot control.
+  [#474](https://github.com/bearyjd/snitchwatch/pull/474)
+- Rules can be cloned from the inspector or the row menu. The editor opens prefilled under a new name and
+  nothing is saved until you save.
+  [#470](https://github.com/bearyjd/snitchwatch/pull/470)
+- Analyze rules also flags duplicate rules and over-broad allow rules that take precedence over narrower
+  ones. Findings cite the rules involved, change nothing, and are worded as possible where they depend on
+  regular expressions.
+  [#472](https://github.com/bearyjd/snitchwatch/pull/472)
+- Keyboard and accessible-name tests now cover the History and Host Firewall pages. Host Firewall zone
+  cards were skipped by Tab and can now be focused and chosen with the keyboard.
+  [#473](https://github.com/bearyjd/snitchwatch/pull/473)
+
 ### Monitoring, packaging, and reliability
 
 - The privileged security scan checks changed RPM-managed files against the booted OSTree image. Expected
