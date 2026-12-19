@@ -28,3 +28,5 @@ mod matcher_tests;
 mod parse_tests;
 #[cfg(test)]
 mod service_tests;
+#[cfg(test)]
+mod exclusion_tests;

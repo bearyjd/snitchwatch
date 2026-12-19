@@ -132,6 +132,9 @@ pub struct UiService {
     /// only value production code gives it while history is off, bypasses
     /// capture for both pings and prompts.
     history_capture: Option<crate::history::control::CaptureSlot>,
+    /// Known-malware-IP matching (`crate::threat_feeds`). `None` when the
+    /// bridge has no state folder to keep the user's choice in.
+    threat_feeds: Option<Arc<crate::threat_feeds::service::ThreatFeeds>>,
 }
 
 impl UiService {
@@ -169,7 +172,18 @@ impl UiService {
             answer_timeout: crate::deferred_answers::ANSWER_TIMEOUT,
             account_lookup: None,
             history_capture: None,
+            threat_feeds: None,
         }
+    }
+
+    /// Check each new connection destination against the threat feeds the
+    /// user turned on. One bounded in-memory lookup; a no-op while off.
+    pub fn with_threat_feeds(
+        mut self,
+        service: Arc<crate::threat_feeds::service::ThreatFeeds>,
+    ) -> Self {
+        self.threat_feeds = Some(service);
+        self
     }
 
     /// Record the decided events of every `ping` in connection history.
@@ -383,6 +397,13 @@ impl Ui for UiService {
                         cache.insert_decided(row.clone());
                     }
                 }
+                // Threat feeds, with no lock held: one bounded in-memory lookup
+                // per new row, a no-op while the user has them off.
+                if let Some(threat) = &self.threat_feeds {
+                    for row in &new_rows {
+                        threat.observe(row);
+                    }
+                }
                 if self.broadcast.receiver_count() > 0 {
                     let msg = ServerMessage::InsertConnectionRows { rows: new_rows };
                     if let Err(e) = self.broadcast.send(msg) {
@@ -444,6 +465,11 @@ impl Ui for UiService {
         self.liveness.touch();
         let conn = request.into_inner();
         let ask_id = self.next_ask_id.fetch_add(1, Ordering::Relaxed);
+        // Before the presence check: a connection nobody was asked about
+        // (no GUI open) is still a new connection to check.
+        if let Some(threat) = self.threat_feeds.as_ref().filter(|t| t.is_enabled()) {
+            threat.observe(&connection_to_row(&conn, ask_id));
+        }
 
         // Checked before the pause shortcut: a pause is a GUI user's choice
         // and must not outlive every GUI session. With no authenticated GUI
@@ -847,3 +873,7 @@ mod answer_timeout_tests;
 #[cfg(test)]
 #[path = "history/hook_tests.rs"]
 mod history_hook_tests;
+
+#[cfg(test)]
+#[path = "threat_feeds/hook_tests.rs"]
+mod threat_hook_tests;

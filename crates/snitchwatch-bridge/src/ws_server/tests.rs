@@ -426,6 +426,7 @@ async fn only_stream_is_served() {
             "/x",
         ] {
             let state = AppState {
+                threat_feeds: None,
                 handles: default_handles(),
                 token: token.clone(),
                 history_control: None,

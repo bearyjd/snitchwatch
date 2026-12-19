@@ -74,6 +74,13 @@ pub const HISTORY_SCOPED_DELETE_V1: &str = "historyScopedDeleteV1";
 /// a client assumes v1.8.0's rules.
 pub const DAEMON_POLICY_V1: &str = "daemonPolicyV1";
 
+/// Known-malware-IP matching (`threatFeeds*` requests and
+/// `ServerMessage::ThreatFeedsResult`). Pushed per connection by `ws_server`
+/// only when the bridge was built with the service, never in [`advertised`]:
+/// a bridge without it (no state folder) must not claim it. A client sends
+/// none of the requests unless it sees this string.
+pub const THREAT_FEEDS_V1: &str = "threatFeedsV1";
+
 /// What this bridge advertises to every authenticated client.
 pub fn advertised() -> Vec<String> {
     vec![
