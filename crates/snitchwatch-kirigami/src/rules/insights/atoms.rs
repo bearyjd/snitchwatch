@@ -168,6 +168,11 @@ impl Conjunction {
         Some(weakest)
     }
 
+    /// Some condition is on a destination operand (`dest.*`).
+    pub fn has_destination_atom(&self) -> bool {
+        self.atoms.iter().any(|a| a.operand.starts_with("dest."))
+    }
+
     /// The rule can cover another rule (it has no opaque condition).
     pub fn is_modelled(&self) -> bool {
         !self.opaque

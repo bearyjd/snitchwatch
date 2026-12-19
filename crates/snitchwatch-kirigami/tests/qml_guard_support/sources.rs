@@ -413,6 +413,10 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/RulesEmptyPlaceholder.qml"),
     ),
     (
+        "RuleOverlapNote.qml",
+        include_str!("../../qml/RuleOverlapNote.qml"),
+    ),
+    (
         "RulesInsightsText.qml",
         include_str!("../../qml/RulesInsightsText.qml"),
     ),

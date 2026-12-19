@@ -250,7 +250,7 @@ fn describe(rules: &[Rule]) -> Value {
 ///   stops the scan at or before it, and a non-stop one a decider that stops
 ///   the scan or is no earlier than it.
 fn check_findings(rules: &[Rule], universe: &[SimulationInput], by_kind: &mut [usize; 2]) {
-    let Analysis::Done { findings } = analyze(rules) else {
+    let Analysis::Done { findings, .. } = analyze(rules) else {
         panic!("small rule sets are analysed");
     };
     if findings.is_empty() {
@@ -389,7 +389,7 @@ fn the_rule_that_decides_is_the_one_named() {
         ..Default::default()
     };
     assert_eq!(decider(&store(&rules), &input).as_deref(), Some("300-d"));
-    let Analysis::Done { findings } = analyze(&rules) else {
+    let Analysis::Done { findings, .. } = analyze(&rules) else {
         unreachable!()
     };
     assert_eq!(findings["100-b"].by, "300-d");

@@ -83,13 +83,31 @@ QtObject {
             const caveat = " Snitchwatch checks only conditions it can compare. A finding that "
                 + "rests on a regular expression says \"May\", because the firewall's own "
                 + "matching can differ in rare cases.";
-            return found === 0
-                ? "No rules found that can never decide a connection." + caveat
+            const first = found === 0
+                ? "No rules found that can never decide a connection."
                 : found + (found === 1 ? " rule" : " rules")
-                    + " may never decide a connection (marked below)." + caveat;
+                    + " may never decide a connection (marked below).";
+            return first + root.overlapSummaryText(info) + caveat;
         }
         default:
             return "";
         }
+    }
+
+    // Duplicate and over-broad findings (overlap.rs); empty when there are
+    // none or the bridge-independent summary has no such counts.
+    function overlapSummaryText(info) {
+        let text = "";
+        if (info.duplicates > 0) {
+            text += " " + info.duplicates + (info.duplicates === 1
+                ? " rule is the same as another rule (marked below)."
+                : " rules are the same as another rule (marked below).");
+        }
+        if (info.overBroad > 0) {
+            text += " " + info.overBroad + (info.overBroad === 1
+                ? " rule allows any destination and takes precedence over narrower rules (marked below)."
+                : " rules allow any destination and take precedence over narrower rules (marked below).");
+        }
+        return text;
     }
 }

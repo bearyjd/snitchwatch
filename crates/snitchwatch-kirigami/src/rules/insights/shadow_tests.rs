@@ -6,7 +6,7 @@ use crate::rules::row_store::Rule;
 
 fn findings(rules: &[Rule]) -> std::collections::BTreeMap<String, Finding> {
     match analyze(rules) {
-        Analysis::Done { findings } => findings,
+        Analysis::Done { findings, .. } => findings,
         other => panic!("expected Done, got {other:?}"),
     }
 }

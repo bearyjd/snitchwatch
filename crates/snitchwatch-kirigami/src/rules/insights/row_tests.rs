@@ -118,3 +118,68 @@ fn each_kind_of_finding_has_its_own_row_kind() {
     ];
     assert_eq!(kind_of(&engine, "200-b"), "maybeShadowed");
 }
+
+#[test]
+fn a_row_carries_its_overlap_findings_and_the_first_rule_to_open() {
+    let rules = [
+        allow(
+            "100-one",
+            all_of(vec![simple("process.path", "/bin/x"), host("a.example")]),
+        ),
+        allow("200-any", simple("process.path", "/bin/x")),
+        allow("300-any", simple("process.path", "/bin/x")),
+    ];
+    let state = analysed(&rules);
+    let row = |i: usize| row_insights(&rules[i], &RuleHitsView::default(), &state, NOW);
+
+    let any = row(1);
+    assert_eq!(any.overlap_kind, "duplicate");
+    assert_eq!(any.overlap_by, "300-any");
+    assert!(
+        any.overlap_text.starts_with("Same as 300-any: "),
+        "{}",
+        any.overlap_text
+    );
+
+    // The broad rule opens the first narrower rule it names.
+    let both = row(2);
+    assert_eq!(both.overlap_kind, "overBroad");
+    assert_eq!(both.overlap_by, "100-one");
+    assert!(both.overlap_text.starts_with("Over-broad: "));
+
+    let none = row(0);
+    assert_eq!(
+        (
+            none.overlap_kind,
+            none.overlap_text.as_str(),
+            none.overlap_by.as_str()
+        ),
+        ("", "", "")
+    );
+}
+
+#[test]
+fn an_exact_and_an_engine_finding_share_a_row_one_per_line() {
+    let pattern = || regexp("process.path", "^/opt/bin/.*");
+    let rules = [
+        allow("100-exact", all_of(vec![pattern(), host("a.example")])),
+        allow(
+            "110-engine",
+            all_of(vec![
+                simple("process.path", "/opt/bin/curl"),
+                host("b.example"),
+            ]),
+        ),
+        allow("200-any", pattern()),
+    ];
+    let state = analysed(&rules);
+    let row = row_insights(&rules[2], &RuleHitsView::default(), &state, NOW);
+    let lines: Vec<&str> = row.overlap_text.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", row.overlap_text);
+    assert!(lines[0].starts_with("Over-broad: "));
+    assert!(lines[1].starts_with("May be over-broad: "));
+    assert_eq!(
+        (row.overlap_kind, row.overlap_by.as_str()),
+        ("overBroad", "100-exact")
+    );
+}

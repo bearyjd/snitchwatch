@@ -4,6 +4,8 @@
 //! - [`hit_badge`]: which rules had no hits, and how sure that is.
 //! - [`shadow`]: rules that can never decide a connection because another
 //!   one covers them (built on [`atoms`]).
+//! - [`overlap`]: rules that duplicate another one, and allow rules matching any
+//!   destination that take precedence over narrower ones (built on [`shadow`]).
 //! - [`state`]: the on-demand analysis' lifecycle, so a result for an older
 //!   rule list is never shown.
 //! - [`row`]: what one row shows of all that.
@@ -13,6 +15,7 @@
 
 pub mod atoms;
 pub mod hit_badge;
+pub mod overlap;
 pub mod row;
 pub mod shadow;
 pub mod state;
@@ -36,6 +39,9 @@ mod differential_tests;
 #[cfg(test)]
 #[path = "insights/hit_badge_tests.rs"]
 mod hit_badge_tests;
+#[cfg(test)]
+#[path = "insights/overlap_tests.rs"]
+mod overlap_tests;
 #[cfg(test)]
 #[path = "insights/row_tests.rs"]
 mod row_tests;

@@ -69,6 +69,10 @@ const ROLE_SOURCE_LABEL: i32 = 25;
 const ROLE_SECTION_LABEL: i32 = 26;
 /// Why the connected daemon doesn't load the rule (`rules::daemon_refusal`).
 const ROLE_NOT_LOADED_REASON: i32 = 27;
+/// R06: duplicate / over-broad findings (`rules::insights::overlap`).
+const ROLE_OVERLAP_KIND: i32 = 28;
+const ROLE_OVERLAP_TEXT: i32 = 29;
+const ROLE_OVERLAP_BY: i32 = 30;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -308,7 +312,9 @@ impl qobject::RulesModel {
                 QVariant::from(&QString::from(&rule.all_apps_hint().unwrap_or_default()))
             }
             ROLE_HITS_COUNTED..=ROLE_HITS_NOTE => self.hits_data(rule, role),
-            ROLE_HIT_BADGE_KIND..=ROLE_SHADOW_BY => self.insight_data(rule, role),
+            ROLE_HIT_BADGE_KIND..=ROLE_SHADOW_BY | ROLE_OVERLAP_KIND..=ROLE_OVERLAP_BY => {
+                self.insight_data(rule, role)
+            }
             ROLE_ENABLED => QVariant::from(&rule.enabled),
             ROLE_HOW_IT_DECIDES => {
                 QVariant::from(&QString::from(crate::rules::deciding::how_it_decides(rule)))
@@ -359,6 +365,9 @@ impl qobject::RulesModel {
         roles.insert(ROLE_SHADOW_KIND, QByteArray::from("shadowKind"));
         roles.insert(ROLE_SHADOW_TEXT, QByteArray::from("shadowText"));
         roles.insert(ROLE_SHADOW_BY, QByteArray::from("shadowBy"));
+        roles.insert(ROLE_OVERLAP_KIND, QByteArray::from("overlapKind"));
+        roles.insert(ROLE_OVERLAP_TEXT, QByteArray::from("overlapText"));
+        roles.insert(ROLE_OVERLAP_BY, QByteArray::from("overlapBy"));
         roles.insert(ROLE_HOW_IT_DECIDES, QByteArray::from("howItDecides"));
         roles.insert(ROLE_FLAG_BADGE, QByteArray::from("flagBadge"));
         roles.insert(ROLE_SOURCE_LABEL, QByteArray::from("sourceLabel"));
@@ -379,6 +388,9 @@ impl qobject::RulesModel {
             ROLE_HIT_BADGE_MS => QVariant::from(&row.hit_badge_ms),
             ROLE_SHADOW_KIND => QVariant::from(&QString::from(row.shadow_kind)),
             ROLE_SHADOW_TEXT => QVariant::from(&QString::from(&row.shadow_text)),
+            ROLE_OVERLAP_KIND => QVariant::from(&QString::from(row.overlap_kind)),
+            ROLE_OVERLAP_TEXT => QVariant::from(&QString::from(&row.overlap_text)),
+            ROLE_OVERLAP_BY => QVariant::from(&QString::from(&row.overlap_by)),
             _ => QVariant::from(&QString::from(&row.shadow_by)),
         }
     }
@@ -654,7 +666,14 @@ impl qobject::RulesModel {
         let first = self.index(0, 0, &QModelIndex::default());
         let last = self.index(rows - 1, 0, &QModelIndex::default());
         let mut roles = QList::<i32>::default();
-        for role in [ROLE_SHADOW_KIND, ROLE_SHADOW_TEXT, ROLE_SHADOW_BY] {
+        for role in [
+            ROLE_SHADOW_KIND,
+            ROLE_SHADOW_TEXT,
+            ROLE_SHADOW_BY,
+            ROLE_OVERLAP_KIND,
+            ROLE_OVERLAP_TEXT,
+            ROLE_OVERLAP_BY,
+        ] {
             roles.append(role);
         }
         self.as_mut().data_changed(&first, &last, &roles);
@@ -795,7 +814,7 @@ mod role_tests {
             .filter_map(|rest| rest.split("i32 = ").nth(1))
             .map(|value| value.trim_end_matches(';'))
             .collect();
-        assert!(ids.len() >= 27, "found {} role ids", ids.len());
+        assert!(ids.len() >= 30, "found {} role ids", ids.len());
         let unique: std::collections::BTreeSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len(), "duplicate role ids: {ids:?}");
         let body = source
