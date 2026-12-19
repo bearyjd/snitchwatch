@@ -98,7 +98,7 @@ entry records one profile transition with its trigger, its time, who caused it
 
 | Data | Sensitivity |
 |---|---|
-| Profile ids and names | User-authored labels ("Home", "Client X office") |
+| Profile ids and names | User-authored labels ("Home", "Client X office"). **With a network matcher, a name plus a time reveals location even when network ids are off** (OD9) |
 | **Network id (SSID or connection name)** | **Effectively a location history**: home, workplace, cafés, travel. The most sensitive field, and **not recorded unless the owner turns it on** (OD1) |
 | Actor uid | Which local account switched profiles |
 | Timestamps | Daily pattern (arrive home, leave for work) |
@@ -126,9 +126,22 @@ the active one and the saved manual choice with at most one network (the
 current, last settled or choice-time network). It keeps **no timeline** of
 networks or switches, so the audit does record something new: times, triggers
 and who switched. Network ids add a location history, so they are recorded
-only after a consent-gated opt-in. The Profiles page says plainly that recent
-changes are kept, how many, whether network names are included, and that they
-can be cleared.
+only after a consent-gated opt-in.
+
+**Network ids off does not mean location off.** A profile with a network
+matcher (an SSID, say) is "the profile for that place". A record that says
+*Office → At Home, automatic* therefore tells every reader that the computer
+joined the network *At Home* matches, and when, even though no network name is
+stored. The profiles and their matchers are already visible to the same
+readers; the **timeline** is what is new. The Profiles page and the
+consent text for the log say this plainly, in these words: "Automatic switches
+name the profile that matched. If a profile is tied to a place, the history
+shows when you were there, even with network names off." Whether to keep
+profile ids and names on automatic records unless the network opt-in is on is
+an owner decision (OD9), with a recommendation.
+
+The Profiles page also says that recent changes are kept, how many, whether
+network names are included, and that they can be cleared.
 
 ## Proposed design
 
@@ -174,7 +187,7 @@ can be cleared.
 - **Shape:**
 
   ```json
-  {"v":1,"nextSeq":1043,"networkIds":{"enabled":false,"consentTextId":null,"acceptedMs":null},
+  {"v":1,"nextSeq":1043,"networkIds":{"enabled":false,"consentTextId":null,"acceptedMs":null,"acceptedByUid":null},
    "records":[{"seq":1042,"atMs":1766140000000,"kind":"activated",
      "from":{"id":"office","name":"Office"},"to":{"id":"home","name":"At Home"},
      "trigger":"network","network":null,"actorUid":null,
@@ -184,7 +197,10 @@ can be cleared.
   `network` is `null` unless the owner enabled network recording (OD1), in
   which case it holds the capped, sanitised id. `droppedBefore` appears on a
   record only when it is non-zero. `networkIds` is the consent record for that
-  setting, in the same file.
+  setting, in the same file. `acceptedByUid` is the stamped peer uid of the
+  session that turned it on (`null` if unknown), as in C06's
+  `process_details.json` ([C06 OD7](2026-12-19-c06-process-tree-and-args.md)),
+  so another user's GUI can say "turned on by uid N".
 
 - **Unknown fields are ignored and a higher `v` is refused**, as
   `rule_hits_file` does.
@@ -193,30 +209,46 @@ can be cleared.
 
 | `kind` | Written at | `trigger` values |
 |---|---|---|
-| `activated` | `activate_inner` (`mod.rs:360`), **only when the active id changes**. `activate` (`:335`) calls it unconditionally, so `activate_inner` needs its own check against `store.get_active()` before `set_active` | `manual` (from `activate`), `network` (from `on_network_observed`) |
+| `activated` | `activate_inner` (`mod.rs:360`), **only when the active id changes**. `activate` (`:335`) calls it unconditionally, so `activate_inner` needs its own check against `store.get_active()` before `set_active`. **The check gates only the audit record.** A re-activation must still run `set_active`, `reset_statuses`, `request_enforcement`, the `info!` line, the broadcast and `changed()` exactly as `:360-371` does today (re-activating is how a user resets the statuses and re-triggers a pass). A test pins that | `manual` (from `activate`), `network` (from `on_network_observed`) |
 | `deactivated` | `deactivate_inner` (`:373`), when something was active | `manual` (from `deactivate`) |
 | `deactivated` | **`delete_profile` itself** (`mod.rs:272-289`), in its `was_active` branch. It never calls `deactivate_inner`: it resets statuses and broadcasts directly. The profile's name is captured from the `get_profile` that already computes `was_active`, **before** `store.delete_profile` removes it | `profileDeleted` |
 | `manualChoiceCleared` | `on_network_observed`, when a different network clears a held manual choice (`mod.rs:504`) | `network` |
 | `startup` | bridge start, once the store is read | `startup`, recording the active profile restored from the store, so a gap across restarts is visible |
 | `enforced` (phase 4) | first pass after an activation in which no wanted rule is still `Pending`, or 30 s after activation, whichever comes first | `enforcement`, with `{"installed":n,"notEnforced":n,"pending":n,"reasonSample":"…"}` |
-| `cleared` | `profileAuditClear`, as the one record of the emptied log (in memory only when the file could not be written) | `manual`, with `actorUid` |
+| `cleared` | `profileAuditClear`, as the first record of the emptied log, followed by any transition recorded after the Clear (in memory only when the file could not be written) | `manual`, with `actorUid` |
 
 `from` and `to` are `{id, name}` or `null`. Names are captured at
 transition time, so a later rename does not rewrite history. Re-activating the
 already-active profile writes nothing: from the network path
 `on_network_observed` already returns early (`:515-518`), and from the manual
-path the explicit check in `activate_inner` does the same (the manual choice is
-still saved, as today).
+path the explicit check in `activate_inner` does the same for the **record
+only**: the manual choice is still saved and the rest of `activate_inner` still
+runs, as today.
 
-**Actor uid:** `ActivateProfile`, `DeactivateProfile`, `DeleteProfile` and
-`ProfileAuditClear` gain a `#[serde(skip)] sender_uid: Option<u32>`, stamped by
-`ws_server` like `SetFilteringPaused`. Network and startup records carry `null`. In-process
-senders (tests, CLI) carry `null`.
+**Actor uid:** `ActivateProfile`, `DeactivateProfile` and `DeleteProfile` (P07-1)
+and the new `ProfileAuditClear` and `ProfileAuditNetworks` (P07-2) gain a
+`#[serde(skip)] sender_uid: Option<u32>`, stamped by `ws_server` in
+`stamp_sender` (`ws_server.rs:702`) like `SetFilteringPaused`. Network and
+startup records carry `null`. In-process senders (tests, CLI) carry `null`.
+
+`DeactivateProfile` is a **unit variant** today (`ws_messages.rs:647`), so
+giving it a field turns it into a struct variant. It must still decode from the
+bare `{"action":"deactivateProfile"}` that every client sends; the existing
+round-trip in `ws_messages/profile_message_tests.rs:128` is the pin. The change
+touches these sites (the definition at `ws_messages.rs:647` aside):
+`profile_storage.rs:156`, `profile_message_tests.rs:128`, `translator/upstream.rs:92`,
+`:230` and `:314`, `snitchwatch-kirigami/src/bridge_dispatch/tests.rs:344`,
+`snitchwatch-kirigami/src/profiles_model.rs:281` and
+`snitchwatch-bridge-cli/tests/profile_enforcement.rs:243`. The manager's
+`activate`, `deactivate` and `delete_profile` take the actor as a parameter, so
+`upstream::handle_profile_action` passes it through.
 
 ### Write path
 
 1. The record is built **inside `switch_lock`**, so its order matches the order
-   of transitions.
+   of transitions. The producer allocates its `seq` there too, and stamps it
+   with the **producer epoch**, read from an `AtomicU64` shared with the writer.
+   The epoch lives in memory only and is never written to the file.
 2. It is pushed with `try_send` onto a bounded `tokio::sync::mpsc` channel
    (capacity 32) feeding one writer task. **No blocking file I/O runs on the
    async path** (`state_file::write` fsyncs twice).
@@ -233,15 +265,89 @@ senders (tests, CLI) carry `null`.
    when either is non-zero for the records it shows. Transitions are rare:
    auto-switching waits 5 s for a network to settle, so a full channel means
    something is wrong.
-5. **Clear is not a droppable record.** `profileAuditClear` goes to the writer
-   on a **separate priority command channel** that the writer polls first
-   (`select!` with `biased`). The handler awaits the send (with a 5 s timeout,
-   then `unavailable`) and then awaits the writer's answer over a oneshot. The
-   writer discards its ring and every record queued before the command,
-   resets both drop counters, writes a file holding the single `cleared`
-   record (keeping the `networkIds` setting; a replaced bad file starts with it
-   off), and only then answers. A record queued after the command is appended
-   after it.
+5. **Clear, network recording on and network recording off are commands, not
+   records, and cannot be dropped.** They go to the writer on a separate
+   **priority channel** (capacity 4) that the writer polls first (`select!`
+   with `biased`). The handler (which runs on its own task, see "Routing and
+   back-pressure"):
+   1. takes `switch_lock`, **only for non-waiting work**: it bumps the epoch,
+      `E = epoch.fetch_add(1) + 1`, allocates the `seq` of the `cleared`
+      record (for Clear), and `try_send`s the command carrying `E` (and that
+      record). Doing all three under the one lock means every record built
+      afterwards has an epoch of at least `E` and a `seq` above the `cleared`
+      record's, and two concurrent commands reach the writer in epoch order;
+   2. a full priority channel answers `busy` at once. Nothing waits for room
+      (the lock is held for a few instructions, never across an `await` on the
+      writer);
+   3. awaits the writer's answer over a oneshot **under a 5 s timeout**. On
+      timeout the reply is `unavailable`, which means "result unknown": the
+      GUI re-requests the first page to see what happened.
+
+   **The writer applies the epoch, with two separate floors.**
+   - **Clear sets the drop floor**, `drop_floor = max(drop_floor, E)`. It
+     discards the ring records and the queued records whose epoch is **below**
+     the floor, **keeps those at or above it**, and drops any record below the
+     floor that arrives later. It inserts the `cleared` record **by `seq`**, so
+     a transition built after the Clear (whatever it already sat in the ring
+     as) is listed after it. The result is the `cleared` record followed by the
+     records kept. A transition built after the user pressed Clear survives,
+     and one built before it, arriving late, does not come back. Without the
+     stamp, "discard everything queued" would erase a transition that happened
+     after the Clear.
+   - **Network recording off sets the strip floor**, `strip_floor = max(strip_floor, E)`.
+     It sets `enabled: false` and **strips `network` (only) from every record
+     whose epoch is below the floor**, in the ring, in the queue and in the
+     file, **and from any such record that arrives later**, even if recording
+     has been turned on again meanwhile. It **deletes no record**.
+   - **Network recording on** sets `enabled`, `consentTextId`, `acceptedMs` and
+     `acceptedByUid`.
+   - Each command resets what it must, writes the file, and only then answers.
+     Clear also resets both drop counters, and writes the `cleared` record and
+     the kept records with the `networkIds` setting (a replaced bad file starts
+     with it off).
+6. **The writer is the authority on `network`.** The producer may read an
+   `AtomicBool` mirror of the setting and leave the id out when it is off, but
+   it is only an optimisation. The writer strips `network` from **every**
+   record it appends, to the ring and to the file, while recording is off. A
+   transition racing a disable therefore cannot leave a name behind.
+
+### Routing and back-pressure
+
+The loop in `crates/snitchwatch-bridge-cli/src/lib.rs` (`:561-`) also carries
+prompt verdicts (`upstream::apply`, `VerdictApplied` at `:698`). It runs the
+profile messages **inline**: `is_profile_message` (`profile_storage.rs:149`)
+then `profile_actions::handle(...).await` (`lib.rs:642-644`). An `await` on the
+writer there would let a stalled writer (a full disk, a slow `fsync`, a flood of
+clears) hold up verdicts, and with `DefaultAction: allow` (settled decision 5) a
+prompt that is not answered lets the connection through, so a stalled loop can
+let intended denies through.
+
+- **Transition messages** (`ActivateProfile`, `DeactivateProfile`,
+  `DeleteProfile`) stay on today's inline path. They only `try_send` a record
+  (step 2) and so add no wait.
+- **`ProfileAudit`, `ProfileAuditClear` and `ProfileAuditNetworks` are not added
+  to `is_profile_message`.** Adding them would put them back on the inline path.
+  They get their own router, `profile_audit.try_route(msg)`, in the `try_route`
+  chain (`lib.rs:562-579`, before the `is_profile_message` branch at `:642`). It
+  lives in the `snitchwatch-bridge` crate (so it can use `ReplyTo`'s
+  crate-private slot reservation) and **never waits**, like
+  `RuleCommands::try_route` (`snitchwatch-bridge-cli/src/rule_commands.rs:182`:
+  "Never waits: replies are awaited on tasks of their own"). It `tokio::spawn`s
+  one task per request. **All three** handlers are spawned, the page read
+  included, because a page is read from the writer's ring over a oneshot too.
+- **A timeout on every oneshot wait:** 5 s, then `unavailable`.
+- **In-flight cap.** At most **4 audit requests per connection**, counted by a
+  new **`audit_in_flight: Arc<AtomicUsize>`** that `ReplyTo` carries beside
+  `stalled` (`ws_messages/reply_to.rs:10-13`; clones share it, so the count is
+  per connection). O04's `supportBundle` has its own, separate
+  `bundle_in_flight` counter, so the two caps do not eat into each other. The router takes an RAII guard before spawning and the task drops
+  it on every exit, including the timeout. A fifth request is answered `busy`.
+  It reserves its reply slot first with `ReplyTo::try_reserve_slot`
+  (`reply_to.rs:43`; precedent `ws_server/history_control.rs:216`). **With no
+  slot the request is dropped and gets no reply**: the router runs in the
+  bridge-cli consumer and cannot end the connection's loop, which is what
+  `history_control` does. A client that never reads therefore cannot make tasks
+  pile up.
 
 **Atomicity and crash behaviour.** `state_file::write` leaves either the old
 file or the new one. A crash loses at most the records still queued, which is
@@ -258,9 +364,25 @@ acceptable, and it is why the record cap is small.
 | File unreadable, oversized, foreign-owned, symlink or bad JSON | **Leave the file alone** (rule-hits precedent). Keep records in memory, and do not write to the file this run | `persistent: false`, `reason: "the saved profile history couldn't be read"` |
 | Write fails | Keep in memory, retry at the next record, one `warn!` naming the error kind only | `persistent: false` until a write succeeds |
 | Higher `v` | As unreadable | as unreadable |
-| **Clear**, file is a bridge-owned regular file that cannot be used (oversize, bad JSON, higher `v`) | The ring is cleared and the file is **replaced** by a one-record file through `state_file::write` (the user asked for it to be gone). A higher-`v` file may hold records a newer bridge wrote, and the confirmation says Clear removes them | `cleared: true` |
+| **Clear**, file is a bridge-owned regular file that cannot be used (oversize, bad JSON, higher `v`) | The ring is cleared and the file is **replaced** by a file holding the `cleared` record (and any record kept) through `state_file::write` (the user asked for it to be gone). A higher-`v` file may hold records a newer bridge wrote, and the confirmation says Clear removes them | `cleared: true` |
 | **Clear**, file is unsafe (symlink, foreign owner, hard link, FIFO) | The ring is cleared. The file is **left untouched**, as for any write | `cleared: false`, `reason: "the saved profile history couldn't be cleared"` |
 | **Clear**, write fails | The ring is cleared, the file stays as it was | `cleared: false`, same reason |
+| **Network recording off**, file usable | Ring and file blanked of network ids, `enabled: false` | `erased: true` |
+| **Network recording off**, file is a bridge-owned regular file that cannot be used | Ring blanked, the file **replaced** by a file holding the `cleared` record, as for Clear (names cannot be told apart in a file that cannot be read, and the confirmation says so) | `erased: true` |
+| **Network recording off**, file is unsafe, or the write fails | Ring blanked, recording stopped, the file **left untouched** | `erased: false`, `reason: "the saved network names couldn't be erased"` |
+
+**Clear and disable run the read-side check first.** `state_file::write`
+refuses only a non-regular file (`state_file.rs:104-108`). It does not check the
+owner or the link count, so on its own it would replace a foreign-owned or
+hard-linked regular file, which the table above says is "unsafe, left
+untouched". Before any replacement the writer therefore stats the existing
+path (`symlink_metadata`, no follow) and applies `sqlite_file::file_problem`
+(regular, owned by the bridge's euid, one link), the same check `check_facts`
+makes on reads (`state_file.rs:148`). A problem means "unsafe". The mode and
+the size are deliberately **not** reasons to refuse here: a bridge-owned file
+that is group-writable or oversize is replaceable, and the new file is 0600.
+The window between the check and the rename is inside a 0700 directory owned
+by the bridge, so it is not reachable by the other users this design is about.
 
 Logs never contain record contents, network ids or names. They contain only
 the error kind.
@@ -281,9 +403,13 @@ test.
   (`ws_messages/reply_to.rs:10`, stamped in `stamp_reply`, `ws_server.rs:656`),
   never the broadcast, because a page can carry network names.
 - `profileAuditNetworks` turns network recording on or off. Enabling needs the
-  consent text id and records `acceptedMs`. **Disabling blanks the stored
-  network ids** (the file is rewritten with `network: null`) and stops
-  recording them.
+  consent text id and records `acceptedMs` and `acceptedByUid` (the stamped peer
+  uid). **Disabling blanks the stored network ids** (the file is rewritten with
+  `network: null`) and stops recording them. Any authenticated session may
+  change it, as in C06 (OD10).
+- `profileAudit`, `profileAuditClear` and `profileAuditNetworks` all run on
+  their own tasks under a per-connection in-flight cap (see "Routing and
+  back-pressure").
 - **Debug is a fixed string.** The fallback `redacted_message_debug` prints the
   whole serialised payload (`ws_messages.rs:807-866`), and a page carries
   profile and network names. The new variants get explicit arms:
@@ -300,12 +426,22 @@ Reply:
  "persistent":true,"reason":null,"droppedSinceLoad":0,"recordsKept":200,"maxAgeDays":90}
 ```
 
-Other outcomes are `cleared` (with `cleared: bool` and a static `reason`, see
-the failure table), `networks` (the setting after a `profileAuditNetworks`),
-`invalidRequest` and `unavailable`. `unavailable` means only that the writer
-task is gone, or that a clear could not reach it within 5 s; an unreadable file
-still pages from memory. `droppedSinceLoad` is the in-memory count since the
-bridge started (write path, step 4).
+Other outcomes are:
+
+- `cleared`, with `cleared: bool` and a static `reason` (see the failure table);
+- `networks`, the setting after a `profileAuditNetworks`:
+  `{"outcome":"networks","enabled":bool,"consent":{"textId","acceptedMs","acceptedByUid"}|null,"erased":bool|null,"reason":string|null}`.
+  `erased` is `true` or `false` after a disable (matching `cleared` for Clear,
+  with the same static-reason rule) and `null` after an enable or a read;
+- `busy`, when the connection already has 4 audit requests in flight or the
+  priority channel is full;
+- `invalidRequest`;
+- `unavailable`. It means only that the writer task is gone, or that its answer
+  did not come within 5 s (the result is unknown). An unreadable file still
+  pages from memory.
+
+`droppedSinceLoad` is the in-memory count since the bridge started (write path,
+step 4).
 
 **No push message.** The GUI re-requests the first page when it receives
 `ProfileChanged`. That keeps the old-client surface unchanged: an old client
@@ -327,14 +463,19 @@ never sees a new server message.
     *At Home* was active";
   - a record with `droppedBefore`, or `droppedSinceLoad > 0`, reads "Some changes were not recorded".
 - **Clear history**, behind a confirmation, sends `profileAuditClear`. The
-  result is a log containing a single `cleared` record, or, on `cleared:
-  false`, the reason in plain words.
+  result is a log that starts with a `cleared` record (followed by any change
+  made since), or, on `cleared: false`, the reason in plain words.
 - A "Record network names" switch with a consent sheet. The sheet says that
   network names show where the computer has been, that every user of the
   computer who can open Snitchwatch can read them, and that switching it off
-  erases the stored names.
+  erases the stored names. Switching it off shows the reply's `erased`: when it
+  is `false`, the page says the saved names could not be erased and why.
+  Another user's GUI shows "turned on by uid N".
 - Help text: what is kept (200 changes, 90 days), where it is kept (the
   bridge's private state directory), and whether network names are included.
+  It carries the location sentence from "Consent": automatic switches name the
+  profile that matched, and a profile tied to a place shows when you were
+  there, even with network names off.
 
 ## Alternatives rejected
 
@@ -370,7 +511,10 @@ There is no NetworkManager, no D-Bus and no live daemon.
    long names and network ids (with recording on) are cut and sanitised (bidi
    and control characters removed). **With recording off, a canary network id
    fed to `on_network_observed` is absent from the file bytes**, and switching
-   recording off blanks ids already stored. A property test over maximum-length fields, including
+   recording off blanks ids already stored. **The writer is the authority:** a
+   record that carries a canary `network` and is queued while recording is off
+   (the producer's flag mirror forced stale) is stripped by the writer, in the
+   ring and in the file. A property test over maximum-length fields, including
    4-byte characters and escaped `"` and `\`, checks that every file the writer
    produces is at most 512 KiB **and is accepted by the reader**, so what save
    writes, load accepts.
@@ -378,9 +522,14 @@ There is no NetworkManager, no D-Bus and no live daemon.
    symlink, FIFO, hard link, foreign owner or oversize file is refused and
    **left byte-identical**; a higher `v` is refused. **Clear cases, separately:**
    a bridge-owned oversize, bad-JSON or higher-`v` file is replaced by a
-   one-record file (`cleared: true`); a symlink, FIFO, hard link or foreign
+   file holding the `cleared` record (`cleared: true`); a symlink, FIFO, hard link or foreign
    owner file is left byte-identical and the reply is `cleared: false` with
-   the static reason.
+   the static reason. The hard-link and foreign-owner cases are the ones that
+   need the writer's own read-side check, because `state_file::write` alone
+   would replace them (`state_file.rs:104-108`); the test fails if the check is
+   removed. **Disable, the same cases:** a usable file is blanked
+   (`erased: true`), an unusable bridge-owned file is replaced, and an unsafe
+   file is left byte-identical with `erased: false` and the static reason.
 5. **Crash atomicity.** Fail before the rename (the existing temp-file test
    pattern): the old file is intact and the stray temp file is ignored.
 6. **Back-pressure.** The writer is stalled **inside its first write**, after it
@@ -390,11 +539,35 @@ There is no NetworkManager, no D-Bus and no live daemon.
    carries `droppedBefore: 7`; after a restart that marker is still in the
    file, and the in-memory `droppedSinceLoad` is 0. **Clear under pressure:**
    with the record channel full, `profileAuditClear` still completes and
-   leaves exactly one `cleared` record.
+   leaves a log whose only record is the `cleared` one. **Epoch:** a transition built just after the clear (epoch `E`) that the
+   writer reads **before** it reads the command **survives** the clear and is
+   listed **after** the `cleared` record (by `seq`), and one built before the
+   bump and delivered late is dropped. Run it with a barrier between the
+   writer's read of the record and of the command. **Two concurrent clears**
+   reach the writer in epoch order and the second does not lower the floor
+   (`max`). **Disable keeps history:** a disable strips `network` from records
+   below its epoch, including one that arrives after recording was switched on
+   again, and deletes no record.
+6b. **A stalled writer does not delay a verdict.** This is the test for the
+   routing rule. Start the real bridge-cli orchestrator (`run_with_options`)
+   with an isolated `XDG_RUNTIME_DIR` and a writer **blocked inside its first
+   `state_file::write`** (a gate in the test build's writer, as in test 6).
+   Over one WS session send `profileAuditClear` up to the cap and then more:
+   the 4 within the cap are accepted and the rest are answered `busy`. Then
+   send a prompt verdict (an `ask_rule` from `tests/mock_opensnitchd`
+   answered over WS, resolved by `upstream::apply`). Assert, **in real time**
+   (paused tokio time auto-advances while the writer sits in `spawn_blocking`,
+   so it would prove nothing here), that the verdict is applied and its
+   acknowledgement sent within a fixed bound, with the writer still blocked.
+   Repeat with `profileAudit` and `profileAuditNetworks`. A variant that routes
+   the audit messages through `is_profile_message` must fail it. **The 5 s
+   timeout is a separate router unit test**, with paused time and a fake
+   writer that never answers: the reply is `unavailable` and the in-flight
+   guard is released.
 7. **Protocol test** (`tests/bridge_protocol_test/`, real bridge, isolated
    `XDG_RUNTIME_DIR`). Send `ActivateProfile` over WS, then `profileAudit`:
    one `activated` record with `actorUid` equal to the test process uid and
-   `trigger: "manual"`. `profileAuditClear` leaves one `cleared` record. Old
+   `trigger: "manual"`. `profileAuditClear` leaves a log that starts with one `cleared` record. Old
    decoders still accept the acknowledgement (the existing
    `a_v0_1_1_client_still_accepts_the_acknowledgement` test). **A second
    session never sees the first one's `profileAudit` page.**
@@ -413,7 +586,11 @@ There is no NetworkManager, no D-Bus and no live daemon.
 ## Risks
 
 - **Location privacy.** The network id is the reason the log is useful and also
-  its biggest exposure. It is off by default and consent-gated (OD1, OD6).
+  its biggest exposure. It is off by default and consent-gated (OD1, OD6). The
+  profile name on an automatic activation is a second, weaker channel (OD9).
+- **A stalled writer.** The writer is one task and one file. The audit
+  handlers therefore never run on the inbound loop that carries verdicts, and
+  every wait on the writer has a timeout and a cap (Routing and back-pressure).
 - **Multi-user visibility.** Every `snitchwatch-ui` member reads every entry,
   consistent with profiles and history D10. Restricting reads by uid is a new
   model (OD6).
@@ -425,13 +602,22 @@ There is no NetworkManager, no D-Bus and no live daemon.
   shows as a `startup` record.
 - **Scope creep into R07.** Edits are deliberately not logged. If the owner
   wants them, that is a separate design with snapshots.
+- **Merge order across C06, P07 and O04 (the `try_route` signature).** O04-1
+  changes every router in the `try_route` chain (`lib.rs:562-579`) from
+  `try_route(msg)` to `try_route(msg, &Corr)`, through an `Inbound { corr,
+  message }` envelope. **O04-1 lands first**, and P07-2's `profile_audit` router
+  and C06-2's process-details router are then written with the final
+  signature. If O04-1 slips, they land with `try_route(ClientMessage)` and
+  O04-1 converts them too (its file list says "every router that exists").
+  The `bridge_capabilities.rs` list and the `ws_messages.rs` enums still go in
+  one after another, never in parallel.
 
 ## Phased PR breakdown
 
 | PR | Scope | Files | Conflict hotspots |
 |---|---|---|---|
-| P07-1 | Audit module, file, writer task, hooks at the transition sites, `sender_uid` stamping. No wire | new `profiles/audit.rs`, `profiles/audit_tests.rs`; `profiles/mod.rs` (`delete_profile` `:272-289`, with its name capture before `store.delete_profile`; `activate_inner`'s change check, `:335-384`; `:476-520`); `ws_messages.rs` (`ActivateProfile`, `DeactivateProfile`, `DeleteProfile` and `ProfileAuditClear` gain a skipped field); `ws_server.rs` (stamping); `crates/snitchwatch-bridge-cli/src/profile_storage.rs` (path wiring) | `profiles/mod.rs` (any profile work); `ws_messages.rs` client enum (shared with C06, H03, O04) |
-| P07-2 | Wire (including `profileAuditNetworks`, the priority clear path and `ReplyTo` stamping), capability, protocol test | new `ws_messages/profile_audit_wire.rs`; `ws_messages.rs` (enums and the fixed-string `Debug` arms, `:807-866`); `ws_server.rs` (`stamp_reply`, `:656`); `bridge_capabilities.rs` and its test; translator dispatch; `tests/bridge_protocol_test/profile_audit.rs` | the `bridge_capabilities.rs` pinned list (land after or before C06-2, H03-2, O04-3, never in parallel) |
+| P07-1 | Audit module, file, writer task (records, epoch, priority channel, network authority), hooks at the transition sites, `sender_uid` stamping on the **existing** transition messages. **No new wire message** | new `profiles/audit.rs`, `profiles/audit_tests.rs`; `profiles/mod.rs` (`delete_profile` `:272-289`, with its name capture before `store.delete_profile`; `activate_inner`'s change check, which gates only the record, `:335-384`; `:476-520`); `ws_messages.rs` (`ActivateProfile`, `DeleteProfile` and the `DeactivateProfile` unit-to-struct change gain a skipped `sender_uid`); `ws_server.rs` (`stamp_sender`, `:702`); the `DeactivateProfile` sites: `profile_storage.rs:156`, `ws_messages/profile_message_tests.rs:128`, `translator/upstream.rs:92`, `:230`, `:314`, `snitchwatch-kirigami/src/bridge_dispatch/tests.rs:344`, `snitchwatch-kirigami/src/profiles_model.rs:281`, `snitchwatch-bridge-cli/tests/profile_enforcement.rs:243`; `translator/upstream.rs` (`handle_profile_action` passes the actor); `crates/snitchwatch-bridge-cli/src/profile_storage.rs` (path wiring) | `profiles/mod.rs` (any profile work); `ws_messages.rs` client enum (shared with C06, H03, O04); the Kirigami files above (`profiles_model.rs` is also P07-3's) |
+| P07-2 | Wire: `ProfileAudit`, `ProfileAuditClear` (with its skipped `sender_uid`) and `ProfileAuditNetworks` (with `sender_uid` and `acceptedByUid`), the `profile_audit.try_route` router and its spawned handlers, the in-flight cap on `ReplyTo`, `ReplyTo` stamping, capability, protocol tests | new `ws_messages/profile_audit_wire.rs`; `ws_messages.rs` (enums and the fixed-string `Debug` arms, `:807-866`); `ws_messages/reply_to.rs` (the in-flight counter, `:10-13`); `ws_server.rs` (`stamp_sender` `:702`, `stamp_reply` `:656`); **`snitchwatch-bridge-cli/src/lib.rs` (the router goes into the chain at `:562-579`, before the `is_profile_message` branch at `:642`; the audit messages are **not** added to `is_profile_message`, `profile_storage.rs:149`)**; `bridge_capabilities.rs` and its test; translator dispatch; `tests/bridge_protocol_test/profile_audit.rs`; the stalled-writer verdict test (6b) | `lib.rs` chain (shared with C06-2, O04-1); the `bridge_capabilities.rs` pinned list (land after or before C06-2, H03-2, O04-3, never in parallel) |
 | P07-3 | GUI section and clear | `qml/ProfilesPage.qml`; `src/profiles*.rs` / `profiles_model.rs`; `src/demo.rs` | `ProfilesPage.qml` |
 | P07-4 (optional) | `enforced` summary records | `profiles/mod.rs` (`record_statuses`), `profiles/audit.rs`; tests with the mock loader | `profiles/mod.rs`, `enforcer.rs` |
 
@@ -442,11 +628,13 @@ to the adversarial review.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| OD1 | Record network ids (SSID or connection name) | **Off by default; recorded only after a consent-gated opt-in** (`profile-audit-networks-v1`), capped at 64 characters and sanitised. An SSID history is a location history. With it off, a network-triggered record still names the profile that matched, which is what explains an automatic switch. Alternatives: record the id only for profile-matched activations (the matcher already names that network), or record a per-install HMAC so the GUI can say "same network as before" without a name |
-| OD2 | On by default | **Yes**, without network ids, with the bounds above and a Clear button. It does record new facts (times, triggers, who switched), though no network names, so the page says what is kept |
+| OD1 | Record network ids (SSID or connection name) | **Off by default; recorded only after a consent-gated opt-in** (`profile-audit-networks-v1`), capped at 64 characters and sanitised. An SSID history is a location history. With it off, a network-triggered record still names the profile that matched, which is what explains an automatic switch **and which can itself reveal a place (OD9)**. Alternatives: record the id only for profile-matched activations (the matcher already names that network), or record a per-install HMAC so the GUI can say "same network as before" without a name |
+| OD2 | On by default | **Yes**, without network ids, with the bounds above and a Clear button. It does record new facts (times, triggers, who switched), and no network names, **but an automatic switch still names the profile that matched, which can reveal when the computer was at a place (OD9)**. The page and the help text say both |
 | OD3 | Retention | **200 records and 90 days** |
 | OD4 | Record actor uid on manual changes | **Yes** (`SO_PEERCRED`, the same source as the pause log) |
-| OD5 | Allow clearing from the GUI | **Yes**, leaving one `cleared` record that names the uid. Clear is a priority command that cannot be dropped, and reports `cleared: false` with a reason when the file is unsafe |
+| OD5 | Allow clearing from the GUI | **Yes**, leaving a `cleared` record that names the uid at the start of the log. Clear is a priority command that cannot be dropped and runs on its own task with a 5 s timeout and a per-connection in-flight cap, so a flood cannot stall verdicts. It reports `cleared: false` with a reason when the file is unsafe |
 | OD6 | Restrict reads by uid | **No for v1.** Consistent with profiles and history D10. Revisit with history's uid-scoped reads |
 | OD7 | `enforced` summary records | **Yes, as phase 4**, one per activation, settled or after 30 s |
 | OD8 | Log profile edits | **No.** That is R07 (revision history with snapshots) |
+| OD9 | Automatic activations of matcher-based profiles and location | Even with network ids off, a record "*Office* → *At Home*, trigger `network`" tells every reader when the computer joined the network *At Home* matches. **Recommendation: (a) keep the profile id and name on automatic records and say so plainly on the consent page and the help text.** The log exists to answer "why is *Public Wi-Fi* active", which needs the name, and the matchers are already visible to the same readers; only the timeline is new. Alternative (b): while the network opt-in (OD1) is off, record `trigger: "network"` activations as `automatic` **without** the profile ids and names (the row reads "Profile changed automatically"), which closes the gap and loses the explanation. Alternative (c): do not record network-triggered activations at all with OD1 off |
+| OD10 | Who may turn network recording on or off | **Any authenticated session**, as in C06 OD7: the setting records `acceptedByUid` and the reply returns it, so another user's GUI can say "turned on by uid N". Turning it **off** is always allowed and erases the stored names. Alternative: only the user that turned it on, which needs an owner model the bridge does not have |

@@ -95,7 +95,7 @@ GUI session whose uid owns the process.
 - **Display safety exists, secret redaction does not.**
   - `sanitize_for_display` and `strip_display_hazards` remove control and
     bidi-hazard characters, escape markup and cap length
-    (`crates/snitchwatch-bridge/src/translator/display.rs:16-40`). They make
+    (`crates/snitchwatch-bridge/src/translator/display.rs:16-45`). They make
     text **safe to show**, not **safe to disclose**.
   - The analysis export's `redaction.rs` builds HMAC pseudonyms for identities
     (`analysis_export/redaction.rs:1-27`). It does not scrub free text.
@@ -235,23 +235,69 @@ same code. Each stage is a pure function, and stages run in order.
    `[redacted: cut]`, because its visible head can be the start of a secret
    whose tail was never examined. The price is that a very long argument
    loses its last token.
-2. **Display safety.** Run `strip_display_hazards` on each argument.
-3. **Unwrap and tokenise.** This runs before the per-program table, so the
+2. **Display safety that never glues words.** It works on the **raw** text.
+   `strip_display_hazards` **deletes** control characters
+   (`translator/display.rs:40-44`, newline and tab included), so run first on a
+   whole string it would join the two sides of a newline: `sh -c $'cd /tmp\ncurl
+   -u me:S3cret https://x'` would become `cd /tmpcurl -u …`, the `curl` row of
+   stage 6 would not fire and the password would be shown. Three steps, in this
+   order:
+   1. **Strip, keeping control whitespace.** The module has its own
+      `strip_hazards_keep_whitespace` (a new function: `strip_display_hazards`
+      cannot be used here). It deletes the same control and bidi-hazard
+      characters, **except** `\n`, `\r`, `\t`, `\v` and `\f`, which stay. It runs
+      on every argv element. A hazard character **inside** a word (a
+      zero-width space in `--pass\u200bword`) is removed, so the
+      sensitive-name rules see the real name.
+   2. **Stage 3 splits on that whitespace.** An argv element that stage 3 finds
+      to be a **command string** (the `-c` string of a shell, an `su -c`,
+      `runuser -c`, `ssh` or `env -S` string) is split into words with space
+      and every control whitespace character acting as a **separator**
+      (a newline is also a command separator, below). A newline in the `-c`
+      string is therefore still there when stage 3 looks for it.
+   3. **Last step of stage 3, before stage 4: normalise what is left.** In every
+      word that is **not** a command string (a plain argv element, or a word
+      that came out of a split), each run of control whitespace is replaced by
+      **one space**. Spaces inside an element can matter (a `-d '{"user":
+      "a", "password": "x"}'` body), so the element stays one word.
+   The final output of every field also passes through `strip_display_hazards`,
+   which by then has no whitespace to glue. `redact_text` has no argv: it
+   splits the line on space and control whitespace first, then applies step 1
+   to each word.
+3. **Unwrap and split commands.** This runs before the per-program table, so the
    table sees the real program.
-   - *Wrappers.* When `argv[0]` is one of `sudo`, `doas`, `env`, `nice`,
-     `timeout` or `flatpak-spawn`, skip its own options, their values (a fixed
-     per-wrapper table, such as `sudo -u USER`, `nice -n N`, `timeout 5s`,
-     `env -u NAME`) and `NAME=value` words, and use the first remaining word
-     as the program. If the program cannot be identified, apply **every** row
-     of the stage 6 table to every word (over-redaction rather than a miss).
-     Wrappers may nest, to a depth of 4.
-   - *Shell strings.* For `sh`, `bash`, `dash`, `zsh` and `fish` with `-c`,
-     split the string into words with a minimal quote-aware splitter (single
-     quotes, double quotes and backslash; no expansion; `|`, `;`, `&&` and
-     `||` are word breaks), run stages 3 to 9 on the words as an argv (depth
-     at most 3), and join the result back. If the splitter fails (an
-     unbalanced quote), scan the whole string as free text with stages 5, 7, 8
-     and 9.
+   - *Wrappers.* When a word's basename is one of `sudo`, `doas`, `env`, `nice`,
+     `timeout`, `flatpak-spawn`, `nohup`, `setsid`, `stdbuf`, `ionice`, `chrt`,
+     `taskset`, `xargs`, `runuser`, `systemd-run`, `pkexec`, `su` or `ssh`,
+     skip its own options and their values (a fixed per-wrapper table, such as `sudo -u USER`, `nice -n N`, `timeout 5s`, `env -u NAME`,
+     `stdbuf -oL`, `ionice -c3`, `taskset 0x3`, `runuser -u USER --`,
+     `systemd-run --user`) and `NAME=value` words, and use the first remaining
+     word as the program. Wrappers may nest, to a depth of 4. Three of them
+     carry a **command string** and not an argv, and that string goes through
+     the shell-string rule below: `su -c STRING` and `runuser -c STRING`, `ssh
+     HOST STRING…` (every word after the host, joined, and also as an argv),
+     and `env -S STRING` (which splits its string itself).
+   - *The table applies wherever the program appears.* The stage 6 rows apply
+     from the **first word whose basename is in the table**, wherever it
+     sits, not only when the wrapper list identified it. The wrapper list is
+     therefore an accelerator, and a wrapper nobody listed (`firejail`, `proot`,
+     `chroot`, `script -c`) still reaches the row. If **no** word is in the
+     table and the program cannot be identified, apply **every** row of the
+     stage 6 table to every word (over-redaction rather than a miss).
+   - *Shell strings.* For `sh`, `bash`, `dash`, `zsh`, `ksh` and `fish`, the
+     command string is the word after the **first short-option cluster that
+     contains `c`** (`-c`, `-lc`, `-ec`, `-xc`, `-ic`), after skipping other
+     options and their values (`bash -o pipefail -c STRING`, `-O shopt`,
+     `+o NAME`, `--rcfile FILE`). The scan stops at the first word that is neither
+     an option nor an option's value, so `bash script.sh -c` has no command
+     string. Split the string with a minimal quote-aware
+     splitter (single quotes, double quotes, `$'…'` and backslash; no
+     expansion). **`;`, `|`, `&`, `&&`, `||`, a newline, `(`, `)`, `$(` and a
+     backtick are command separators**, and each separated command is **one
+     argv**, run through stage 3 again (depth at most 3) and then stages 4 to 9.
+     Join the results back. If the splitter fails (an unbalanced quote), scan
+     the whole string as free text with **stages 4, 5, 6 (every row, to every
+     word), 7, 8 and 9**.
 4. **URL credentials.** Replace the userinfo in `scheme://user[:pass]@host`
    with `[redacted]@`. Replace the values of query parameters whose names are
    sensitive (rules below) with `[redacted]`.
@@ -317,14 +363,49 @@ same code. Each stage is a pure function, and stages run in order.
     - **When `owner_home` is `None`** (the cache has not seen that uid yet),
       the shape rule applies to every path, the owner's included, so the
       result is over-redacted rather than leaked.
-    - **The home-directory cache is new work.** `accounts.rs` reads only
-      `pw_name` today (`account_name`, `accounts.rs:74`), and `KnownAccounts`
-      (`:179`) caches names only. C06-2 extends the lookup to return `pw_dir`
-      as well, validated (absolute, at most 4096 characters, display-safe),
-      in the same batched `spawn_blocking` that already runs off the async
-      runtime (`look_up_blocking`, `:149`; one batch at a time, #115). The
-      intake only **reads** the cache and asks for a missing uid through the
-      existing `want`, so **no NSS call ever runs on the gRPC hot path**.
+    - **The home-directory cache is new work, and it must not wedge.**
+      `accounts.rs` reads only `pw_name` today (`account_name`, `:74`), and
+      `KnownAccounts` (`:179`) caches names only. C06-2 extends the lookup to
+      return `pw_dir` as well. A `pw_dir` is accepted only if it is **absolute,
+      at most 4096 characters, display-safe, and has at least two components**
+      (`/home/u`). **`/` and one-component values (`/srv`, `/home`) are treated as "no
+      home" (`None`)**: an owner home of `/` would turn every path into `~/…`,
+      and `/home` would make the parent of everyone's homes look like the
+      owner's. The one realistic one-component home, `/root`, falls to the
+      shape rule below, which already maps `/root/…`.
+    - **The batch contract.** `KnownAccounts::want` (`accounts.rs:196-217`)
+      does more than look: it **claims** the uids and, when no batch runs, sets
+      `in_flight` and returns a batch that the caller **must run** and finish
+      with `next_batch`, or `in_flight` stays set and every later lookup
+      queues for ever. Today's caller is `RulesSync::learn_account_names`
+      (`cache/rules_sync.rs:349-392`): it runs the batch in `spawn_blocking`
+      with a `BatchGuard`, loops `look_up_blocking`, `learn`, `release` and
+      `next_batch`, and then **awaits** the task for up to `ACCOUNT_LOOKUP_WAIT`
+      (`:56`, `:388`). The gRPC intake may neither drop the batch nor await it.
+      So C06-2 adds a **non-awaiting variant**, for example
+      `RulesSync::learn_homes_detached(&self, lookup, uids)`: the same
+      `want`, `BatchGuard`, `learn`, `release`, `next_batch` loop, spawned
+      with the `JoinHandle` dropped, and `learn_account_names` is refactored to
+      share the loop. The intake calls it with the owner's uid when
+      `owner_home` is missing, and **never awaits it**. (The alternative is a
+      non-claiming `want_later` that records the uid without starting a batch
+      and leaves the lookup to the next rules snapshot. It never wedges, but
+      the home stays unknown until a snapshot arrives.) A test: a lookup that
+      blocks and an intake that returns at once, then a second uid still gets
+      looked up after the first batch ends.
+    - **The type change.** `AccountLookup` is `Arc<dyn Fn(u32) ->
+      Option<String>>` (`accounts.rs:21`). It becomes a function that returns
+      the name and the home together (an `Account { name, home }`), so one NSS
+      call serves both. That touches `system_lookup` and `account_name`
+      (`:70-74`, which reads `pw_dir` beside `pw_name`), `look_up_blocking`
+      (`:149`), `Known` and `KnownAccounts::learn` and `names_for` (`:255`
+      onward), `cache/rules_sync.rs:8,349-392`, and every test fake:
+      `accounts/tests.rs:62,82`, `cache/rules_accounts_tests.rs:27,83,100`,
+      `grpc_server/tests/daemon_redial.rs:172`,
+      `grpc_server/tests/rules_snapshot.rs:70,127`,
+      `curated/manager_resolver.rs:143` and `curated/manager_resolver_tests.rs:284`,
+      plus `grpc_server.rs:130,197`, `bridge-cli/src/running.rs:105` and
+      `bridge-cli/src/lib.rs:203,284`, which pass the type along.
 
 **Sensitive-name rules.** A name (a flag without its dashes, an assignment or
 query key, a header name or a JSON key) is lowercased and split into segments
@@ -339,6 +420,19 @@ on `_`, `-`, `.` and camelCase boundaries (`awsSecretAccessKey` gives `aws`,
   `private`. `keyboard`, `--passive` and `--author` do not match.
 - **Flag-only extras:** a flag name that ends in `pass` or is `passin` or
   `passout` (`-storepass`, `-keypass`).
+
+**Entry points.** The module exports two pure functions, and O04 uses the second:
+- `redact_argv(argv, owner_home) -> Redacted`: stages 1 to 10 on an argv, as
+  above. C06's intake calls it.
+- `redact_text(line, owner_home) -> String`: for **free text with no argv**
+  (O04's log ring messages, the crash-log and `gui.log` tails). It applies
+  stage 1's caps, splits the line on whitespace (stage 2's rule for strings),
+  and runs **stages 4, 5, 7, 8, 9 and 10** on the words. Stage 6 is not run,
+  because there is no program; stage 3 is not run either, because a log line is
+  not a command. It never reads the environment or the filesystem. A URL with
+  credentials in a log line is therefore redacted by stage 4, a `token=…` by
+  stage 7, and a hex or JWT token by stage 9. It does **not** hide hosts, IP
+  addresses or non-home paths, and O04 says so.
 
 **Output.** Each argument becomes a string with `[redacted]` markers.
 `redactions` counts the replacements, and `rulesVersion` names the rule set
@@ -508,9 +602,24 @@ Other outcomes carry no `details`:
    and what each must become:
    - wrappers: `sudo -u x mysql -pS3cret`, `env DB_PASSWORD=S3cret cmd`,
      `timeout 5 curl -u me:S3cret …`, `flatpak-spawn --host sshpass -pS3cret …`,
-     `nice -n 5 redis-cli -a S3cret`;
-   - shell strings: `bash -c 'curl -u me:S3cret https://x'`, an unbalanced
-     quote, and a nested `sh -c "sudo … -c '…'"`;
+     `nice -n 5 redis-cli -a S3cret`, `nohup curl -u me:S3cret …`, and
+     `setsid`, `stdbuf -oL`, `ionice -c3`, `chrt 10`, `taskset 0x3`, `xargs` and
+     `pkexec`, each followed by `mysql -pS3cret`,
+     `runuser -u x -- mysql -pS3cret`, `systemd-run --user mysql -pS3cret`,
+     `su -c 'mysql -pS3cret'`, `ssh host "mysql -pS3cret"`,
+     `env -S 'curl -u me:S3cret https://x'`, and an unlisted wrapper
+     (`firejail curl -u me:S3cret …`), which reaches the row through the
+     apply-from-the-first-listed-word rule;
+   - shell strings: `bash -c 'curl -u me:S3cret https://x'`, `bash -lc`,
+     `sh -ec`, `bash -o pipefail -c '…'`, an unbalanced quote (which must still
+     hide `curl -u me:S3cret` through stages 4 and 6), and a nested
+     `sh -c "sudo … -c '…'"`;
+   - **separators, each with a secret in the second command:** a newline
+     (`sh -c $'cd /tmp\ncurl -u me:S3cret https://x'`, **and** the case where
+     only the second command needs a program row, `sh -c $'curl https://x\nmysql
+     -pS3cret'`, which generic `-p` handling would miss), a tab, `\r`, `;`,
+     `|`, `&`, `&&`, `||`, `( … )`, `$(…)` and a backtick, each followed by
+     `curl -u me:S3cret …` or `mysql -pS3cret`;
    - separated values: `openssl … -passin pass:S3cret`, `keytool -storepass
      S3cret`, `redis-cli -a S3cret`, `ldapsearch -w S3cret`, `docker login
      -p S3cret`, `sshpass -pS3cret`, `smbclient -U me%S3cret`;
@@ -521,6 +630,12 @@ Other outcomes carry no `details`:
      a form body (`-d 'user=a&password=S3cret'`);
    - hex runs of 32 or more characters, and a token that straddles the 16 KiB
      cut.
+
+   **`redact_text`.** Its own table: a line with `https://user:S3cretURL@host/x`,
+   `token=S3cret`, a JWT, a 32-hex run and `/home/other/x` (credentials, the
+   token and the other user's home are hidden); and a line with a host, an IP
+   and a non-home path, which **survive**, so O04's notice stays true. A newline
+   or tab inside the line separates words, it does not join them.
 
    Entries the rules do not cover go in a `KNOWN_MISSES` list. The test prints
    a coverage count for the corpus, and fails if a known miss starts being
@@ -598,14 +713,25 @@ Other outcomes carry no `details`:
   which can differ from the euid of a setuid program. In that case details are
   withheld (fail closed).
 - **Hot-path cost.** Ping batches carry many events. The intake is bounded per
-  event and is skipped entirely when the feature is off.
+  event and is skipped entirely when the feature is off. Its one possible NSS
+  call (the owner's home) runs detached on `spawn_blocking` and is never
+  awaited (stage 10).
+- **Merge order across C06, P07 and O04 (the `try_route` signature).** O04-1
+  changes every router in the `try_route` chain (`lib.rs:562-579`) from
+  `try_route(msg)` to `try_route(msg, &Corr)`, through an `Inbound { corr,
+  message }` envelope. **O04-1 lands first**, and C06-2's process-details router
+  and P07-2's `profile_audit` router are then written with the final
+  signature. If O04-1 slips, they land with `try_route(ClientMessage)` and
+  O04-1 converts them too (its file list says "every router that exists").
+  C06-2 also needs C06-1's redactor. The `bridge_capabilities.rs` list and
+  the `ws_messages.rs` enums still go in one after another, never in parallel.
 
 ## Phased PR breakdown
 
 | PR | Scope | Files | Conflict hotspots |
 |---|---|---|---|
-| C06-1 | Redactor only: pure module (its entry point takes `owner_home: Option<&str>` as a parameter), corpus with the shape and known-miss tables, property and fuzz tests. No wiring | new `crates/snitchwatch-bridge/src/redact.rs`, `redact_tests.rs`; `lib.rs` (one `pub mod`) | `lib.rs` module list (trivial) |
-| C06-2 | Intake, store, setting file, wire, capability, protocol tests | `translator/connection.rs`; `grpc_server.rs` (around `:370`, `:463`); `cache/connections.rs` (eviction hook); new `process_details/{mod,store,settings}.rs`; new `ws_messages/process_details_wire.rs`; `ws_messages.rs` (client/server enums, decode routing, fixed-string `Debug` arms at `:807-866`); `ws_server.rs` (uid stamping in `stamp_sender`, reply stamping in `stamp_reply`); `accounts.rs` (the cached home directory); `crates/snitchwatch-bridge-cli/src/lib.rs` (route the new messages in the `try_route` chain); `bridge_capabilities.rs` and its pinned list test (`:125-145`); new `tests/bridge_protocol_test/process_details.rs` | `ws_messages.rs` enums and `bridge_capabilities.rs` are touched by P07, H03 and O04 too. Land them one after another and rebase. `grpc_server.rs` is shared with any history capture work |
+| C06-1 | Redactor only: pure module with **two entry points**, `redact_argv(argv, owner_home)` and `redact_text(line, owner_home)` (O04 uses the second; `owner_home: Option<&str>` is a parameter), corpus with the shape, separator, `redact_text` and known-miss tables, property and fuzz tests. No wiring | new `crates/snitchwatch-bridge/src/redact.rs`, `redact_tests.rs`; `lib.rs` (one `pub mod`) | `lib.rs` module list (trivial) |
+| C06-2 | Intake, store, setting file, wire, capability, protocol tests | `translator/connection.rs`; `grpc_server.rs` (around `:370`, `:463`); `cache/connections.rs` (eviction hook); new `process_details/{mod,store,settings}.rs`; **`cache/rules_sync.rs` (`:349-392`: the non-awaiting home lookup, sharing the batch loop with `learn_account_names`)**; new `ws_messages/process_details_wire.rs`; `ws_messages.rs` (client/server enums, decode routing, fixed-string `Debug` arms at `:807-866`); `ws_server.rs` (uid stamping in `stamp_sender`, reply stamping in `stamp_reply`); **`accounts.rs` (the cached home directory and the `AccountLookup` type change, `:21`, `:70-74`, `:149`, `:255`) with its callers and fakes: `grpc_server.rs:130,197`, `bridge-cli/src/running.rs:105`, `bridge-cli/src/lib.rs:203,284`, `curated/manager_resolver.rs:143`, and the test fakes in `accounts/tests.rs`, `cache/rules_accounts_tests.rs`, `grpc_server/tests/daemon_redial.rs`, `grpc_server/tests/rules_snapshot.rs`, `curated/manager_resolver_tests.rs`**; `crates/snitchwatch-bridge-cli/src/lib.rs` (route the new messages in the `try_route` chain); `bridge_capabilities.rs` and its pinned list test (`:125-145`); new `tests/bridge_protocol_test/process_details.rs` | `ws_messages.rs` enums and `bridge_capabilities.rs` are touched by P07, H03 and O04 too. Land them one after another and rebase. `grpc_server.rs` is shared with any history capture work |
 | C06-3 | GUI: inspector section, settings switch, consent sheet, demo data | `qml/InspectorPanel.qml`; new `qml/ProcessDetailsSection.qml`; `src/bridge_dispatch*`; a small controller; settings page QML; `src/demo.rs` | `InspectorPanel.qml` (recent C04/D01 work); `bridge_dispatch` |
 
 Each PR gets the repo's adversarial review on its exact head. C06-1 and C06-2
@@ -621,7 +747,7 @@ touch input handling and secrets, so they also get the Codex second review
 | OD3 | Forward the cwd at all | **Yes, owner-scoped, the owner's home shortened to `~`** (from the cached home directory; generic `/home/[user]` until it is cached). It answers "which project ran this?" |
 | OD4 | Entropy heuristic | **On**, at 24 or more characters and 4.0 bits/char, **plus a fixed rule for hex runs of 32 or more characters** (hex cannot exceed 4.0 bits/char). It hides some hashes and ids, which is accepted for a security tool |
 | OD5 | Retention bounds | **512 entries / 2 MiB / 15 minutes**, memory only |
-| OD6 | Per-program short-flag table and wrapper list | **Yes, small and fixed** (the stage 6 table and the stage 3 wrapper list). No user-editable rules in v1 |
+| OD6 | Per-program short-flag table and wrapper list | **Yes, small and fixed** (the stage 6 table, the stage 3 wrapper list and the rule that stage 6 applies from the first listed program wherever it appears). No user-editable rules in v1 |
 | OD7 | Who may toggle the setting | **Any authenticated session.** Every detail is owner-scoped, so enabling it shows nobody else's data. It does mean one user's choice makes the bridge hold everyone's redacted details in memory. The consent text says so, and the setting records the accepting uid (`acceptedByUid`), shown to other users' GUIs. Alternative: only the bridge admin (a new privilege model, not recommended) |
 | OD8 | Root-owned processes | **No exception.** Shown only to a session whose peer uid is `Some(0)`, so effectively never in the GUI. Their chain is withheld too (OD2) |
-| OD9 | Shared redactor for O04 | **Yes.** `snitchwatch_bridge::redact` is the single pipeline. O04 adds no second scrubber |
+| OD9 | Shared redactor for O04 | **Yes.** `snitchwatch_bridge::redact` is the single pipeline, with `redact_argv` for argv and `redact_text` for free text. O04 adds no second scrubber |
