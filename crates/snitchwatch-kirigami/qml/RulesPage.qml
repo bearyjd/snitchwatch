@@ -119,6 +119,7 @@ Kirigami.ScrollablePage {
     property alias ruleEditor: ruleEditor
     property alias simulatorSheet: simulateSheet
     property alias inspectorEditButton: inspector.editButton
+    property alias inspectorCloneButton: inspector.cloneButton
     property alias inspectorCommandNote: inspector.commandNote
     property alias rulesCommandNote: rulesCommandNote
     readonly property bool showsAllAppsNotice: !!page.model && page.model.legacyHostOnlyCount > 0
@@ -209,6 +210,24 @@ Kirigami.ScrollablePage {
         if (!page.model) return;
         inspector.close();
         if (!ruleEditor.startEdit(page.model.editableRuleJson(page.inspectName))) {
+            page.inspectNotEditable = ruleEditorController.statusText;
+            inspector.open();
+        }
+    }
+
+    // Clone (R02): open the editor on a copy of rule `name`, as a new rule
+    // under a new name. Nothing is saved until the editor's Save. When the
+    // rule can't be cloned the reason is left in the editor's status, shown
+    // under the title. Returns whether the editor opened.
+    function cloneRule(name) {
+        if (!page.model) return false;
+        return ruleEditor.startClone(page.model.cloneableRuleJson(name));
+    }
+
+    // The inspector's Clone: swap the inspector for the editor.
+    function cloneInspected() {
+        inspector.close();
+        if (!page.cloneRule(page.inspectName)) {
             page.inspectNotEditable = ruleEditorController.statusText;
             inspector.open();
         }
@@ -578,6 +597,9 @@ Kirigami.ScrollablePage {
             // opens the inspector, whose Copy buttons are the keyboard route).
             RowCopyMenu {
                 copyText: row.copyLines().join("\n")
+                // Clone (R02); rules that can't be edited can't be cloned.
+                extraText: row.readOnlyReason.length > 0 ? "" : "Clone…"
+                onExtraTriggered: page.cloneRule(row.name)
             }
 
             contentItem: RowLayout {

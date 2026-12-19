@@ -111,6 +111,63 @@ Window {
                     "reason: " + page.inspectNotEditable);
                 page.inspectorSheet.close();
 
+                // Clone opens the editor on a copy: a new name, nothing
+                // else changed, and it is a new rule (no rule being edited).
+                probeWindow.expect(page.openRuleByName("899-curl"), "curl rule not found (clone)");
+                probeWindow.expect(page.inspectorCloneButton.enabled, "Clone disabled on an editable rule");
+                page.inspectorCloneButton.clicked();
+                probeWindow.expect(sheet.opened && !page.inspectorSheet.visible,
+                    "Clone didn't swap the inspector for the editor");
+                probeWindow.expect(controller.editingName === "", "a clone edits no rule");
+                probeWindow.expect(sheet.draft.name === "899-curl-copy", "clone name " + sheet.draft.name);
+                probeWindow.expect(sheet.title === "Clone rule", "clone title " + sheet.title);
+                probeWindow.expect(sheet.draft.conditions.length === 1
+                    && sheet.draft.conditions[0].value === "/usr/bin/curl"
+                    && sheet.draft.conditions[0].caseSensitive, "clone lost its condition");
+                probeWindow.expect(probeWindow.named("editorProblem").length === 0,
+                    "a clone starts with problems");
+                probeWindow.expect(probeWindow.named("editorSave")[0].enabled, "clone can't be saved");
+                // Cancelling creates nothing and leaves nothing to say.
+                const countBefore = rulesModel.count;
+                probeWindow.named("editorCancel")[0].clicked();
+                probeWindow.expect(!sheet.visible && controller.statusText === ""
+                    && rulesModel.count === countBefore
+                    && rulesModel.editableRuleJson("899-curl-copy") === "",
+                    "a cancelled clone left something");
+                // A clone of a name that is taken takes the next one.
+                page.cloneRule("899-curl");
+                probeWindow.expect(sheet.draft.name === "899-curl-copy", "second open: " + sheet.draft.name);
+                sheet.close();
+                // Not cloneable: read-only and inexpressible rules say why.
+                probeWindow.expect(!page.cloneRule(locked.name) && !sheet.visible, "cloned a read-only rule");
+                probeWindow.expect(controller.statusText.indexOf("Clone isn't available") === 0,
+                    "reason: " + controller.statusText);
+                probeWindow.expect(page.openRuleByName("899-hashed"), "hashed rule not found (clone)");
+                probeWindow.expect(!page.inspectorCloneButton.enabled, "Clone enabled on a hash rule");
+                page.inspectorSheet.close();
+                controller.statusText = "";
+                // The row's right-click menu offers Clone for an editable rule
+                // only, and choosing it opens the same copy.
+                const menuOf = function (name) {
+                    for (let i = 0; i < page.rulesList.count; i++) {
+                        const item = page.rulesList.itemAtIndex(i);
+                        if (item && item.name === name) {
+                            return item.data.filter(function (d) { return d.objectName === "rowCopyMenu"; })[0];
+                        }
+                    }
+                    return null;
+                };
+                const rowMenu = menuOf("899-curl");
+                probeWindow.expect(!!rowMenu && rowMenu.extraText === "Clone…", "no Clone in the row menu");
+                probeWindow.expect(menuOf(locked.name).extraText === "", "Clone offered on a read-only row");
+                rowMenu.extraTriggered();
+                probeWindow.expect(sheet.opened && sheet.draft.name === "899-curl-copy"
+                    && controller.editingName === "", "the row menu's Clone didn't open the copy");
+                sheet.close();
+                // "New rule…" afterwards is not titled as a clone.
+                probeWindow.expect(page.openEditor("") && sheet.title === "New rule", "title: " + sheet.title);
+                sheet.close();
+
                 // Edit opens the editor on the rule.
                 probeWindow.expect(page.openRuleByName("899-curl"), "curl rule not found");
                 probeWindow.expect(page.inspectorEditButton.enabled, "Edit disabled on an editable rule");

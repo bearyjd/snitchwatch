@@ -33,7 +33,7 @@ const DONE_MARKER: &str = "RULES_KEYBOARD_PROBE_DONE";
 const GUARD: &str = include_str!("support/a11y_guard.qmlpart");
 
 const ITINERARIES: &str = r#"
-    readonly property var itinInspector: ["Close", "Enabled", "Edit…", "Delete rule"]
+    readonly property var itinInspector: ["Close", "Enabled", "Edit…", "Clone…", "Delete rule"]
     readonly property var itinEditor: ["Close", "Name", "Suggest", "Action: Deny", "Lasts: Custom time", "Time", "On",
         "Description", "Condition 1: Process: Program path", "Condition 1 matches: is", "Condition 1 value",
         "Remove condition 1", "Condition 1: match upper and lower case exactly", "Add condition",
@@ -300,7 +300,7 @@ Window {
                     probe.expect(sheet.opened && !page.confirmingDelete && !page.ruleEditor.visible,
                                  "a key right after opening pressed something in the inspector");
                     probe.resweep("inspector");
-                    probe.expectNames("inspector", ["Enabled", "Edit…", "Delete rule"], []);
+                    probe.expectNames("inspector", ["Enabled", "Edit…", "Clone…", "Delete rule"], []);
                     probe.tabThrough(sheet, "inspector", itinInspector);
                     // Delete is two steps: Space asks, and no further key
                     // from a focus nobody chose confirms it.

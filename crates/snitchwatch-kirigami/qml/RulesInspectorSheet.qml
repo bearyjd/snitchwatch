@@ -17,6 +17,7 @@ SizedOverlaySheet {
     property alias enabledSwitch: inspectEnabledSwitch
     property alias deleteButton: inspectDeleteButton
     property alias editButton: inspectEditButton
+    property alias cloneButton: inspectCloneButton
     property alias commandNote: inspectCommandNote
     title: host.inspectSource === "blocklist" ? ("blocklist: " + host.inspectBlocklistId) : host.inspectDisplayName
 
@@ -124,6 +125,18 @@ SizedOverlaySheet {
             text: "Edit…"
             icon.name: "document-edit"
             onClicked: host.editInspected()
+        }
+        RoundedButton {
+            id: inspectCloneButton
+            objectName: "inspectCloneButton"
+            Layout.fillWidth: true
+            visible: !host.confirmingDelete
+            enabled: host.inspectNotEditable.length === 0
+            text: "Clone…"
+            icon.name: "edit-copy"
+            Accessible.description: "Open a new rule that starts as a copy of this one. "
+                                    + "Nothing is saved until you save it."
+            onClicked: host.cloneInspected()
         }
         // A read-only rule already says why above.
         SelectableText {

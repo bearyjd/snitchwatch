@@ -37,6 +37,7 @@ dial-in, closed-window fail-open, tray states, Daemon Health) are in
 | Unit | none (run `just run-bridge` by hand) | `snitchwatch-system-bridge.service` + `-grpc.socket` + `-gui.socket` | `packaging/system/` |
 | State | `$STATE_DIRECTORY` or `SNITCHWATCH_STATE_DIR`; `blocklists.sqlite3`, `profiles.sqlite3` (0600); none set means in-memory only | `/var/lib/snitchwatch` only | `README.md` "M4"; `cli.rs:78-82` |
 | GUI access (system) | `usermod -aG snitchwatch-ui <user>`, then a new login session | same | `system-bridge-integration.md:19-23` |
+| Connection history (opt-in, off by default) | `<state dir>/history/` (needs `STATE_DIRECTORY` or `SNITCHWATCH_STATE_DIR`; none set means `unavailable`) | `/var/lib/snitchwatch/history/`, 0700, owned by `snitchwatch`; `history.db` and `settings.json` 0600; no unit change, `StateDirectory=snitchwatch` provides it | `docs/packaging/system-bridge-integration.md` "Connection history on disk"; `crates/snitchwatch-bridge/src/history/mod.rs` |
 | Crash log (Kirigami shell) | `$XDG_STATE_HOME/snitchwatch/crash.log` (default `~/.local/state/snitchwatch/crash.log`) | n/a | `README.md` "Crash log"; Kirigami: `src/main.rs:35`, `src/paths.rs:57-59` |
 | GUI log (Kirigami) | `gui.log` in the state dir, only when `SNITCHWATCH_LOG` is set; previous run kept as `gui.log.1` | n/a | `crates/snitchwatch-kirigami/src/logging.rs:21-28` |
 
@@ -85,6 +86,32 @@ other argument (`crates/snitchwatch-bridge-cli/src/cli.rs:49-60`).
 | Blocklist "Rule installed" is not proof the daemon loaded the hosts | `sudo grep "domains loaded" /var/log/opensnitchd.log` | `README.md` "M4" |
 | Scanner (userspace) | `scanner-cli` prints JSON; exit 0 clean, 1 actionable anomalies, 2 could not run | `crates/scanner-cli/src/main.rs:12-15` |
 | Scanner (privileged) | binary `snitchwatch-scanner-privileged`, broker `snitchwatch-scanner-broker`; no usage text read in this pass | `crates/scanner-privileged/Cargo.toml:17-18`; `crates/scanner-broker/Cargo.toml:7-8` |
+
+## Connection history: real-host check
+
+A **tower** step: it needs a real system-bridge host and is not run by this
+repo's CI. Backup, multi-user and uninstall guidance is in
+`docs/packaging/system-bridge-integration.md` "Connection history on disk";
+the guard for the paths below is `just package-check`
+(`tests/packaging_shape/history_docs.rs`).
+
+- [ ] Before enabling: `ls -ld /var/lib/snitchwatch` is 0700 owned by
+  `snitchwatch`, and `/var/lib/snitchwatch/history` does not exist (nothing is
+  created until history is enabled).
+- [ ] With the hardening unchanged, enable history in the GUI, make some
+  connections, and read them back on the Connection history page.
+- [ ] Restart the bridge (`sudo systemctl restart snitchwatch-system-bridge.service`)
+  and read again: the rows are still there.
+- [ ] `sudo ls -l /var/lib/snitchwatch/history/`: the directory is 0700 and
+  `history.db`, `settings.json` and `history.lock` are 0600, all owned by
+  `snitchwatch`.
+- [ ] `systemctl cat snitchwatch-system-bridge.service` still has
+  `ReadWritePaths=/run/snitchwatch-auth` as its only writable path, plus
+  `StateDirectory=snitchwatch` and `StateDirectoryMode=0700`.
+- [ ] Uninstall order: disable recording, "Delete history…", then confirm
+  `settings.json` and `history.db` are gone and history is off; then the
+  manual stop-sockets-and-service removal from the integration doc on a
+  second enable.
 
 ## Scanner (privileged) `file_drift`: real-host checklist
 
@@ -154,6 +181,7 @@ Items below are the ones the repo documents.
 | Host still has a per-user unit from an older install; the bridge fails with a `SNITCHWATCH_GRPC_BIND ... dev-only` error | Remove it: `systemctl --user disable --now snitchwatch-bridge.service`; delete `~/.config/systemd/user/snitchwatch-bridge.service` (and `.service.d/` drop-ins), `systemctl --user daemon-reload`; uninstall the old per-user Flatpak profile (`flatpak --user uninstall org.snitchwatch.Snitchwatch`); if `/etc/opensnitchd/default-config.json` has `Server.Address: 127.0.0.1:50051`, restore the image's `unix:opensnitchd.sock` | #35; `docs/packaging/system-bridge-integration.md` |
 | Rootless daemon fails with a misleading "kernel might not be compatible" | Shipped config uses `ProcMonitorMethod: ebpf`, which loads under a root daemon; a rootless run fails with that message (issue #6) | `phase2-manual-verification-runbook.md:145-147` |
 | Launching Snitchwatch only brings the existing window to the front, no second window | Intended: one GUI per session (D-Bus name `org.snitchwatch.Snitchwatch`). If the running copy is wedged, a launch waits about 4.5 s and then starts a second copy (logged as an error). `SNITCHWATCH_ALLOW_MULTIPLE=1` skips the check | `crates/snitchwatch-kirigami/src/single_instance.rs` |
+| Removed the Flatpak GUI and history is still recording | Intended: removing the Flatpak GUI does not stop recording, the host bridge keeps writing and history stays on disk. Disable recording, "Delete history…", then remove the GUI; if the GUI is gone, stop both sockets and the service and remove only `/var/lib/snitchwatch/history` | `system-bridge-integration.md` "Connection history on disk" |
 | Reboot into a new image | Read "Before rebooting into the image: the /etc merge" | `system-bridge-integration.md:216` |
 | Known flaky tests (resolved items) | #259 closed 2026-11-07, fixed by #321; the seven Timer-driven probes #279 listed without a re-entrancy guard were handled in #313 (five guarded, two needed none) | `HANDOFF.md:162`; `docs/superpowers/research/2026-11-06-flake-259.md`; PR #313 |
 

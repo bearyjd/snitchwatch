@@ -24,7 +24,8 @@ import com.snitchwatch.shell
 SizedOverlaySheet {
     id: sheet
     title: sheet.forProfile ? "New rule for this profile"
-         : sheet.controller && sheet.controller.editingName.length > 0 ? "Edit rule" : "New rule"
+         : sheet.controller && sheet.controller.editingName.length > 0 ? "Edit rule"
+         : sheet.cloning ? "Clone rule" : "New rule"
     preferredWidth: Kirigami.Units.gridUnit * 34
 
     property RuleEditorController controller
@@ -44,6 +45,8 @@ SizedOverlaySheet {
     // The time is typed, not a preset; typing "1h" on the way to "1h30m"
     // mustn't switch to the "1 hour" preset and hide the field.
     property bool customDuration: false
+    // Opened on a copy of a rule (`startClone`): a new rule, titled so.
+    property bool cloning: false
     // Save was refused over cautions; the next click confirms them.
     property bool confirming: false
     readonly property bool renaming: !!sheet.controller
@@ -69,6 +72,7 @@ SizedOverlaySheet {
             return d.value === sheet.draft.duration;
         });
         sheet.confirming = false;
+        sheet.cloning = false;
         sheet.open();
         return true;
     }
@@ -90,6 +94,16 @@ SizedOverlaySheet {
     // `editableJson`: `RulesModel.editableRuleJson`.
     function startEdit(editableJson) {
         return !!sheet.controller && sheet.begin(sheet.controller.load(editableJson));
+    }
+
+    // `cloneableJson`: `RulesModel.cloneableRuleJson`. Opens a new rule
+    // with the rule's fields under a new name; nothing is saved until Save.
+    function startClone(cloneableJson) {
+        if (!sheet.controller || !sheet.begin(sheet.controller.startClone(cloneableJson))) {
+            return false;
+        }
+        sheet.cloning = true;
+        return true;
     }
 
     function update(changes) {

@@ -36,6 +36,11 @@ Variables fixed by the shipped units (not read from your shell):
 | system unit | `SNITCHWATCH_SYSTEM_BRIDGE=1`, `SNITCHWATCH_WS_SOCKET=/run/snitchwatch/bridge.sock`, `SNITCHWATCH_WS_TOKEN_PATH=/run/snitchwatch-auth/token`, `HOME=/var/lib/snitchwatch`, `XDG_STATE_HOME=/var/lib` | `packaging/system/snitchwatch-system-bridge.service:20-24` |
 | system Flatpak | `SNITCHWATCH_SYSTEM_BRIDGE=1` (`--env=`) | `packaging/flatpak/org.snitchwatch.Snitchwatch.system.yml:77` |
 
+Connection history has no variable of its own. It lives in `<state dir>/history/`, where
+`<state dir>` is the directory resolved from `STATE_DIRECTORY` or `SNITCHWATCH_STATE_DIR` above
+(`/var/lib/snitchwatch` for the system unit), and with neither set it is `unavailable`. See
+`docs/packaging/system-bridge-integration.md` "Connection history on disk".
+
 ## Runtime: GUI (`snitchwatch-kirigami`)
 
 <!-- AUTO-GENERATED: crates/snitchwatch-kirigami/src/*.rs -->

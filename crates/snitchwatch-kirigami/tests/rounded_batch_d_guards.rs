@@ -88,7 +88,7 @@ const FILES: [Expect; 8] = [
     },
     Expect {
         file: "RulesInspectorSheet",
-        rounded_button: 5,
+        rounded_button: 6,
         rounded_field: 0,
         rounded_area: 0,
         guarded_switch: 1,
