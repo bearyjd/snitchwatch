@@ -48,11 +48,21 @@ pub(super) struct Checksum {
     pub rows: i64,
     pub id_sum: i64,
     pub repeat_sum: i64,
-    /// Sum of `ts_ms % 1000000007` (the column is unbounded, and SQLite's
-    /// `SUM` errors on overflow; each term here is small): a reused id that now carries another timestamp (the
-    /// writer deleted rows and new events took their ids) moves it.
-    pub ts_sum: i64,
+    /// Sum of one term per row that binds its id to its timestamp
+    /// ([`ROW_TERM_SQL`]): a reused id that now carries another timestamp (the
+    /// writer deleted rows and new events took their ids), timestamps swapped
+    /// between rows, or one moved by a multiple of the modulus, all move it.
+    pub row_sum: i64,
 }
+
+/// One row's term of [`Checksum::row_sum`]. `ts_ms` is unbounded and SQLite's
+/// integer `SUM` errors on overflow, so the term is reduced modulo the prime
+/// `p = 1000000007` (each is below `p`): the id, as a multiplier that is never
+/// zero mod `p`, times a mix of three base-`p` limbs of the timestamp (so a
+/// shift by `p` changes it too). Every product stays below 2^63.
+const ROW_TERM_SQL: &str = "(((id % 1000000006) + 1) * \
+     ((ts_ms % 1000000007 + (ts_ms / 1000000007 % 1000000007) * 65599 \
+       + (ts_ms / 1000000007 / 1000000007 % 1000000007) * 7) % 1000000007) % 1000000007)";
 
 pub(super) struct Scan {
     pub max_id: i64,
@@ -344,12 +354,12 @@ pub(super) fn scan_events_in(
         }),
     )
     .map_err(sql)?;
-    let max_id = match upto {
-        Some(max) => max,
-        None => conn
-            .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0))
-            .map_err(sql)?,
-    };
+    let newest: i64 = conn
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0))
+        .map_err(sql)?;
+    // Never past the newest stored row: ids above it hold nothing, and a
+    // bound that the newest rows have since fallen below must not outlive them.
+    let max_id = upto.map_or(newest, |max| max.min(newest));
     let mut scan = Scan {
         max_id,
         checksum: Checksum::default(),
@@ -396,7 +406,7 @@ fn add_window(
         .query_row(
             &format!(
                 "SELECT COUNT(*), COALESCE(SUM(id), 0), COALESCE(SUM(repeat_count), 0), \
-                 COALESCE(SUM(ts_ms % 1000000007), 0), MIN(ts_ms), MAX(ts_ms), {bytes} FROM events \
+                 COALESCE(SUM({ROW_TERM_SQL}), 0), MIN(ts_ms), MAX(ts_ms), {bytes} FROM events \
                  WHERE id > ?1 AND id <= ?2 AND (?3 IS NULL OR ts_ms >= ?3) \
                  AND (?4 IS NULL OR ts_ms < ?4)"
             ),
@@ -424,7 +434,7 @@ fn add_window(
     sum.rows += rows;
     sum.id_sum += ids;
     sum.repeat_sum += repeats;
-    sum.ts_sum = sum.ts_sum.wrapping_add(stamps);
+    sum.row_sum = sum.row_sum.wrapping_add(stamps);
     scan.from_ms = [scan.from_ms, from].into_iter().flatten().min();
     scan.to_ms = [scan.to_ms, to].into_iter().flatten().max();
     scan.bytes += u64::try_from(size.unwrap_or(0)).unwrap_or(0);
@@ -500,7 +510,7 @@ impl ControlGate {
     /// Scans one file with a reader slot's cancel token; a missing file is
     /// an empty scan.
     fn scan_file(&self, ticket: &ReaderTicket, path: &Path) -> Result<Scan, Refused> {
-        self.scan_file_in(ticket, path, Filter::default())
+        self.scan_file_in(ticket, path, Filter::default(), None)
     }
 
     /// [`scan_file`](Self::scan_file) counting only what `filter` admits.
@@ -509,6 +519,7 @@ impl ControlGate {
         ticket: &ReaderTicket,
         path: &Path,
         filter: Filter,
+        upto: Option<i64>,
     ) -> Result<Scan, Refused> {
         match crate::sqlite_file::open_owner_only_readonly(path) {
             Ok(mut conn) => {
@@ -518,7 +529,7 @@ impl ControlGate {
                 let seen = cancel.clone();
                 scan_events_in(
                     &mut conn,
-                    None,
+                    upto,
                     filter,
                     Arc::new(move || seen.is_cancelled()),
                     Some(self.0.limits.statement),
