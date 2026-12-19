@@ -63,12 +63,12 @@ GUI session whose uid owns the process.
   must not assume it.
 - **The bridge drops them.** `connection_to_row` copies the path, the
   destination, the protocol and the source address, and nothing else
-  (`crates/snitchwatch-bridge/src/translator/connection.rs:42-97`). The test
+  (`crates/snitchwatch-bridge/src/translator/connection.rs:42-96`). The test
   fixture already carries `process_cwd`, `process_args` and `process_tree`
   (`translator/connection.rs:192-196`), but no production code reads them.
   The pid is dropped too.
 - **The wire row has no slot for them.** `ConnectionRow` is at
-  `crates/snitchwatch-bridge/src/ws_messages/verdict_wire.rs:92-152`. It is
+  `crates/snitchwatch-bridge/src/ws_messages/verdict_wire.rs:92-148`. It is
   broadcast, cached (`cache/connections.rs`) and consumed by the GUI's
   alert, notification and pending-row code (`snitchwatch-kirigami/src/alert_row.rs:7`,
   `notification_actions.rs:25`, `bridge_runtime/pending_rows.rs:14`).
@@ -82,7 +82,7 @@ GUI session whose uid owns the process.
   - A byte canary keeps `process_args` out of the history store
     (`crates/snitchwatch-bridge-cli/tests/history_capture.rs:138`, `:348`).
   - The endpoint-events packaging test forbids all five fields from leaving the
-    computer (`crates/snitchwatch-bridge/tests/packaging_shape/endpoint_events.rs:31-38`).
+    computer (`crates/snitchwatch-bridge/tests/packaging_shape/endpoint_events.rs:32-40`).
 - **Where rows are made.** AskRule rows come from `grpc_server.rs:463`, and
   ping event rows from `grpc_server.rs:370`. Both receive the full `Connection`.
 - **Who is asking is known.** The WS server records the peer uid with
@@ -270,7 +270,7 @@ one.
 
 The capability string is **`processDetailsV1`**. It is advertised with the
 other always-on capabilities in `bridge_capabilities::advertised()`
-(`crates/snitchwatch-bridge/src/bridge_capabilities.rs:87-101`). The feature
+(`crates/snitchwatch-bridge/src/bridge_capabilities.rs:78-92`). The feature
 exists even when the setting is off, so it is advertised, and the replies say
 `off`.
 
@@ -412,7 +412,7 @@ Other outcomes carry no `details`:
    test uid plus one: args and cwd are withheld as `otherUser`, and the tree is
    present or absent per OD2.
 7. **Log canary.** Capture tracing during test 5 with a buffer subscriber
-   (precedent: `crates/snitchwatch-bridge-cli/src/storage_tests.rs:520-529`)
+   (precedent: `crates/snitchwatch-bridge-cli/src/storage_tests.rs:526-529`)
    and assert neither canary appears.
 8. **Unchanged invariants.** The `ARGSCANARY` history test, the
    `FORBIDDEN_FIELDS` packaging test and the `ConnectionRow` source-shape guard
@@ -454,7 +454,7 @@ Other outcomes carry no `details`:
 | PR | Scope | Files | Conflict hotspots |
 |---|---|---|---|
 | C06-1 | Redactor only: pure module, corpus, property and fuzz tests. No wiring | new `crates/snitchwatch-bridge/src/redact.rs`, `redact_tests.rs`; `lib.rs` (one `pub mod`) | `lib.rs` module list (trivial) |
-| C06-2 | Intake, store, setting file, wire, capability, protocol tests | `translator/connection.rs`; `grpc_server.rs` (around `:370`, `:463`); `cache/connections.rs` (eviction hook); new `process_details/{mod,store,settings}.rs`; new `ws_messages/process_details_wire.rs`; `ws_messages.rs` (client/server enums, decode routing); `ws_server.rs` (uid stamping); `bridge_capabilities.rs` and its pinned list test (`:115-140`); new `tests/bridge_protocol_test/process_details.rs` | `ws_messages.rs` enums and `bridge_capabilities.rs` are touched by P07, H03 and O04 too. Land them one after another and rebase. `grpc_server.rs` is shared with any history capture work |
+| C06-2 | Intake, store, setting file, wire, capability, protocol tests | `translator/connection.rs`; `grpc_server.rs` (around `:370`, `:463`); `cache/connections.rs` (eviction hook); new `process_details/{mod,store,settings}.rs`; new `ws_messages/process_details_wire.rs`; `ws_messages.rs` (client/server enums, decode routing); `ws_server.rs` (uid stamping); `bridge_capabilities.rs` and its pinned list test (`:125-145`); new `tests/bridge_protocol_test/process_details.rs` | `ws_messages.rs` enums and `bridge_capabilities.rs` are touched by P07, H03 and O04 too. Land them one after another and rebase. `grpc_server.rs` is shared with any history capture work |
 | C06-3 | GUI: inspector section, settings switch, consent sheet, demo data | `qml/InspectorPanel.qml`; new `qml/ProcessDetailsSection.qml`; `src/bridge_dispatch*`; a small controller; settings page QML; `src/demo.rs` | `InspectorPanel.qml` (recent C04/D01 work); `bridge_dispatch` |
 
 Each PR gets the repo's adversarial review on its exact head. C06-1 and C06-2

@@ -79,7 +79,7 @@ analysis export's preview-and-save flow.
   applies.
 - **Crash log.** `panic_hook.rs` writes to `paths::crash_log_path()`
   (`crates/snitchwatch-kirigami/src/paths.rs:57`). The Diagnostics page reads
-  its tail (`crates/snitchwatch-kirigami/src/crash_log.rs:1-27`). Panic text
+  its tail (`crates/snitchwatch-kirigami/src/crash_log.rs:1-26`). Panic text
   can contain paths and attacker-influenced strings.
 - **Health.** The O03 Status page shows transport, daemon, monitor, history and
   blocklist health read-only (plan `docs/superpowers/plans/2026-12-19-unified-status-page.md`).
@@ -217,7 +217,7 @@ through a final allowlist and redaction pass, shows the preview, and saves on
 request.
 
 **Bridge request.** The capability string is **`supportBundleV1`**, added to
-`advertised()` (`crates/snitchwatch-bridge/src/bridge_capabilities.rs:87-101`).
+`advertised()` (`crates/snitchwatch-bridge/src/bridge_capabilities.rs:78-92`).
 
 ```json
 {"action":"supportBundle","requestId":"sb-3f2a91c0-1"}
@@ -326,7 +326,7 @@ explicit `truncated` marker.
 (`tests/mock_opensnitchd/src/loader.rs:274`), and `ask_rule` and
 `ping_with_stats` supply prompts and events (`tests/mock_opensnitchd/src/lib.rs:285`,
 `:210`). Tracing capture uses a buffer subscriber
-(`crates/snitchwatch-bridge-cli/src/storage_tests.rs:520-529`). Saving uses
+(`crates/snitchwatch-bridge-cli/src/storage_tests.rs:526-529`). Saving uses
 the save-test patterns (`crates/snitchwatch-kirigami/src/analysis_export/save_tests.rs`).
 There is no live daemon or journal.
 

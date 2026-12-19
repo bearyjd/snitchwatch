@@ -38,25 +38,25 @@ downloads up to eight unfiltered pages and filters them in QML.
 ## Current state (main `ff568a44`)
 
 - **Request.** `historyQuery { requestId, cursor?, limit? }` is decoded with
-  `deny_unknown_fields` (`crates/snitchwatch-bridge/src/ws_messages/history_wire.rs:114-125`,
+  `deny_unknown_fields` (`crates/snitchwatch-bridge/src/ws_messages/history_wire.rs:114-123`,
   validated at `:169-181`). The cursor is `{generation, tsMs, id}` (`:11-17`).
   **An old bridge rejects any extra field as `InvalidRequest`**, so the new
   fields must be capability-gated.
 - **Capabilities.** `historyV1`, `historyControlV1` and `historyScopedDeleteV1`
   are pushed only when the history service is connected
   (`crates/snitchwatch-bridge/src/ws_server.rs:274-280`). The constants live in
-  `crates/snitchwatch-bridge/src/bridge_capabilities.rs:59-71`.
+  `crates/snitchwatch-bridge/src/bridge_capabilities.rs:58-69`.
 - **Reader limits** (`crates/snitchwatch-bridge/src/history/reader.rs:42-75`):
   200 events per page, 256 KiB per page, a 100 ms statement budget, a 2 s query
   deadline, a 512-entry `scan_window` per statement, a 20,000-entry
   `scan_rows_max` per query, and a 20 ms busy wait.
-- **Seek SQL** (`crates/snitchwatch-bridge/src/history/reader_sql.rs:306-330`).
+- **Seek SQL** (`crates/snitchwatch-bridge/src/history/reader_sql.rs:307-333`).
   A keyset page is **two statements**, `Ties` (`ts_ms = ?1 AND id < ?2`) and
   then `Older` (`ts_ms < ?1`), each a pure range on `events_ts`. That follows
   the learning `2026-11-24-history-reader-seeks-ties-as-two-index-ranges`: a
   row-value comparison looked fine in EXPLAIN but walked 50,000 ties. A
   VM-step test guards it (`history/reader_paging_tests.rs:110`).
-- **Collection loop.** `Read::step` (`reader.rs:490-523`) runs one bounded
+- **Collection loop.** `Read::step` (`reader.rs:490-522`) runs one bounded
   statement at a time. `take_rows` advances `after` to the **last returned
   row** (`reader.rs:537`).
   - `cut()` turns "no rows read and the scan cap was hit" into `TooExpensive`
@@ -78,7 +78,7 @@ downloads up to eight unfiltered pages and filters them in QML.
   `unknown` (`record.rs:24-31`).
 - **Cancellation.** A new query on the same connection cancels the previous
   one. The previous query keeps its slot until its worker exits, and the new
-  query is refused rather than queued (`history/reader_registry.rs:322-340`).
+  query is refused rather than queued (`history/reader_registry.rs:324-338`).
 - **GUI today.** `HistoryPage.qml` filters each page client-side by app
   substring, destination substring, verdict and a time floor (`matches()`,
   `crates/snitchwatch-kirigami/qml/HistoryPage.qml:25-33`). To find older
@@ -185,7 +185,7 @@ is two statements:
    cost is bounded by the window whatever the match rate. The last row it
    returns is the **exact frontier**.
 2. **Fetch statement.** It reads the full columns and the bounded
-   `possible_duplicate` flag (`reader_sql.rs:281-303`) for the matched ids only:
+   `possible_duplicate` flag (`reader_sql.rs:281-299`) for the matched ids only:
    `WHERE id IN (?, …)` with at most `limit + 1` ids, `ORDER BY ts_ms DESC, id
    DESC`. These are rowid lookups.
 
@@ -241,7 +241,7 @@ which the user drives one batch at a time.
 ### Cancellation
 
 There is no new message. A new `historyQuery` on the connection cancels the
-previous one (`reader_registry.rs:322-340`). The GUI debounces filter edits
+previous one (`reader_registry.rs:324-338`). The GUI debounces filter edits
 by 300 ms. If the reply is `busy` because the cancelled worker still holds its
 slot, the GUI retries once after 100 ms and then shows "Busy, try again". A
 cancel can interrupt both statements through the existing progress handler and

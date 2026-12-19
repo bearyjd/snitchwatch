@@ -47,9 +47,9 @@ entry records one profile transition with its trigger, its time, who caused it
   - `delete_profile` deactivates when the deleted profile was active, and
     clears a manual choice that named it (`:272-289`).
   - `on_network_observed` handles a settled network. It may keep or **clear the
-    manual choice** (`:497-506`) and then auto-activate the first matching
+    manual choice** (`:489-506`) and then auto-activate the first matching
     profile through `activate_inner` (`:519`). A network matching no profile
-    leaves the active one as it is (module docs, `:18-19`).
+    leaves the active one as it is (module docs, `:19-20`).
 - **What enforcement looks like.** `enforce()` runs one pass and records
   per-rule `Enforcement` statuses (`:395-427`). `record_statuses` drops a pass
   whose profile is no longer active (`:430-437`). A pass runs after every
@@ -171,7 +171,7 @@ they can be cleared.
 `from` and `to` are `{id, name}` or `null`. Names are captured at
 transition time, so a later rename does not rewrite history. Re-activating the
 already-active profile writes nothing (`on_network_observed` already returns
-early, `:514-518`).
+early, `:515-518`).
 
 **Actor uid:** `ActivateProfile`, `DeactivateProfile` and `DeleteProfile` gain
 a `#[serde(skip)] sender_uid: Option<u32>`, stamped by `ws_server` like
@@ -215,7 +215,7 @@ the error kind.
 ### Wire messages
 
 The capability string is **`profileAuditV1`**, added to `advertised()`
-(`crates/snitchwatch-bridge/src/bridge_capabilities.rs:87-101`) and its pinned
+(`crates/snitchwatch-bridge/src/bridge_capabilities.rs:78-92`) and its pinned
 test.
 
 ```json
