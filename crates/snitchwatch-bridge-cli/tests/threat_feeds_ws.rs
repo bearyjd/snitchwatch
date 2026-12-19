@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use snitchwatch_bridge::threat_feeds::fetch::ThreatFeedFetch;
-use snitchwatch_bridge_cli::{BridgeConfig, RunOptions, RunningBridge, Storage, run_with_options};
+use snitchwatch_bridge_cli::{run_with_options, BridgeConfig, RunOptions, RunningBridge, Storage};
 use tokio::{net::UnixStream, time::timeout};
-use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
+use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
 
 const WAIT: Duration = Duration::from_secs(10);
 type Client = WebSocketStream<UnixStream>;
@@ -96,9 +96,16 @@ async fn off_until_enabled_then_refreshes_and_keeps_the_choice_across_a_restart(
     std::fs::create_dir(&first_dir).unwrap();
     let bridge = start(&first_dir, Some(&state)).await;
     let (mut client, advertised) = connect(&bridge).await;
-    assert!(advertised, "a bridge with a state folder offers threat feeds");
+    assert!(
+        advertised,
+        "a bridge with a state folder offers threat feeds"
+    );
 
-    let off = ask(&mut client, json!({"action":"threatFeedsStatus","requestId":"1"})).await;
+    let off = ask(
+        &mut client,
+        json!({"action":"threatFeedsStatus","requestId":"1"}),
+    )
+    .await;
     assert_eq!(off["status"]["enabled"], false, "off by default: {off}");
     assert_eq!(off["status"]["persistent"], true);
     assert!(
@@ -145,11 +152,19 @@ async fn off_until_enabled_then_refreshes_and_keeps_the_choice_across_a_restart(
     std::fs::create_dir(&second_dir).unwrap();
     let bridge = start(&second_dir, Some(&state)).await;
     let (mut client, _) = connect(&bridge).await;
-    let again = ask(&mut client, json!({"action":"threatFeedsStatus","requestId":"3"})).await;
+    let again = ask(
+        &mut client,
+        json!({"action":"threatFeedsStatus","requestId":"3"}),
+    )
+    .await;
     assert_eq!(again["status"]["enabled"], true, "{again}");
     assert_eq!(again["status"]["feeds"][0]["entries"], 1, "{again}");
 
-    let off = ask(&mut client, json!({"action":"threatFeedsDisable","requestId":"4"})).await;
+    let off = ask(
+        &mut client,
+        json!({"action":"threatFeedsDisable","requestId":"4"}),
+    )
+    .await;
     assert_eq!(off["status"]["enabled"], false);
     bridge.shutdown();
 }
@@ -160,7 +175,11 @@ async fn a_bridge_with_no_state_folder_does_not_offer_threat_feeds() {
     let bridge = start(temp.path(), None).await;
     let (mut client, advertised) = connect(&bridge).await;
     assert!(!advertised);
-    let reply = ask(&mut client, json!({"action":"threatFeedsStatus","requestId":"1"})).await;
+    let reply = ask(
+        &mut client,
+        json!({"action":"threatFeedsStatus","requestId":"1"}),
+    )
+    .await;
     assert_eq!(reply["outcome"], "unavailable");
     bridge.shutdown();
 }

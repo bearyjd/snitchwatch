@@ -52,7 +52,10 @@ fn a_repeat_of_the_same_destination_and_program_counts_instead_of_adding_a_row()
     ring.record(finding("1.1.1.1", "1.1.1.1", "curl", 40));
     let all = ring.snapshot();
     assert_eq!(all.len(), 1);
-    assert_eq!((all[0].count, all[0].first_seen_ms, all[0].last_seen_ms), (3, 10, 40));
+    assert_eq!(
+        (all[0].count, all[0].first_seen_ms, all[0].last_seen_ms),
+        (3, 10, 40)
+    );
 }
 
 #[test]
@@ -87,7 +90,10 @@ fn a_refreshed_old_finding_survives_eviction() {
     }
     ring.record(finding("9.9.9.9", "9.9.9.9", "old", 1_000));
     ring.record(finding("8.8.8.8", "8.8.8.8", "new", 1_001));
-    assert!(ring.snapshot().iter().any(|f| f.connection.process == "old"));
+    assert!(ring
+        .snapshot()
+        .iter()
+        .any(|f| f.connection.process == "old"));
 }
 
 #[test]

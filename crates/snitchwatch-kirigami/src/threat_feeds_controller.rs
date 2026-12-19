@@ -276,7 +276,8 @@ mod tests {
 
     #[test]
     fn a_findings_reply_carries_status_findings_and_the_cap() {
-        let reply = json!({"outcome":"findings","status":{"enabled":true},"findings":[{"id":1}],"cap":200});
+        let reply =
+            json!({"outcome":"findings","status":{"enabled":true},"findings":[{"id":1}],"cap":200});
         let Some(Update::Findings { status, findings }) = interpret(&reply) else {
             panic!("expected findings");
         };

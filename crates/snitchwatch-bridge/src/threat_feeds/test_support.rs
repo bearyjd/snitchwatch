@@ -4,8 +4,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use super::fetch::ThreatFeedFetch;
 use super::feeds::FEEDS;
+use super::fetch::ThreatFeedFetch;
 use crate::ws_messages::ConnectionRow;
 
 pub const FEODO: &str = "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt";
@@ -14,7 +14,8 @@ pub const DROP6: &str = "https://www.spamhaus.org/drop/drop_v6.json";
 
 pub const FEODO_BODY: &str = "# Feodo\n50.16.16.211\n198.51.100.7\n";
 pub const DROP4_BODY: &str = "{\"cidr\":\"1.10.16.0/20\",\"sblid\":\"SBL1\",\"rir\":\"apnic\"}\n{\"type\":\"metadata\",\"records\":1}\n";
-pub const DROP6_BODY: &str = "{\"cidr\":\"2001:db8::/32\",\"sblid\":\"SBL2\",\"rir\":\"ripencc\"}\n";
+pub const DROP6_BODY: &str =
+    "{\"cidr\":\"2001:db8::/32\",\"sblid\":\"SBL2\",\"rir\":\"ripencc\"}\n";
 
 type Reply = Result<Vec<u8>, String>;
 
@@ -52,7 +53,12 @@ impl FakeFetcher {
     }
 
     pub fn call_count(&self, url: &str) -> usize {
-        self.calls.lock().unwrap().iter().filter(|u| *u == url).count()
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|u| *u == url)
+            .count()
     }
 }
 
@@ -60,7 +66,13 @@ impl FakeFetcher {
 impl ThreatFeedFetch for FakeFetcher {
     async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
         self.calls.lock().unwrap().push(url.to_owned());
-        if let Some(next) = self.script.lock().unwrap().get_mut(url).and_then(VecDeque::pop_front) {
+        if let Some(next) = self
+            .script
+            .lock()
+            .unwrap()
+            .get_mut(url)
+            .and_then(VecDeque::pop_front)
+        {
             return next;
         }
         self.last

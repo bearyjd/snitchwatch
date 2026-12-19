@@ -161,7 +161,10 @@ fn a_body_with_no_entries_is_garbage_not_an_empty_list() {
 
 #[test]
 fn non_utf8_and_binary_garbage_is_rejected_for_every_format() {
-    assert_eq!(parse(IpText, b"1.2.3.4\n\xff\xfe\n"), Err(ParseError::NotUtf8));
+    assert_eq!(
+        parse(IpText, b"1.2.3.4\n\xff\xfe\n"),
+        Err(ParseError::NotUtf8)
+    );
     let garbage = fixture_garbage();
     for format in [IpText, DropNdjson] {
         assert!(parse(format, &garbage).is_err());
@@ -184,7 +187,15 @@ fn size_and_entry_and_line_caps_hold() {
     );
 
     let many: String = (0..=MAX_ENTRIES_PER_FEED as u32)
-        .map(|i| format!("{}.{}.{}.{}\n", 11 + (i >> 24), (i >> 16) & 255, (i >> 8) & 255, i & 255))
+        .map(|i| {
+            format!(
+                "{}.{}.{}.{}\n",
+                11 + (i >> 24),
+                (i >> 16) & 255,
+                (i >> 8) & 255,
+                i & 255
+            )
+        })
         .collect();
     assert_eq!(
         parse(IpText, many.as_bytes()),

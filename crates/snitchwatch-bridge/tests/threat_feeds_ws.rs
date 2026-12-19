@@ -167,7 +167,10 @@ async fn a_bridge_without_the_service_neither_advertises_nor_pretends() {
         json!({"action":"threatFeedsStatus","requestId":"s1"}),
     )
     .await;
-    assert_eq!((answer["requestId"].as_str(), answer["outcome"].as_str()), (Some("s1"), Some("unavailable")));
+    assert_eq!(
+        (answer["requestId"].as_str(), answer["outcome"].as_str()),
+        (Some("s1"), Some("unavailable"))
+    );
 }
 
 #[tokio::test]
@@ -178,11 +181,18 @@ async fn enable_status_and_findings_round_trip_to_the_asker_only() {
     assert!(caps.iter().any(|c| c == "threatFeedsV1"), "{caps:?}");
     let (mut second, _) = connect(&bridge).await;
 
-    let off = ask(&mut first, json!({"action":"threatFeedsStatus","requestId":"a1"})).await;
+    let off = ask(
+        &mut first,
+        json!({"action":"threatFeedsStatus","requestId":"a1"}),
+    )
+    .await;
     assert_eq!(off["outcome"], "status");
     assert_eq!(off["status"]["enabled"], false);
     assert_eq!(off["status"]["feeds"].as_array().unwrap().len(), 3);
-    assert!(off["status"]["feeds"][0]["url"].as_str().unwrap().starts_with("https://"));
+    assert!(off["status"]["feeds"][0]["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://"));
 
     let on = ask(
         &mut first,
@@ -196,7 +206,11 @@ async fn enable_status_and_findings_round_trip_to_the_asker_only() {
     service.observe(&row("203.0.113.77"));
     service.observe(&row("93.184.216.34"));
 
-    let found = ask(&mut first, json!({"action":"threatFeedsFindings","requestId":"a3"})).await;
+    let found = ask(
+        &mut first,
+        json!({"action":"threatFeedsFindings","requestId":"a3"}),
+    )
+    .await;
     assert_eq!(found["outcome"], "findings");
     assert_eq!(found["cap"], 200);
     let findings = found["findings"].as_array().unwrap();
@@ -209,12 +223,24 @@ async fn enable_status_and_findings_round_trip_to_the_asker_only() {
     assert!(feeds[1]["lastError"].is_string());
 
     // The other connection saw none of that: its first result is its own.
-    let own = ask(&mut second, json!({"action":"threatFeedsStatus","requestId":"b1"})).await;
+    let own = ask(
+        &mut second,
+        json!({"action":"threatFeedsStatus","requestId":"b1"}),
+    )
+    .await;
     assert_eq!(own["requestId"], "b1");
 
-    let off = ask(&mut first, json!({"action":"threatFeedsDisable","requestId":"a4"})).await;
+    let off = ask(
+        &mut first,
+        json!({"action":"threatFeedsDisable","requestId":"a4"}),
+    )
+    .await;
     assert_eq!(off["status"]["enabled"], false);
-    let gone = ask(&mut first, json!({"action":"threatFeedsFindings","requestId":"a5"})).await;
+    let gone = ask(
+        &mut first,
+        json!({"action":"threatFeedsFindings","requestId":"a5"}),
+    )
+    .await;
     assert_eq!(gone["findings"].as_array().unwrap().len(), 0);
 }
 
@@ -241,7 +267,11 @@ async fn a_result_pushed_onto_the_broadcast_never_reaches_a_client() {
     let bridge = boot(Some(service)).await;
     let (mut socket, _) = connect(&bridge).await;
     // Answered, so this connection is subscribed to the broadcast by now.
-    ask(&mut socket, json!({"action":"threatFeedsStatus","requestId":"warm"})).await;
+    ask(
+        &mut socket,
+        json!({"action":"threatFeedsStatus","requestId":"warm"}),
+    )
+    .await;
     bridge
         .broadcast
         .send(ServerMessage::ThreatFeedsResult {
@@ -249,6 +279,10 @@ async fn a_result_pushed_onto_the_broadcast_never_reaches_a_client() {
             outcome: ThreatFeedsOutcome::Failed,
         })
         .unwrap();
-    let answer = ask(&mut socket, json!({"action":"threatFeedsStatus","requestId":"real"})).await;
+    let answer = ask(
+        &mut socket,
+        json!({"action":"threatFeedsStatus","requestId":"real"}),
+    )
+    .await;
     assert_eq!(answer["requestId"], "real");
 }

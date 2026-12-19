@@ -31,7 +31,10 @@ fn an_empty_matcher_matches_nothing() {
 #[test]
 fn single_hosts_match_exactly_and_neighbours_do_not() {
     let m = build(&[(0, &["50.16.16.211", "2001:db8::1"])]);
-    assert_eq!(m.lookup_str("50.16.16.211").unwrap().entry, c("50.16.16.211"));
+    assert_eq!(
+        m.lookup_str("50.16.16.211").unwrap().entry,
+        c("50.16.16.211")
+    );
     assert_eq!(m.lookup_str("50.16.16.210"), None);
     assert_eq!(m.lookup_str("50.16.16.212"), None);
     assert!(m.lookup_str("2001:db8::1").is_some());
@@ -50,7 +53,10 @@ fn cidr_boundaries_are_inclusive_at_both_ends() {
 
 #[test]
 fn the_most_specific_entry_wins_across_feeds_and_ties_go_to_the_lower_feed() {
-    let m = build(&[(2, &["10.0.0.0/8", "192.0.2.0/24"]), (0, &["10.1.0.0/16", "192.0.2.0/24"])]);
+    let m = build(&[
+        (2, &["10.0.0.0/8", "192.0.2.0/24"]),
+        (0, &["10.1.0.0/16", "192.0.2.0/24"]),
+    ]);
     let hit = m.lookup_str("10.1.2.3").unwrap();
     assert_eq!((hit.feed, hit.entry), (0, c("10.1.0.0/16")));
     let hit = m.lookup_str("10.2.2.3").unwrap();
@@ -87,7 +93,17 @@ fn v4_and_v6_tables_never_cross() {
 #[test]
 fn unusable_destinations_are_skipped_not_matched() {
     let m = build(&[(0, &["0.0.0.0/8"])]);
-    for text in ["", " ", "example.com", "1.2.3", "1.2.3.4.5", "[::1]", "1.2.3.4/24", "fe80::1%eth0", "999.1.1.1"] {
+    for text in [
+        "",
+        " ",
+        "example.com",
+        "1.2.3",
+        "1.2.3.4.5",
+        "[::1]",
+        "1.2.3.4/24",
+        "fe80::1%eth0",
+        "999.1.1.1",
+    ] {
         assert_eq!(m.lookup_str(text), None, "{text:?}");
     }
 }

@@ -54,7 +54,9 @@ impl Store {
     fn ensure_dir(&self) -> io::Result<()> {
         match fs::symlink_metadata(&self.dir) {
             Ok(meta) if meta.is_dir() => Ok(()),
-            Ok(_) => Err(state_file::invalid("the threat feed folder is not a folder")),
+            Ok(_) => Err(state_file::invalid(
+                "the threat feed folder is not a folder",
+            )),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 fs::DirBuilder::new().mode(0o700).create(&self.dir)
             }

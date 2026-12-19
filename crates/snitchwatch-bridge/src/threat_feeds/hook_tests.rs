@@ -7,7 +7,9 @@ use crate::threat_feeds::service::ThreatFeeds;
 use crate::threat_feeds::test_support::FakeFetcher;
 use snitchwatch_proto::protocol::{Event, Operator, Statistics};
 
-fn service_with(threat: Option<Arc<ThreatFeeds>>) -> (UiService, broadcast::Receiver<ServerMessage>) {
+fn service_with(
+    threat: Option<Arc<ThreatFeeds>>,
+) -> (UiService, broadcast::Receiver<ServerMessage>) {
     let (tx, rx) = broadcast::channel(64);
     let svc = UiService::new(
         Arc::new(Mutex::new(ConnectionCache::new(64))),
@@ -99,12 +101,18 @@ async fn a_prompted_connection_is_checked_too_even_with_no_gui_to_ask() {
     let (svc, _rx) = service_with(Some(threat.clone()));
     let refused = svc.ask_rule(Request::new(connection("203.0.113.9"))).await;
     assert!(refused.is_err(), "no authenticated GUI: the daemon decides");
-    assert!(threat.findings().is_empty(), "an unlisted address is not a finding");
+    assert!(
+        threat.findings().is_empty(),
+        "an unlisted address is not a finding"
+    );
     let _ = svc.ask_rule(Request::new(connection("1.10.20.5"))).await;
     let found = threat.findings();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].matched_entry, "1.10.16.0/20");
-    assert_eq!(found[0].connection.action, None, "still undecided when seen");
+    assert_eq!(
+        found[0].connection.action, None,
+        "still undecided when seen"
+    );
 }
 
 #[tokio::test]
@@ -113,9 +121,15 @@ async fn off_or_absent_the_hook_changes_nothing() {
     let (svc, mut rx) = service_with(Some(off.clone()));
     ping(&svc, vec![event("50.16.16.211")]).await;
     assert!(off.findings().is_empty());
-    assert!(matches!(rx.try_recv().unwrap(), ServerMessage::InsertConnectionRows { .. }));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ServerMessage::InsertConnectionRows { .. }
+    ));
 
     let (svc, mut rx) = service_with(None);
     ping(&svc, vec![event("50.16.16.211")]).await;
-    assert!(matches!(rx.try_recv().unwrap(), ServerMessage::InsertConnectionRows { .. }));
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ServerMessage::InsertConnectionRows { .. }
+    ));
 }

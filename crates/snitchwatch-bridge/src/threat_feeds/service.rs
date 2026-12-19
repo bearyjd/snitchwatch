@@ -80,7 +80,11 @@ pub fn system_clock() -> Clock {
 
 fn jittered(base: Duration) -> Duration {
     let max = base.as_secs() * JITTER_PERCENT / 100;
-    base + Duration::from_secs(if max == 0 { 0 } else { rand::random::<u64>() % (max + 1) })
+    base + Duration::from_secs(if max == 0 {
+        0
+    } else {
+        rand::random::<u64>() % (max + 1)
+    })
 }
 
 fn reason_for(error: &ParseError) -> &'static str {
@@ -111,9 +115,10 @@ impl ThreatFeeds {
             feeds: FEEDS.iter().map(|_| FeedState::default()).collect(),
             ..Inner::default()
         };
-        let consented = store.as_ref().and_then(Store::load_consent).is_some_and(|c| {
-            c.enabled && c.consent_text_id == THREAT_FEEDS_CONSENT_TEXT_ID
-        });
+        let consented = store
+            .as_ref()
+            .and_then(Store::load_consent)
+            .is_some_and(|c| c.enabled && c.consent_text_id == THREAT_FEEDS_CONSENT_TEXT_ID);
         if consented {
             inner.enabled = true;
             let now_ms = clock();

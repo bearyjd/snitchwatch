@@ -36,7 +36,10 @@ async fn the_analysis_export_carries_no_trace_of_a_finding() {
     let key = hmac::Key::new(hmac::HMAC_SHA256, &[7; 32]);
     let document = build(&snapshot, &ExportFilters::default(), &key, &control()).unwrap();
     let text = serde_json::to_string(&document).unwrap().to_lowercase();
-    assert!(text.contains("\"groups\""), "the export has its groups: {text}");
+    assert!(
+        text.contains("\"groups\""),
+        "the export has its groups: {text}"
+    );
     for needle in [
         CANARY_IP,
         "feodo",
@@ -77,10 +80,20 @@ fn export_diagnostics_and_support_code_never_reference_threat_feeds() {
     for root in &roots {
         collect(root, &mut files);
     }
-    assert!(files.len() >= 10, "the guard found too few files: {files:?}");
+    assert!(
+        files.len() >= 10,
+        "the guard found too few files: {files:?}"
+    );
     for file in files {
-        let text = std::fs::read_to_string(&file).unwrap_or_default().to_lowercase();
-        for needle in ["threat_feeds", "threatfeeds", "threat feed", "threatfinding"] {
+        let text = std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .to_lowercase();
+        for needle in [
+            "threat_feeds",
+            "threatfeeds",
+            "threat feed",
+            "threatfinding",
+        ] {
             assert!(
                 !text.contains(needle),
                 "{} mentions {needle}: findings must stay out of exports and support output",

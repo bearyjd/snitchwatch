@@ -20,8 +20,12 @@ pub enum ParseError {
     NotUtf8,
     TooLarge,
     TooManyEntries,
-    LineTooLong { line: usize },
-    BadLine { line: usize },
+    LineTooLong {
+        line: usize,
+    },
+    BadLine {
+        line: usize,
+    },
     /// No entries at all: a comment-only or empty body is not a list.
     Empty,
 }

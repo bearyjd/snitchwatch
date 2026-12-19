@@ -44,7 +44,10 @@ async fn off_by_default_it_fetches_nothing_matches_nothing_and_lists_the_urls() 
     assert!(!status.enabled);
     let urls: Vec<_> = status.feeds.iter().map(|f| f.url.as_str()).collect();
     assert_eq!(urls, [FEODO, DROP4, DROP6]);
-    assert!(status.feeds.iter().all(|f| f.entries == 0 && f.last_updated_ms.is_none()));
+    assert!(status
+        .feeds
+        .iter()
+        .all(|f| f.entries == 0 && f.last_updated_ms.is_none()));
     assert_eq!(status.refresh_interval_secs, 6 * 3600);
 }
 
@@ -57,7 +60,10 @@ async fn enabling_fetches_every_feed_once_and_new_connections_match() {
     assert_eq!(fetcher.calls().len(), 3);
     assert_eq!(feed_status(&s, "feodo-ipblocklist").entries, 2);
     assert_eq!(feed_status(&s, "spamhaus-drop-v4").entries, 1);
-    assert_eq!(feed_status(&s, "spamhaus-drop-v4").last_updated_ms, Some(1_000_000));
+    assert_eq!(
+        feed_status(&s, "spamhaus-drop-v4").last_updated_ms,
+        Some(1_000_000)
+    );
 
     s.observe(&row("50.16.16.211"));
     s.observe(&row("1.10.20.5"));
@@ -66,13 +72,19 @@ async fn enabling_fetches_every_feed_once_and_new_connections_match() {
     s.observe(&row(""));
     let found = s.findings();
     assert_eq!(found.len(), 3);
-    let drop = found.iter().find(|f| f.feed_id == "spamhaus-drop-v4").unwrap();
+    let drop = found
+        .iter()
+        .find(|f| f.feed_id == "spamhaus-drop-v4")
+        .unwrap();
     assert_eq!(drop.feed_name, "Spamhaus DROP (IPv4)");
     assert_eq!(drop.matched_entry, "1.10.16.0/20");
     assert_eq!(drop.list_updated_ms, 1_000_000);
     assert_eq!(drop.connection.dst_ip, "1.10.20.5");
     assert_eq!(drop.connection.process, "curl");
-    let host = found.iter().find(|f| f.feed_id == "feodo-ipblocklist").unwrap();
+    let host = found
+        .iter()
+        .find(|f| f.feed_id == "feodo-ipblocklist")
+        .unwrap();
     assert_eq!(host.matched_entry, "50.16.16.211");
 }
 
@@ -145,7 +157,10 @@ async fn it_refreshes_about_every_six_hours_with_jitter_and_not_before() {
     let start = Instant::now();
     let next = s.tick().await.expect("a next refresh is scheduled");
     let wait = next - start;
-    assert!(wait >= 6 * HOUR && wait <= Duration::from_secs(6 * 3600 + 6 * 3600 * 15 / 100 + 1), "{wait:?}");
+    assert!(
+        wait >= 6 * HOUR && wait <= Duration::from_secs(6 * 3600 + 6 * 3600 * 15 / 100 + 1),
+        "{wait:?}"
+    );
 
     tokio::time::advance(5 * HOUR).await;
     s.tick().await;
@@ -188,7 +203,11 @@ async fn enabling_twice_does_not_refetch_and_disabling_forgets_everything() {
     s.disable().await.unwrap();
     assert!(!s.status().enabled);
     assert!(s.findings().is_empty());
-    assert!(s.status().feeds.iter().all(|f| f.entries == 0 && f.last_updated_ms.is_none()));
+    assert!(s
+        .status()
+        .feeds
+        .iter()
+        .all(|f| f.entries == 0 && f.last_updated_ms.is_none()));
     s.observe(&row("50.16.16.211"));
     assert!(s.findings().is_empty());
     tokio::time::advance(20 * HOUR).await;
@@ -237,7 +256,9 @@ async fn consent_and_lists_survive_a_restart_and_disable_removes_them() {
     second.disable().await.unwrap();
     let third = persisted(&fetcher, dir.path());
     assert!(!third.status().enabled);
-    assert!(std::fs::read_dir(dir.path().join("threat-feeds")).map_or(true, |mut d| d.next().is_none()));
+    assert!(
+        std::fs::read_dir(dir.path().join("threat-feeds")).map_or(true, |mut d| d.next().is_none())
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -252,13 +273,24 @@ async fn a_corrupt_cache_or_a_changed_consent_is_ignored_not_trusted() {
     std::fs::write(&feodo, b"{ not json").unwrap();
     let again = persisted(&fetcher, dir.path());
     assert!(again.status().enabled);
-    assert_eq!(feed_status(&again, "feodo-ipblocklist").entries, 0, "ignored, refetched later");
+    assert_eq!(
+        feed_status(&again, "feodo-ipblocklist").entries,
+        0,
+        "ignored, refetched later"
+    );
     assert_eq!(feed_status(&again, "spamhaus-drop-v4").entries, 1);
 
     let state = dir.path().join("threat-feeds/state.json");
-    std::fs::write(&state, br#"{"enabled":true,"consentTextId":"old-text","acceptedMs":1}"#).unwrap();
+    std::fs::write(
+        &state,
+        br#"{"enabled":true,"consentTextId":"old-text","acceptedMs":1}"#,
+    )
+    .unwrap();
     let changed = persisted(&fetcher, dir.path());
-    assert!(!changed.status().enabled, "consent for other wording is not consent");
+    assert!(
+        !changed.status().enabled,
+        "consent for other wording is not consent"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -266,10 +298,18 @@ async fn requests_are_answered_to_the_asker_with_a_status_or_the_findings() {
     let fetcher = FakeFetcher::healthy();
     let s = service(&fetcher);
     let reply = |message: ServerMessage| match message {
-        ServerMessage::ThreatFeedsResult { request_id, outcome } => (request_id, outcome),
+        ServerMessage::ThreatFeedsResult {
+            request_id,
+            outcome,
+        } => (request_id, outcome),
         other => panic!("{other:?}"),
     };
-    let (id, outcome) = reply(s.handle(&ClientMessage::ThreatFeedsStatus { request_id: "a".into() }).await);
+    let (id, outcome) = reply(
+        s.handle(&ClientMessage::ThreatFeedsStatus {
+            request_id: "a".into(),
+        })
+        .await,
+    );
     assert_eq!(id, "a");
     assert!(matches!(outcome, ThreatFeedsOutcome::Status { status } if !status.enabled));
 
@@ -283,18 +323,39 @@ async fn requests_are_answered_to_the_asker_with_a_status_or_the_findings() {
     assert!(matches!(outcome, ThreatFeedsOutcome::Status { status } if status.enabled));
     s.tick().await;
     s.observe(&row("50.16.16.211"));
-    let (_, outcome) = reply(s.handle(&ClientMessage::ThreatFeedsFindings { request_id: "c".into() }).await);
+    let (_, outcome) = reply(
+        s.handle(&ClientMessage::ThreatFeedsFindings {
+            request_id: "c".into(),
+        })
+        .await,
+    );
     match outcome {
-        ThreatFeedsOutcome::Findings { findings, cap, status } => {
+        ThreatFeedsOutcome::Findings {
+            findings,
+            cap,
+            status,
+        } => {
             assert_eq!((findings.len(), cap), (1, 200));
             assert!(status.enabled);
         }
         other => panic!("{other:?}"),
     }
-    let (_, outcome) = reply(s.handle(&ClientMessage::ThreatFeedsDisable { request_id: "d".into() }).await);
+    let (_, outcome) = reply(
+        s.handle(&ClientMessage::ThreatFeedsDisable {
+            request_id: "d".into(),
+        })
+        .await,
+    );
     assert!(matches!(outcome, ThreatFeedsOutcome::Status { status } if !status.enabled));
-    let (_, outcome) = reply(s.handle(&ClientMessage::ThreatFeedsFindings { request_id: "e".into() }).await);
-    assert!(matches!(outcome, ThreatFeedsOutcome::Findings { findings, .. } if findings.is_empty()));
+    let (_, outcome) = reply(
+        s.handle(&ClientMessage::ThreatFeedsFindings {
+            request_id: "e".into(),
+        })
+        .await,
+    );
+    assert!(
+        matches!(outcome, ThreatFeedsOutcome::Findings { findings, .. } if findings.is_empty())
+    );
 }
 
 #[tokio::test(start_paused = true)]

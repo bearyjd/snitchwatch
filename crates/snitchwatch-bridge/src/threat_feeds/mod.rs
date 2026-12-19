@@ -21,6 +21,8 @@ pub mod store;
 pub(crate) mod test_support;
 
 #[cfg(test)]
+mod exclusion_tests;
+#[cfg(test)]
 mod findings_tests;
 #[cfg(test)]
 mod matcher_tests;
@@ -28,5 +30,3 @@ mod matcher_tests;
 mod parse_tests;
 #[cfg(test)]
 mod service_tests;
-#[cfg(test)]
-mod exclusion_tests;
