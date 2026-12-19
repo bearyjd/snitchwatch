@@ -15,6 +15,7 @@
 //! [`super::row_store::RowStore`] owns a `ConnectionFilter` and projects a
 //! `visible` index list from it; the cxx-qt wrapper reads that projection.
 
+pub use super::destination_scope::DestinationScope;
 pub use super::geo_scope::GeoScope;
 use snitchwatch_bridge::ws_messages::ConnectionRow;
 use std::{collections::HashMap, sync::Arc};
@@ -195,6 +196,8 @@ fn parse_terms(query: &str) -> Vec<Term> {
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionFilter {
     geo_scope: Option<GeoScope>,
+    /// The reverse pivot (session-only): exactly one destination.
+    destination_scope: Option<DestinationScope>,
     // Some means production prepared-only mode: absent records never decode
     // the MMDB or masquerade as unknown locations during Qt-side filtering.
     prepared_geo: Option<Arc<HashMap<String, GeoIdentity>>>,
@@ -219,6 +222,7 @@ pub struct ConnectionFilter {
 impl PartialEq for ConnectionFilter {
     fn eq(&self, other: &Self) -> bool {
         self.geo_scope == other.geo_scope
+            && self.destination_scope == other.destination_scope
             && self.query == other.query
             && self.pending_only == other.pending_only
             && self.denied_only == other.denied_only
@@ -275,6 +279,12 @@ impl ConnectionFilter {
     pub fn set_geo_scope(&mut self, scope: Option<GeoScope>) {
         self.geo_scope = scope;
     }
+    pub fn destination_scope(&self) -> Option<&DestinationScope> {
+        self.destination_scope.as_ref()
+    }
+    pub fn set_destination_scope(&mut self, scope: Option<DestinationScope>) {
+        self.destination_scope = scope;
+    }
     fn resolved<'a>(&'a self, row: &ConnectionRow) -> Option<Cow<'a, GeoIdentity>> {
         if let Some(facts) = &self.prepared_geo {
             return facts.get(&row.id).map(Cow::Borrowed);
@@ -291,6 +301,7 @@ impl ConnectionFilter {
     /// over the full store.
     pub fn is_active(&self) -> bool {
         self.geo_scope.is_some()
+            || self.destination_scope.is_some()
             || self.pending_only
             || self.denied_only
             || self.since_ms.is_some()
@@ -302,7 +313,9 @@ impl ConnectionFilter {
     /// some recommended rule is known. Off while the rules list is empty or
     /// unknown, so the default never narrows the list then (fail open).
     fn collapses(&self) -> bool {
-        self.needs_attention
+        // A destination pivot lists every app that connected, handled or not.
+        self.destination_scope.is_none()
+            && self.needs_attention
             && self
                 .attention
                 .as_ref()
@@ -314,6 +327,7 @@ impl ConnectionFilter {
     pub fn narrows_only_by_collapse(&self) -> bool {
         self.collapses()
             && self.geo_scope.is_none()
+            && self.destination_scope.is_none()
             && !self.pending_only
             && !self.denied_only
             && self.since_ms.is_none()
@@ -393,6 +407,12 @@ impl ConnectionFilter {
         if let Some(scope) = &self.geo_scope {
             parts.push(scope.description());
         }
+        if let Some(scope) = &self.destination_scope {
+            parts.push(format!(
+                "destination pivot: apps connecting to {} (background and system rows included)",
+                scope.key()
+            ));
+        }
         if !self.terms.is_empty() {
             parts.push(format!("search \"{}\"", self.query.trim()));
         }
@@ -458,6 +478,13 @@ impl ConnectionFilter {
             {
                 return false;
             }
+        }
+        if self
+            .destination_scope
+            .as_ref()
+            .is_some_and(|scope| !scope.matches(row))
+        {
+            return false;
         }
         self.terms.iter().all(|term| self.term_matches(term, row))
     }

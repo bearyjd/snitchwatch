@@ -60,7 +60,7 @@ pub(super) fn process_key(row: &ConnectionRow) -> String {
 
 /// The domain-group key/label for `row`: its registrable domain, or the
 /// destination IP for bare-IP / empty hosts.
-pub(super) fn domain_key(row: &ConnectionRow) -> String {
+pub(crate) fn domain_key(row: &ConnectionRow) -> String {
     let host = row.dst_host.trim();
     if host.is_empty() || is_ip(host) {
         row.dst_ip.clone()
@@ -71,7 +71,7 @@ pub(super) fn domain_key(row: &ConnectionRow) -> String {
 
 /// The host-group key for `row`: its lowercased hostname, or the destination
 /// IP for bare-IP / empty hosts (so such a host row equals its domain row).
-pub(super) fn host_key(row: &ConnectionRow) -> String {
+pub(crate) fn host_key(row: &ConnectionRow) -> String {
     let host = row.dst_host.trim();
     if host.is_empty() || is_ip(host) {
         row.dst_ip.clone()

@@ -25,6 +25,9 @@ impl qobject::ConnectionsModel {
             matched_rule: &'a str,
             #[serde(rename = "dstIp")]
             dst_ip: &'a str,
+            /// The host group key (what a destination pivot scopes to).
+            #[serde(rename = "hostKey")]
+            host_key: String,
             #[serde(rename = "bytesSent")]
             bytes_sent: u64,
             #[serde(rename = "bytesReceived")]
@@ -42,6 +45,7 @@ impl qobject::ConnectionsModel {
             protocol: &row.protocol,
             matched_rule: row.matched_rule.as_deref().unwrap_or_default(),
             dst_ip: &row.dst_ip,
+            host_key: crate::connections::grouping::host_key(row),
             bytes_sent: row.bytes_sent,
             bytes_received: row.bytes_received,
             bindable_process_path: is_bindable_process_path(

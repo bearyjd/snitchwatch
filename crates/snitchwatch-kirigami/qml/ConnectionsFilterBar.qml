@@ -14,6 +14,8 @@ import com.snitchwatch.shell
 Item {
     id: bar
     property var model
+    // Where focus goes when the pivot bar (which then hides) is cleared.
+    property Item returnFocusTo
 
     implicitHeight: column.implicitHeight + Kirigami.Units.smallSpacing * 2
 
@@ -89,6 +91,12 @@ Item {
             width: column.width
             model: bar.model
             returnFocusTo: addFilter
+        }
+
+        ConnectionsPivotBar {
+            width: column.width
+            model: bar.model
+            returnFocusTo: bar.returnFocusTo
         }
 
         BackgroundGroupBar {

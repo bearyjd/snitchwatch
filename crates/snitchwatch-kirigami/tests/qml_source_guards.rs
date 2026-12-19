@@ -40,6 +40,8 @@ const CONNECTIONS_PAGE: &str = concat!(
     "\n",
     include_str!("../qml/ConnectionsFilterChips.qml"),
     "\n",
+    include_str!("../qml/ConnectionsPivotBar.qml"),
+    "\n",
     include_str!("../qml/ConnectionsTopBar.qml"),
     "\n",
     include_str!("../qml/InspectorState.qml"),

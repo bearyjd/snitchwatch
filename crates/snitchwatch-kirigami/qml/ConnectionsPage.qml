@@ -230,6 +230,7 @@ Kirigami.Page {
     header: ConnectionsTopBar {
         id: topBar
         model: page.model
+        filterBar.returnFocusTo: listPane.view
         onAnalysisExportRequested: page.analysisExportRequested()
     }
 
