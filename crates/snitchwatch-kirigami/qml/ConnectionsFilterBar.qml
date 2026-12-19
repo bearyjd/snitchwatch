@@ -102,6 +102,7 @@ Item {
         BackgroundGroupBar {
             width: column.width
             model: bar.model
+            suspended: bar.model ? bar.model.destinationPivotKind !== "" : false
         }
 
         // Echoes the typed query: external text, so PlainText (batch 8).

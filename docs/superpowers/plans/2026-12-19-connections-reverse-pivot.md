@@ -39,10 +39,12 @@ control in the filter bar.
   nothing), properties `destinationPivotKind` / `destinationPivotKey`
   mirrored in `refresh_filter_state`. Setting a pivot also turns grouped mode
   on (deliberate side effect, stated in the menu text and the banner); clearing
-  leaves the mode as the user has it. `rowDetailsJson` gains `hostKey` and
-  `domainKey` so the menu can capture a plain row's destination at open time.
-* **No persistence.** Nothing writes `ConnectionFilter` to settings (checked by
-  grep); the pivot dies with the process, like the geo scope.
+  leaves the mode as the user has it. `rowDetailsJson` gains `hostKey` so
+  the menu can capture a plain row's destination at open time (group headers
+  carry their own key).
+* **No persistence.** No settings module references `ConnectionFilter` (a
+  `grep` over `src/settings*` and `src/paths.rs` finds nothing); the pivot dies
+  with the process, like the geo scope.
 * **Stale targets.** `ConnectionActions.snapshot()` copies the destination
   (kind + key) into the menu target when the menu opens. The pivot action
   dispatches only from `actions.target` behind `actions.valid()`, never from a
@@ -56,7 +58,10 @@ control in the filter bar.
   `ConnectionsPivotBar.qml` in `ConnectionsFilterBar.qml`: "Apps that connected
   to <key>" plus a focusable "Clear pivot" button, zero height and invisible when
   inactive (the `connections_accessible_names_qml` probe has no vertical slack).
-  Registered in `build.rs` and the QML guard source lists.
+  Registered in `build.rs` and the QML guard source lists. While pivoted,
+  `BackgroundGroupBar` hides its "Showing N of M" and "Background and system"
+  rows (`suspended`): they describe the collapse, which the pivot suspends, and
+  their counts are global. They return when the pivot clears.
 
 ## Files
 
@@ -78,9 +83,14 @@ not incremental, summary); the collapse is suspended while the scope is set.
 Row store: an upsert that moves a row into or out of the destination while the
 scope is set is planned correctly.
 
-QML probe (real key events through QtTest): Shift+F10 / Menu on a host header
-opens the menu, the pivot item is reachable by arrows and fires on Enter, the
-headers are then exactly the apps that connected; with rows updating while it
+QML probe (real key events through QtTest; the probe window is 4000 px high so
+every delegate of the cache-less list is instantiated): the Menu key on a domain
+header opens the menu (Shift+F10 opens the same menu and is covered by
+`connections_keyboard_qml`), a real mouse click on a header's Actions button
+opens it too, the pivot item is reachable by arrows and fires on Enter, the
+headers are then exactly the apps that connected, including a handled
+(recommended-rule) app the default list collapses, with the background controls
+hidden and back after Clear; with rows updating while it
 is active (a new app on the same host appears, a row to another host does not,
 an app's last row leaving removes its header); a menu opened on one
 destination and then reordered / recycled by injected rows still pivots the

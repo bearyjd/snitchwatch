@@ -31,7 +31,7 @@ Window {
     id: probe
     visible: true
     width: 1400
-    height: 1800
+    height: 4000
     property var failures: []
     property int step: 0
     property int stalls: 0
@@ -73,6 +73,7 @@ Window {
                  dstIp: ip, dstPort: 443, protocol: "tcp", direction: "outgoing",
                  action: "allow", bytesSent: 0, bytesReceived: 0, startedAtMs: 1 };
     }
+    readonly property string rec: "snitchwatch-default-chronyd"
     function send(msg) { model.applyServerMessageJson(JSON.stringify(msg)); }
     // The apps (level-0 headers) the list shows, sorted.
     function apps() {
@@ -151,16 +152,26 @@ Window {
         // 0: four apps on four destinations, grouped.
         { wait: () => "", run: () => {
             model.setGroupedMode(true);
+            // chronyd is "handled" (an enabled recommended rule allowed it, and
+            // it was seen at the baseline): the default list collapses it into
+            // "Background and system", but it did connect to cdn.example.com.
+            probe.send({ action: "clearConnectionRows" });
             probe.send({ action: "insertConnectionRows", rows: [
                 probe.conn("r1", "firefox", "cdn.example.com", "1.1.1.1"),
                 probe.conn("r2", "curl", "cdn.example.com", "1.1.1.1"),
                 probe.conn("r3", "slack", "other.example.org", "2.2.2.2"),
-                probe.conn("r4", "nc", "notexample.com", "3.3.3.3")] });
+                probe.conn("r4", "nc", "notexample.com", "3.3.3.3"),
+                Object.assign(probe.conn("h1", "chronyd", "cdn.example.com", "1.1.1.1"), { matchedRule: probe.rec })] });
+            probe.send({ action: "setRules", rules: [
+                { name: probe.rec, enabled: true, action: "allow", toggleable: true }] });
         } },
         // 1: an idle pivot bar takes no room; open firefox to reach its domain header.
         { wait: () => probe.appsAre(["firefox", "curl", "slack", "nc"]) ? "" : "four app headers", run: () => {
             const bar = probe.named("destinationPivotBar");
             probe.expect(bar !== null && !bar.visible && bar.height === 0, "an idle pivot bar must take no height");
+            probe.expect(model.backgroundCount === 1, "chronyd should be collapsed: " + model.backgroundCount);
+            const group = probe.named("backgroundGroup");
+            probe.expect(group && group.visible, "the background group is missing before the pivot");
             model.toggleProcessGroup("/usr/bin/firefox");
         } },
         // 2: the Menu key on the example.com domain header.
@@ -182,7 +193,10 @@ Window {
         { wait: () => probe.menuClosed() && model.destinationPivotKind === "domain" ? "" : "the pivot to apply", run: () => {
             probe.expect(model.destinationPivotKey === "example.com", "key: " + model.destinationPivotKey);
             probe.expect(model.grouped, "the pivot must show the apps, grouped");
-            probe.expect(probe.appsAre(["firefox", "curl"]), "apps: " + JSON.stringify(probe.apps()));
+            probe.expect(probe.appsAre(["firefox", "curl", "chronyd"]), "apps (the handled one included): " + JSON.stringify(probe.apps()));
+            const group = probe.named("backgroundGroup"), showing = probe.named("showingRow");
+            probe.expect(group && !group.visible && showing && !showing.visible,
+                         "the background controls misdescribe a pivoted list");
             probe.expect(model.filterSummary.indexOf("example.com") >= 0, "summary: " + model.filterSummary);
             const bar = probe.named("destinationPivotBar");
             probe.expect(bar && bar.visible, "the pivot bar is not shown");
@@ -194,15 +208,17 @@ Window {
             probe.send({ action: "updateConnectionRows", rows: [probe.conn("r2", "curl", "elsewhere.net", "4.4.4.4")] });
         } },
         // 5: wget appeared, dig never did, curl left; clear through the model.
-        { wait: () => model.totalCount === 6 && probe.appsAre(["firefox", "wget"]) ? "" : "wget in, curl out", run: () => {
+        { wait: () => model.totalCount === 7 && probe.appsAre(["firefox", "wget", "chronyd"]) ? "" : "wget in, curl out", run: () => {
             probe.expect(model.destinationPivotKey === "example.com", "the pivot must survive row updates");
             probe.expect(model.setDestinationPivot("", ""), "clearing must succeed");
             probe.expect(model.destinationPivotKind === "", "kind after clear: " + model.destinationPivotKind);
         } },
-        // 6: everything is back; open the menu on example.com again.
+        // 6: everything is back, chronyd collapsed again; open the menu on example.com.
         { wait: () => probe.appsAre(["firefox", "curl", "slack", "nc", "wget", "dig"]) && probe.headerIndex(1, "example.com") >= 0
               ? "" : "all six apps back, have " + JSON.stringify(probe.apps()) + " domain idx " + probe.headerIndex(1, "example.com")
                 + " count " + probe.list.count + " " + probe.dump() + " listH " + probe.list.height + " winH " + probe.height + " kind " + model.destinationPivotKind, run: () => {
+            const group = probe.named("backgroundGroup");
+            probe.expect(model.backgroundCount === 1 && group && group.visible, "the background group did not come back");
             probe.openMenuAt(probe.headerIndex(1, "example.com"));
         } },
         // 7: with the menu open, the list changes under it: the row the menu
@@ -214,7 +230,7 @@ Window {
             probe.send({ action: "moveConnetionRows", ids: ["r7", "r3"] });
         } },
         // 8: dispatch from the captured target, not from whatever is there now.
-        { wait: () => model.totalCount === 6 && probe.headerIndex(1, "example.com") < 0 && probe.appsAre(["curl", "slack", "nc", "wget", "dig", "aaa"])
+        { wait: () => model.totalCount === 7 && probe.appsAre(["curl", "slack", "nc", "wget", "dig", "aaa"])
               ? "" : "the list to change under the menu", run: () => {
             probe.expect(probe.menu.opened, "the menu closed itself while rows updated");
             probe.pivotByKeyboard();
@@ -222,7 +238,7 @@ Window {
         // 9: the pivot is the destination captured when the menu opened; clear it from the keyboard.
         { wait: () => probe.menuClosed() && model.destinationPivotKind === "domain" ? "" : "the pivot to apply", run: () => {
             probe.expect(model.destinationPivotKey === "example.com", "stale target: " + model.destinationPivotKey);
-            probe.expect(probe.appsAre(["wget"]), "apps: " + JSON.stringify(probe.apps()));
+            probe.expect(probe.appsAre(["wget", "chronyd"]), "apps: " + JSON.stringify(probe.apps()));
             const button = probe.named("clearPivotButton");
             probe.expect(button && button.visible && button.activeFocusOnTab, "Clear pivot is not a visible Tab stop");
             button.forceActiveFocus();
@@ -251,7 +267,24 @@ Window {
         { wait: () => probe.menuClosed() && model.destinationPivotKind === "host" ? "" : "the host pivot", run: () => {
             probe.expect(model.destinationPivotKey === "cdn.example.com", "key: " + model.destinationPivotKey);
             probe.expect(model.grouped, "a flat row's pivot must show the apps, grouped");
-            probe.expect(probe.appsAre(["wget"]), "apps: " + JSON.stringify(probe.apps()));
+            probe.expect(probe.appsAre(["wget", "chronyd"]), "apps: " + JSON.stringify(probe.apps()));
+            probe.expect(model.setDestinationPivot("", ""), "clear");
+            model.toggleProcessGroup("/usr/bin/wget");
+        } },
+        // 13b: the group header's Actions button, by a real click, offers the same pivot.
+        { wait: () => model.destinationPivotKind === "" && probe.headerIndex(1, "example.com") >= 0 ? "" : "wget's example.com header", run: () => {
+            const row = probe.list.itemAtIndex(probe.headerIndex(1, "example.com"));
+            const button = probe.find(row, it => it.objectName === "groupActionsButton");
+            probe.expect(button && button.visible, "no Actions button on the domain header");
+            tc.mouseClick(button, 2, 2);
+        } },
+        { wait: () => probe.menuOpen() ? "" : "menu open from the Actions button", run: () => {
+            probe.expect(probe.actions.target && probe.actions.target.destKey === "example.com",
+                         "Actions button captured: " + JSON.stringify(probe.actions.target));
+            probe.pivotByKeyboard();
+        } },
+        { wait: () => probe.menuClosed() && model.destinationPivotKind === "domain" ? "" : "the pivot from the Actions button", run: () => {
+            probe.expect(probe.appsAre(["wget", "chronyd"]), "apps: " + JSON.stringify(probe.apps()));
             probe.expect(model.setDestinationPivot("", ""), "clear");
         } },
         // 14: an app header has no destination to pivot on.

@@ -27,6 +27,7 @@ RowLayout {
         objectName: "destinationPivotText"
         Layout.fillWidth: true
         text: "Apps that connected to " + (pivot.kind === "domain" ? "the domain " : "") + pivot.key
+              + ". Background and system connections are included."
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
     }
