@@ -93,7 +93,7 @@ A **tower** step: it needs a real system-bridge host and is not run by this
 repo's CI. Backup, multi-user and uninstall guidance is in
 `docs/packaging/system-bridge-integration.md` "Connection history on disk";
 the guard for the paths below is `just package-check`
-(`tests/packaging_shape/history_docs.rs`).
+(`crates/snitchwatch-bridge/tests/packaging_shape/history_docs.rs`).
 
 - [ ] Before enabling: `ls -ld /var/lib/snitchwatch` is 0700 owned by
   `snitchwatch`, and `/var/lib/snitchwatch/history` does not exist (nothing is
@@ -108,10 +108,21 @@ the guard for the paths below is `just package-check`
 - [ ] `systemctl cat snitchwatch-system-bridge.service` still has
   `ReadWritePaths=/run/snitchwatch-auth` as its only writable path, plus
   `StateDirectory=snitchwatch` and `StateDirectoryMode=0700`.
-- [ ] Uninstall order: disable recording, "Delete history…", then confirm
-  `settings.json` and `history.db` are gone and history is off; then the
-  manual stop-sockets-and-service removal from the integration doc on a
-  second enable.
+- [ ] Uninstall, GUI path: disable recording, then "Delete history…" and
+  confirm. `sudo ls -l /var/lib/snitchwatch/history/` shows no `history.db`
+  and no `settings.json` (`history.lock` stays), and the Connection history
+  page reports history off.
+- [ ] Uninstall, manual path: enable history again and make some connections,
+  then run the stop, check, removal and start block from
+  "Connection history on disk" in the integration doc. All three units read
+  `inactive` before the `rm`, and afterwards `/var/lib/snitchwatch` and its
+  other contents (blocklists, profiles) are still there.
+- [ ] After that start: `systemctl is-active snitchwatch-system-bridge-grpc.socket
+  snitchwatch-system-bridge-gui.socket` reads `active` twice, the daemon
+  reconnects (`systemctl is-active snitchwatch-system-bridge.service` reads
+  `active` within a few seconds), the GUI reconnects, and history is off. If
+  the service stays inactive, record it: the doc's step-4 daemon restart is
+  then needed.
 
 ## Scanner (privileged) `file_drift`: real-host checklist
 
