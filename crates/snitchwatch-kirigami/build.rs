@@ -123,6 +123,8 @@ fn main() {
                 "qml/GeoDatabaseSettings.qml",
                 "qml/ScannerPage.qml",
                 "qml/DaemonHealthPage.qml",
+                "qml/StatusPage.qml",
+                "qml/StatusRow.qml",
                 "qml/DenyStatusSection.qml",
                 "qml/AboutPage.qml",
                 "qml/GlobalDrawer.qml",

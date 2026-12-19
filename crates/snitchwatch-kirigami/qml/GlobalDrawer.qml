@@ -174,6 +174,11 @@ Kirigami.GlobalDrawer {
             onTriggered: drawer.openPage("diagnostics")
         },
         Kirigami.Action {
+            text: "Status"
+            icon.name: "dialog-information"
+            onTriggered: drawer.openPage("status")
+        },
+        Kirigami.Action {
             text: "Daemon Health"
             icon.name: "dialog-warning"
             onTriggered: drawer.openPage("daemonHealth")
