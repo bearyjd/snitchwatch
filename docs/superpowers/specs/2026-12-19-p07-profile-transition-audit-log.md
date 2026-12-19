@@ -139,10 +139,32 @@ they can be cleared.
   |---|---|
   | Records kept | 200, oldest dropped first |
   | Record age | 90 days, dropped at load and at each append |
-  | File size | 64 KiB, the read cap (`max_bytes`). Each record is at most about 300 bytes |
+  | File size | **512 KiB**, the read cap (`max_bytes`), **and enforced on write** (below) |
   | Profile name per record | 64 characters, through `strip_display_hazards`, then cut |
   | Network id | 64 characters, same treatment |
   | Enforcement reason sample | 200 characters, matching `MAX_DAEMON_TEXT_CHARS` in `profiles/enforcer.rs` |
+
+  **Worst-case arithmetic.** Each value is capped in characters, so its byte
+  size depends on encoding and escaping:
+
+  | Part of one record | Worst case in bytes |
+  |---|---|
+  | Two profile ids (1–64 of `[A-Za-z0-9_-]`) | 128 |
+  | Two names (64 characters, at most 4 bytes each in UTF-8, or 2 bytes each for an escaped `"` or `\`) | 512 |
+  | Network id | 256 |
+  | `reasonSample` (200 characters, `enforced` records only) | 800 |
+  | Keys, numbers, enums and punctuation | about 250 |
+  | **Total** | about 1.95 KB |
+
+  200 such records come to about 390 KB, which is under the 512 KiB cap. A
+  typical record is about 250 bytes, so a full typical file is about 50 KB.
+
+  **What save writes, load accepts.** This is the `rule_hits_file` rule
+  (`cache/rule_hits_file.rs:29-37`). After trimming by count and age, the
+  writer serialises the file. While the result is over 512 KiB, it drops the
+  oldest record and serialises again. A file the bridge wrote is therefore never
+  one its next load refuses as oversized. A test pins this with a property test
+  over maximum-length fields.
 
 - **Shape:**
 
@@ -186,7 +208,8 @@ senders (tests, CLI) carry `null`.
    feeding one writer task. **No blocking file I/O runs on the async path**
    (`state_file::write` fsyncs twice).
 3. The writer appends to its in-memory ring, trims by count and age, serialises
-   (at most 64 KiB) and calls `state_file::write` inside `spawn_blocking`.
+   (dropping the oldest records until the result fits 512 KiB) and calls
+   `state_file::write` inside `spawn_blocking`.
    Several queued records are coalesced into one write.
 4. If the channel is full, the record is dropped and `droppedSinceLoad` is
    incremented. The next written record carries the counter, and the GUI shows
@@ -195,9 +218,9 @@ senders (tests, CLI) carry `null`.
 
 **Atomicity and crash behaviour.** `state_file::write` leaves either the old
 file or the new one. A crash loses at most the records still queued, which is
-stated in the GUI help text. Write amplification is at most 64 KiB per
-coalesced write, at transition frequency. That is acceptable, and it is why
-the record cap is small.
+stated in the GUI help text. A coalesced write rewrites the whole file: about
+50 KB typically and at most 512 KiB, at transition frequency. That is
+acceptable, and it is why the record cap is small.
 
 ### Failure states
 
@@ -293,8 +316,10 @@ There is no NetworkManager, no D-Bus and no live daemon.
    because both hold `switch_lock`.
 3. **Bounds.** 201 records leave 200; a 91-day-old record is dropped at load;
    long names and network ids are cut and sanitised (bidi and control
-   characters removed); a serialised file at the record cap stays under
-   64 KiB (a property test over maximum-length fields).
+   characters removed). A property test over maximum-length fields, including
+   4-byte characters and escaped `"` and `\`, checks that every file the writer
+   produces is at most 512 KiB **and is accepted by the reader**, so what save
+   writes, load accepts.
 4. **File safety**, mirroring the state-file tests: mode 0600 after write; a
    symlink, FIFO, hard link, foreign owner or oversize file is refused and
    **left byte-identical**; a higher `v` is refused.

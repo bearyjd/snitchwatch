@@ -59,7 +59,7 @@ downloads up to eight unfiltered pages and filters them in QML.
 - **Collection loop.** `Read::step` (`reader.rs:490-522`) runs one bounded
   statement at a time. `take_rows` advances `after` to the **last returned
   row** (`reader.rs:537`).
-  - `cut()` turns "no rows read and the scan cap was hit" into `TooExpensive`
+  - With no rows read, `cut()` turns a Scan or Time cut into `TooExpensive` (Time at `limit` 1 into too slow at one) and any other cut into try-again
     (`reader.rs:475-487`).
   - **With a filter, scanning 20,000 rows and matching none is a normal answer,
     not "too expensive"**, and today's cursor could not move past rows that were
@@ -187,7 +187,10 @@ is two statements:
 2. **Fetch statement.** It reads the full columns and the bounded
    `possible_duplicate` flag (`reader_sql.rs:281-299`) for the matched ids only:
    `WHERE id IN (?, …)` with at most `limit + 1` ids, `ORDER BY ts_ms DESC, id
-   DESC`. These are rowid lookups.
+   DESC`. These are rowid lookups. Retention or a clear can evict an id between
+   the window statement and the fetch, so **getting fewer rows back than ids
+   sent is not an error**. The page carries the rows that are still there, and
+   the frontier does not change.
 
 **Frontier rule:**
 - When the page fills on the *k*-th match inside a window, the frontier is that
@@ -204,7 +207,8 @@ is two statements:
 |---|---|---|
 | Scan cap reached, rows delivered | `partial: Scan`, `end: More` | same |
 | Scan cap reached, **zero matches** | `TooExpensive` | **a page** with `events: []`, `partial: Scan`, `end: More`, `next_cursor` = frontier |
-| First window statement over budget, nothing examined | `TooExpensive` / too slow at one | unchanged: nothing examined means no frontier, so `TooExpensive` |
+| Time or Busy cut **after at least one window completed, zero matches** (the usual case for a sparse `LIKE` filter, about 40 windows to the 20,000-row cap inside the 2 s deadline) | with no rows, `cut()` turns Time into `TooExpensive` (or too slow at one) and Busy into try-again (`reader.rs:475-487`) | **a page** with `events: []`, `partial: Time` or `Busy`, `end: More`, `next_cursor` = frontier. The filtered `cut()` checks "has the frontier advanced", not "are there rows" |
+| First window statement over budget, nothing examined | `TooExpensive` / too slow at one | unchanged: no window completed means no frontier, so `TooExpensive`. This is the **only** filtered `TooExpensive` |
 | Range start reached | n/a | `end: "RangeStart"` (new `End` variant, only sent with the capability) |
 | Byte bound | `partial: Bytes` | same, with the frontier at the last delivered row |
 

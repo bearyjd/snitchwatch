@@ -183,10 +183,25 @@ with `SNITCHWATCH_LOG`.
   in memory only.
 - **What an entry holds:**
   - `atMs`, `level`, `target`;
-  - `message`, the **static message string only**: format arguments are not
-    captured, because structured fields are separate in `tracing`;
+  - the **callsite**: `Metadata::file()` and `line()`, which names the log
+    statement without any runtime text;
+  - `message`, **only for allowlisted callsites** (see below);
   - allowlisted fields: `corr`, `notif`, `row`, `ok`, `elapsedMs`, `missed`,
     `kind`, `error_kind`.
+- **Why the message is not taken wholesale.** In `tracing`, `warn!("x {}", v)`
+  records the `message` field as the formatted text, with `v` interpolated.
+  The event carries no separate static template string. A layer that stored
+  `message` would therefore capture whatever paths, hosts or rule names a call
+  formats in. The rule is:
+  - **By default the message text is dropped.** The entry is identified by
+    callsite, plus allowlisted fields.
+  - **A message is kept only for callsites on a fixed allowlist** of log
+    statements that format no arguments, such as
+    `warn!(id = reply.id, ok, "ignoring a late daemon reply")`
+    (`daemon_commands.rs:525`). The allowlist is keyed by target, file and line
+    pattern, and is pinned by a test that greps those callsites for `{`.
+  - Even then, the text goes through `strip_display_hazards` and the C06
+    `redact` pipeline.
 - **Bounds.** Other fields are dropped. Each string value goes through
   `strip_display_hazards` and the C06 pipeline and is capped at 200 characters.
 - **Placement.** The layer sits in `crates/snitchwatch-bridge-cli/src/logging.rs`,
@@ -281,7 +296,11 @@ explicit `truncated` marker.
    paths).
 3. Profile and network identifiers are replaced by `analysis_export::redaction`
    pseudonyms with a fresh per-bundle key (`fresh_key`, `redaction.rs:11-13`),
-   so two bundles cannot be linked by label.
+   so two bundles cannot be linked by label. Only `fresh_key` is `pub` today.
+   `digest`, `Redactor` and `register` are `pub(super)` (`redaction.rs:17`,
+   `:34`, `:65`). O04-3 therefore needs a small visibility change, or a
+   `pub fn label(key, domain, bytes)` wrapper. Either way the `snitchwatch-
+   redaction-v1` context string stays the same.
 4. A final pass asserts that no string contains the handshake token. The GUI
    holds the token, so it can check exactly. On failure it refuses to build the
    bundle.
@@ -315,7 +334,7 @@ explicit `truncated` marker.
 | The bridge writes the bundle to disk | `/var/lib/snitchwatch` is 0700 and owned by the service user, so the desktop user could not retrieve it |
 | A new `correlationId` field on every message | `requestId` already exists, is validated and is unique per process. Server-assigned IDs cover the rest without a wire change |
 | OpenTelemetry trace context | A heavy dependency and a collector model for a desktop app. Plain span fields give the same manual join |
-| Capturing formatted log messages | Format arguments carry paths and hosts. Static messages plus allowlisted fields avoid that |
+| Capturing formatted log messages | Format arguments carry paths and hosts. `tracing` interpolates them into `message`, so the ring keeps the callsite and allowlisted fields, and message text only for allowlisted no-argument callsites |
 | Including connection rows pseudonymised (as the analysis export does) | Duplicates the analysis export. A support bundle should not need activity data. The user can attach an analysis export separately |
 | A separate redactor for the bundle | Two scrubbers drift. C06's pipeline is the single source |
 
@@ -345,7 +364,10 @@ There is no live daemon or journal.
    lines).
 4. **Log ring.** Bounds (501 entries leave 500), the field allowlist, the
    200-character cap, redaction of a canary token in an allowlisted field, and
-   `?Debug` fields dropped.
+   `?Debug` fields dropped. **A callsite that formats an argument**
+   (`warn!("failed for {}", "/home/CANARYUSER/x")`) yields an entry with its
+   callsite and **no message text**, and the canary is absent. An allowlisted
+   no-argument callsite keeps its message.
 5. **Bundle redaction canaries.** Seed the token, `ARGSECRETCANARY`, a home
    path with a username, `ENVCANARY`, a profile name and a network id. Assert
    that none appears verbatim in the artifact, that pseudonyms differ between
@@ -369,7 +391,7 @@ There is no live daemon or journal.
 ## Risks
 
 - **Redaction gaps** in free text (crash lines, log fields). Mitigations:
-  static messages only, allowlisted fields, the C06 pipeline, an exact preview
+  message text only from allowlisted no-argument callsites, allowlisted fields, the C06 pipeline, an exact preview
   and user review.
 - **The daemon log join** depends on the daemon logging notification IDs, which
   is verified in the vendored master and unverified in v1.8.0. The bundle says
@@ -402,7 +424,7 @@ Codex second review on top of the adversarial review.
 | # | Decision | Recommendation |
 |---|---|---|
 | OD1 | Correlation ID source | **Reuse `requestId`**, with server-assigned `b-…` IDs where absent. No new wire field |
-| OD2 | Include the bridge log ring | **Yes**: WARN and above plus command INFO lines, 500 entries, static messages and allowlisted fields only |
+| OD2 | Include the bridge log ring | **Yes**: WARN and above plus command INFO lines, 500 entries, callsite plus allowlisted fields; message text only for allowlisted no-argument callsites |
 | OD3 | Connection, host or path data in the bundle | **None.** Point users to the analysis export if activity data is needed |
 | OD4 | Crash log and `gui.log` tails | **Crash tail: an opt-in checkbox, default on, last 50 lines, redacted. `gui.log`: opt-in, default off, last 200 lines, redacted** |
 | OD5 | Profile and network names | **Pseudonymise per bundle** (HMAC, fresh key) |
