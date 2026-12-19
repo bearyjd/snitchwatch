@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 mod daemon_and_flatpak_configs;
 mod endpoint_events;
 mod fetch_rule;
+mod history_docs;
 mod systemd_units_and_docs;
 
 fn workspace_file(rel: &str) -> PathBuf {
