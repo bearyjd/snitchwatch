@@ -39,48 +39,112 @@ enum Term {
     BadPort(String),
     /// `country:` — ISO-A2 code, from the geo resolver.
     Country(String),
+    /// `verdict:` — the row's verdict, exactly (`pending`, `allow`, `deny`,
+    /// `blocklist`).
+    Verdict(Verdict),
+    /// `verdict:` with a value that names no verdict. Matches nothing, like
+    /// [`Term::BadPort`].
+    BadVerdict(String),
     /// Anything else, including unknown prefixes (`ip:1.2.3.4`): a
     /// case-insensitive substring over process, host, ip, protocol, verdict
     /// and port text.
     Free(String),
 }
 
+/// One whitespace-separated token of a query, with where it sits in the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Token {
+    /// The token with its quote characters removed.
+    text: String,
+    /// True when the token started with a quote: a phrase is always free
+    /// text, even if it contains a colon.
+    phrase: bool,
+    /// Byte range of the token in the query, quotes included.
+    start: usize,
+    end: usize,
+    /// A quote was opened and never closed, so the token took the rest of the
+    /// string.
+    unterminated: bool,
+}
+
 /// Split `query` on whitespace, keeping a double-quoted phrase together with
 /// its quotes stripped. An unterminated quote takes the rest of the string.
-/// The flag is true when the token started with a quote: a phrase is always
-/// free text, even if it contains a colon.
-fn split_tokens(query: &str) -> Vec<(String, bool)> {
+/// The spans let the chips (`chips.rs`) cut one token out of the original
+/// text without rewriting the rest.
+fn tokenize(query: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut started_quoted = false;
+    let mut start = 0;
+    let mut end = 0;
     let mut in_token = false;
     let mut in_quote = false;
-    for ch in query.chars() {
+    for (idx, ch) in query.char_indices() {
         match ch {
             '"' => {
                 if !in_token {
                     in_token = true;
                     started_quoted = true;
+                    start = idx;
                 }
                 in_quote = !in_quote;
+                end = idx + ch.len_utf8();
             }
             c if c.is_whitespace() && !in_quote => {
                 if in_token {
-                    tokens.push((std::mem::take(&mut current), started_quoted));
+                    tokens.push(Token {
+                        text: std::mem::take(&mut current),
+                        phrase: started_quoted,
+                        start,
+                        end,
+                        unterminated: false,
+                    });
                     in_token = false;
                     started_quoted = false;
                 }
             }
             c => {
-                in_token = true;
+                if !in_token {
+                    in_token = true;
+                    start = idx;
+                }
                 current.push(c);
+                end = idx + c.len_utf8();
             }
         }
     }
     if in_token {
-        tokens.push((current, started_quoted));
+        tokens.push(Token {
+            text: current,
+            phrase: started_quoted,
+            start,
+            end,
+            unterminated: in_quote,
+        });
     }
     tokens
+}
+
+/// [`tokenize`] without the spans.
+fn split_tokens(query: &str) -> Vec<(String, bool)> {
+    tokenize(query)
+        .into_iter()
+        .map(|t| (t.text, t.phrase))
+        .collect()
+}
+
+/// The prefixes that make a token a typed term (and, in `chips.rs`, a chip).
+const TERM_PREFIXES: [&str; 5] = ["verdict", "app", "host", "port", "country"];
+
+/// The verdict a `verdict:` value names, or `None` when it names none.
+fn parse_verdict(value: &str) -> Option<Verdict> {
+    match value.to_lowercase().as_str() {
+        "pending" => Some(Verdict::Pending),
+        "allow" | "allowed" => Some(Verdict::Allowed),
+        "deny" | "denied" => Some(Verdict::Denied),
+        "blocklist" | "blocklisted" => Some(Verdict::Blocklisted),
+        _ => None,
+    }
 }
 
 /// Split `query` into terms. Blank input, an empty phrase (`""`) and a known
@@ -97,7 +161,7 @@ fn parse_terms(query: &str) -> Vec<Term> {
             let Some((prefix, value)) = lower.split_once(':') else {
                 return Some(Term::Free(lower));
             };
-            let known = matches!(prefix, "app" | "host" | "port" | "country");
+            let known = TERM_PREFIXES.contains(&prefix);
             if !known {
                 return Some(Term::Free(lower));
             }
@@ -111,6 +175,9 @@ fn parse_terms(query: &str) -> Vec<Term> {
                     .parse::<u16>()
                     .map(Term::Port)
                     .unwrap_or_else(|_| Term::BadPort(value.to_string())),
+                "verdict" => parse_verdict(value)
+                    .map(Term::Verdict)
+                    .unwrap_or_else(|| Term::BadVerdict(value.to_string())),
                 _ => Term::Country(value.to_uppercase()),
             })
         })
@@ -120,7 +187,8 @@ fn parse_terms(query: &str) -> Vec<Term> {
 /// The connections search/filter predicate.
 ///
 /// `query` is a whitespace-separated list of terms, all of which must match
-/// (see [`Term`]; the prefixes are `app:`, `host:`, `port:`, `country:`).
+/// (see [`Term`]; the prefixes are `verdict:`, `app:`, `host:`, `port:`,
+/// `country:`).
 /// Empty query matches everything. `pending_only` restricts to rows still
 /// awaiting a decision, `denied_only` to rows whose verdict is denied, and
 /// `since_ms` ("From now") to rows that started at or after that instant.
@@ -350,6 +418,9 @@ impl ConnectionFilter {
         for term in &self.terms {
             let note = match term {
                 Term::BadPort(v) => format!("port:{v} is not a port number, so no rows match."),
+                Term::BadVerdict(v) => format!(
+                    "verdict:{v} is not pending, allow, deny or blocklist, so no rows match."
+                ),
                 Term::Country(_) if !self.geo.as_ref().is_some_and(|g| g.has_database()) => {
                     "country: matches nothing because no GeoIP database is installed.".to_string()
                 }
@@ -404,7 +475,8 @@ impl ConnectionFilter {
                 row.dst_host.to_lowercase().contains(v) || row.dst_ip.to_lowercase().contains(v)
             }
             Term::Port(p) => row.dst_port == *p,
-            Term::BadPort(_) => false,
+            Term::BadPort(_) | Term::BadVerdict(_) => false,
+            Term::Verdict(v) => Verdict::of(row) == *v,
             Term::Country(code) => self.resolved(row).is_some_and(|resolved| {
                 resolved.country_key.strip_prefix("country:") == Some(code.as_str())
             }),
@@ -451,5 +523,6 @@ pub fn auto_select_target(
     new_pending_ids.first().map(|id| id.to_string())
 }
 
+pub mod chips;
 #[cfg(test)]
 mod tests;

@@ -1,6 +1,6 @@
 // Connections filter bar: the Pending only / Denied only / From now / Full
-// list switches, the exception-first controls (BackgroundGroupBar) and the
-// filter summary. Hosted as the page's `header`, above the list and
+// list switches, the filter chips (ConnectionsFilterChips), the
+// exception-first controls (BackgroundGroupBar) and the filter summary. Hosted as the page's `header`, above the list and
 // outside the fixed-height title row, so a wrapping Flow pushes the list down
 // instead of covering its first rows. Every switch is bound to the model's
 // state, so it follows external changes; a toggle forwards to the model and
@@ -71,6 +71,24 @@ Item {
                     checked = Qt.binding(() => bar.model ? !bar.model.filterNeedsAttention : false)
                 }
             }
+            // Opens the kind + value row under the chips.
+            RoundedButton {
+                id: addFilter
+                objectName: "chipAddToggle"
+                text: chips.adding ? "Hide add filter" : "Add filter\u2026"
+                Accessible.name: chips.adding ? "Hide the add filter form" : "Add a filter chip"
+                onClicked: {
+                    chips.adding = !chips.adding
+                    if (chips.adding) chips.focusValue()
+                }
+            }
+        }
+
+        ConnectionsFilterChips {
+            id: chips
+            width: column.width
+            model: bar.model
+            returnFocusTo: addFilter
         }
 
         BackgroundGroupBar {

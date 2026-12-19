@@ -38,6 +38,7 @@ fn main() {
                 "qml/RuleScopePreview.qml",
                 "qml/ConnectionsHeader.qml",
                 "qml/ConnectionsFilterBar.qml",
+                "qml/ConnectionsFilterChips.qml",
                 "qml/ConnectionsTopBar.qml",
                 "qml/AnalysisExportSheet.qml",
                 "qml/StackNav.qml",
