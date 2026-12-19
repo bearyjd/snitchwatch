@@ -93,6 +93,36 @@ Kirigami.ApplicationWindow {
                 if (!standing.includes("default action") || !standing.includes("prompt arrived without a GUI")
                     || !standing.includes("earlier sessions"))
                     throw new Error("Current coverage must retain known gaps and older-session uncertainty");
+                const expected = {
+                    "bridge-down": "bridge was not running",
+                    "daemon-disconnected": "disconnected from the bridge",
+                    "upstream-loss": "dropped events",
+                    "queue-overflow": "too fast to be recorded",
+                    "admission-drop": "not admitted",
+                    "write-failed": "could not be written",
+                    "disabled": "turned off",
+                    "evicted": "removed to stay within",
+                    "clock-jump": "clock",
+                    "uncertain": "not certain"
+                };
+                for (const cause of Object.keys(expected)) {
+                    const label = page.labelGapCause(cause);
+                    if (typeof label !== "string" || label.length === 0 || label.includes(cause)
+                        || !label.includes(expected[cause]))
+                        throw new Error("Gap cause " + cause + " has no plain label: " + label);
+                }
+                for (const odd of ["future-cause", "", null, undefined, 7]) {
+                    const label = page.labelGapCause(odd);
+                    if (typeof label !== "string" || label.length === 0)
+                        throw new Error("Unknown gap cause must still have a label: " + odd);
+                    if (typeof odd === "string" && odd && !label.includes(odd))
+                        throw new Error("Unknown gap cause must be named, not hidden: " + label);
+                }
+                historyController.pageJson = JSON.stringify({events:[], coverage:[],
+                    gaps:[{cause:"queue-overflow", start_ms:2, end_ms:9}], window_lo_ms:1, window_hi_ms:30});
+                const row = root.find(page, "historyGapRow");
+                if (!row || row.text.includes("queue-overflow") || !row.text.includes("too fast to be recorded"))
+                    throw new Error("A gap row must show the plain label, not the wire value");
                 console.warn("HISTORY_COMPLETE");
             } catch (error) {
                 console.warn("HISTORY_FAILED: " + error);

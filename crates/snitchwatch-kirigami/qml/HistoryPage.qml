@@ -75,6 +75,26 @@ Kirigami.ScrollablePage {
         }
     }
 
+    // Plain-language text for a gap's wire cause (history `GAP_CAUSES`). Keep
+    // every cause's wording here; an unknown future value is named, not hidden.
+    function labelGapCause(cause) {
+        switch (cause) {
+        case "bridge-down": return "The Snitchwatch bridge was not running";
+        case "daemon-disconnected": return "The firewall daemon was disconnected from the bridge";
+        case "upstream-loss": return "The daemon reported dropped events (at least this many)";
+        case "queue-overflow": return "Events arrived too fast to be recorded and some were dropped";
+        case "admission-drop": return "Some events were not admitted to the recorder";
+        case "write-failed": return "Some events could not be written to the history file";
+        case "disabled": return "History recording was turned off";
+        case "evicted": return "Older records were removed to stay within the history limits";
+        case "clock-jump": return "The system clock jumped, so event times in this span may be unreliable";
+        case "uncertain": return "A restart or crash left it not certain what was missed";
+        default:
+            return typeof cause === "string" && cause.length > 0
+                ? "Unrecognised cause (" + cause + ")" : "Unknown cause";
+        }
+    }
+
     function coverageNotes(standing) {
         if (!standing)
             return "";
@@ -318,7 +338,8 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: "Coverage gap · " + (modelData.cause || "unknown cause")
+                    objectName: "historyGapRow"
+                    text: "Coverage gap · " + page.labelGapCause(modelData.cause)
                         + " · " + page.when(modelData.start_ms) + " – " + page.when(modelData.end_ms)
                 }
             }
