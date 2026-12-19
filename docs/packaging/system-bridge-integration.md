@@ -249,6 +249,114 @@ deployment's `/usr/etc` from a console and `sudo systemctl restart
 opensnitch.service`. Never leave `127.0.0.1:50051` with `deny`: that is the
 squattable transport (#35).
 
+## Connection history on disk
+
+Connection history is opt-in and off until a user enables it in the GUI
+(Connection history page, "Enable recording…"). It needs **no packaging
+change**: the unit already carries everything it uses, and the bridge never
+creates anything for history until it is enabled.
+
+### Where it lives
+
+| Item | Value | Source |
+|---|---|---|
+| State directory (system bridge) | `/var/lib/snitchwatch`, created by `StateDirectory=snitchwatch` with `StateDirectoryMode=0700`, owned by `snitchwatch` | `packaging/system/snitchwatch-system-bridge.service`; `history::SYSTEM_STATE_DIR` |
+| History directory | `/var/lib/snitchwatch/history/`, 0700, owned by the bridge account; created on first enable | `history::DIR_NAME`, `history::locate` |
+| Database | `/var/lib/snitchwatch/history/history.db`, 0600 | `history::DB_FILE` |
+| Settings and consent record | `/var/lib/snitchwatch/history/settings.json`, 0600: the enabled flag, retention, budget and the consent record. It sits beside the database so clearing the database keeps it; deleting history removes it | `history::SETTINGS_FILE` |
+| Writer lock | `history.lock` in the same directory (the single-writer `flock`); clear and delete never remove it | `history/control_lock.rs` |
+| Transient files | `history.db.deleting` (a delete in progress) and `history.db.new` (a clear in progress), plus `history.db-journal` while a commit is open (journal mode is DELETE). A `-wal` or `-shm` next to the database is refused, not used | `history/control_files.rs`; `sqlite_file.rs` |
+
+The hardening is unchanged by history: `ProtectSystem=strict` with
+`ReadWritePaths=/run/snitchwatch-auth` as the only writable path.
+`StateDirectory=` is what makes `/var/lib/snitchwatch` writable under
+`ProtectSystem=strict`. The system bridge accepts no other state directory
+(`STATE_DIRECTORY` must be `/var/lib/snitchwatch`).
+
+There is no per-user unit since #35. A bridge started by hand for development
+finds its state directory from `STATE_DIRECTORY` or `SNITCHWATCH_STATE_DIR`
+(`docs/ENV.md`) and keeps history in `<state dir>/history/`; with neither set
+it has no state directory and history reports
+`unavailable: no persistent state directory`.
+
+Nothing here is a setting of the history feature itself: there is no variable
+or file that turns recording on. Only the GUI's enable action, with the
+consent text shown, writes `settings.json`.
+
+### Backups
+
+The database is unencrypted and holds raw application paths, destination hosts
+and IP addresses. A backup of it retains what the user later deletes, and a
+restore would bring deleted history back. Exclude the history directory, and
+only that: blocklist subscriptions and profiles live beside it in the same
+state directory and are worth backing up.
+
+```bash
+# Pick the line for your tool; each excludes only the history directory.
+restic backup /var/lib/snitchwatch --exclude=/var/lib/snitchwatch/history
+borg create --exclude=/var/lib/snitchwatch/history ::snitchwatch-{now} /var/lib/snitchwatch
+```
+
+For a backup tool that works from a list of paths, drop
+`/var/lib/snitchwatch/history` from the list. A filesystem or LVM snapshot
+cannot exclude one directory; treat its contents as containing history.
+This matches the opt-in text, which tells the user to exclude the database's
+parent directory from backups.
+
+### Several users on one host
+
+The system bridge keeps **one** store in `/var/lib/snitchwatch/history/` for
+the whole host. It does not tag rows by user. Every member of `snitchwatch-ui`
+can connect to the GUI socket (`SocketGroup=snitchwatch-ui`, `SocketMode=0660`)
+and so can read, enable, disable, clear and delete all users' history. Adding a
+user to the group therefore gives that user the whole history. This is the
+design (decisions 1 and 14 of the history plan), is stated in the opt-in text,
+and is not hidden by the GUI. Membership in `snitchwatch-ui` is the only
+boundary: there is no polkit step or per-user filter for history in v1.
+
+### Removing history, and uninstalling
+
+Removing the Flatpak GUI does **not** stop recording: the host bridge keeps
+writing history while it is enabled, and history stays on disk until it is
+deleted. In this order:
+
+1. In the GUI, choose "Disable recording (keep history)". Recording stops;
+   nothing is deleted yet.
+2. Choose "Delete history…", read the preview and confirm. This removes the
+   database and `settings.json`, turns recording off and revokes the consent
+   record, so history needs a fresh opt-in to start again.
+3. Remove the Flatpak GUI:
+   `flatpak uninstall org.snitchwatch.Snitchwatch`.
+
+If the GUI is already gone, delete history by hand, with the bridge stopped.
+Both packaged sockets can start the service on a connection, so a daemon reconnect could start an enabled writer in the middle
+of the delete. Stop both sockets **and** the service, check that all three stay
+stopped, remove only the history directory, then start the sockets again:
+
+```bash
+sudo systemctl stop snitchwatch-system-bridge-grpc.socket snitchwatch-system-bridge-gui.socket snitchwatch-system-bridge.service
+systemctl is-active snitchwatch-system-bridge-grpc.socket snitchwatch-system-bridge-gui.socket snitchwatch-system-bridge.service   # all three: inactive
+sudo rm -r -- /var/lib/snitchwatch/history
+sudo systemctl start snitchwatch-system-bridge-grpc.socket snitchwatch-system-bridge-gui.socket
+```
+
+`settings.json` is inside the removed directory, so history comes back off
+after the restart. **Never delete the whole `/var/lib/snitchwatch`**: it also
+holds blocklists, profiles and curated state. While the sockets are stopped
+the daemon has no UI to dial and applies its `DefaultAction` (`allow` as
+shipped; see "Missing socket, and console recovery" above); start the sockets
+again promptly, and read that section first if you opted into `deny`.
+
+A per-user (development) bridge has no unit and no sockets to stop. Stop the
+process you started, confirm it has exited, remove `<state dir>/history`, and
+start it again.
+
+What was and was not checked: the paths, modes and file names above are read
+from the unit files and the bridge code and are guarded by
+`just package-check` (`tests/packaging_shape/history_docs.rs`). The commands
+were **not** run against a real system bridge; that is the tower's
+acceptance step, in `docs/RUNBOOK.md`.
+
 ## GUI profile, migration, and verification
 
 Build/install the

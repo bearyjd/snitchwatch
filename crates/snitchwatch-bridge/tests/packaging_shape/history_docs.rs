@@ -180,7 +180,8 @@ fn uninstall_order_is_disable_delete_then_gui_and_never_removes_the_state_direct
             .unwrap_or_else(|| panic!("{SECTION:?} lacks {needle:?}"))
     };
     assert!(
-        at("Disable recording") < at("Delete history") && at("Delete history") < at("Remove the Flatpak"),
+        at("Disable recording") < at("Delete history")
+            && at("Delete history") < at("Remove the Flatpak"),
         "order must be: disable, delete, then remove the GUI"
     );
 
@@ -208,13 +209,16 @@ fn uninstall_order_is_disable_delete_then_gui_and_never_removes_the_state_direct
         .enumerate()
         .filter(|(_, line)| line.trim_start().starts_with("sudo rm"))
         .collect();
-    assert!(!rm_lines.is_empty(), "the manual removal command is missing");
+    assert!(
+        !rm_lines.is_empty(),
+        "the manual removal command is missing"
+    );
     let stop_line = section_body
         .lines()
         .position(|line| line.contains("systemctl stop"))
         .unwrap();
     for (index, line) in rm_lines {
-        assert!(line.contains(&format!("{dir}")), "rm must target {dir}: {line}");
+        assert!(line.contains(&dir), "rm must target {dir}: {line}");
         assert!(
             !line.trim_end().ends_with(SYSTEM_STATE_DIR),
             "rm must never target the whole state directory: {line}"
