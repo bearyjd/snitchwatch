@@ -118,3 +118,106 @@ fn a_kill_between_chunks_leaves_whole_chunks_and_the_new_retention() {
         assert!(gate.slot().get().is_some(), "{step}: recording again");
     }
 }
+
+/// The child: 70 rows inside a range and two outside, delete the range, die
+/// at the step.
+#[test]
+fn range_child() {
+    let (Ok(at), Ok(state)) = (std::env::var(KILL_AT), std::env::var(STATE)) else {
+        return;
+    };
+    let gate = ControlGate::start(Mode::User, Some(Path::new(&state)), Limits::default());
+    let capture = gate.slot().get().expect("recording");
+    let mut events: Vec<_> = (0..70)
+        .map(|i| {
+            event(
+                "/opt/canary-5521/bin",
+                &format!("{i}.canary-5521.example"),
+                1_000 + i,
+            )
+        })
+        .collect();
+    events.push(event("/usr/bin/curl", "new0.example", 5_000_000));
+    events.push(event("/usr/bin/curl", "new1.example", 5_000_001));
+    capture.observe(&events.iter().collect::<Vec<_>>());
+    let location = locate(Mode::User, Some(Path::new(&state))).unwrap();
+    while count(&location, "SELECT COUNT(*) FROM events") < 72 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let connection = gate.open_preview_session();
+    let session = connection.handle();
+    let token = session.preview_range(0, 2_000_000).unwrap().token;
+    let kill = |step: ScopedStep| {
+        if format!("{step:?}") == at {
+            // SAFETY: kill(2) on our own pid; no memory is touched.
+            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+        }
+    };
+    let _ = session.delete_range_observed(token, &kill);
+}
+
+#[test]
+fn a_kill_inside_a_range_delete_leaves_whole_chunks_with_one_merged_marker() {
+    // (step, range rows left, evicted rows in the ledger)
+    for (step, left, markers) in [
+        ("Begin", 70, 0),
+        ("Chunk(1)", 38, 1),
+        ("Chunk(2)", 6, 1),
+        ("Chunk(3)", 0, 1),
+        ("Evicted", 0, 1),
+    ] {
+        let root = tempdir();
+        let state = state_dir(&root);
+        let location = locate(Mode::User, Some(&state)).unwrap();
+        enable(&location, consent()).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "history::control_scoped_crash_tests::range_child",
+            ])
+            .args(["--test-threads=1", "--nocapture"])
+            .env(KILL_AT, step)
+            .env(STATE, &state)
+            .status()
+            .unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{step}: {status:?}");
+        let old = "SELECT COUNT(*) FROM events WHERE dst_host LIKE '%canary-5521%'";
+        assert_eq!(count(&location, old), left, "{step}");
+        assert_eq!(
+            count(
+                &location,
+                "SELECT COUNT(*) FROM events WHERE dst_host LIKE 'new%'"
+            ),
+            2,
+            "{step}: nothing outside the range was touched"
+        );
+        assert_eq!(
+            count(
+                &location,
+                "SELECT COUNT(*) FROM pragma_integrity_check WHERE integrity_check <> 'ok'"
+            ),
+            0,
+            "{step}"
+        );
+        // Each chunk and its marker are one transaction, and the chunks'
+        // markers merge: the count says exactly how many rows went.
+        assert_eq!(
+            count(
+                &location,
+                "SELECT COUNT(*) FROM gaps WHERE cause = 'evicted'"
+            ),
+            markers,
+            "{step}"
+        );
+        assert_eq!(
+            count(
+                &location,
+                "SELECT COALESCE(SUM(count), 0) FROM gaps WHERE cause = 'evicted'"
+            ),
+            70 - left,
+            "{step}"
+        );
+        let gate = ControlGate::start(Mode::User, Some(&state), Limits::default());
+        assert!(gate.slot().get().is_some(), "{step}: recording again");
+    }
+}

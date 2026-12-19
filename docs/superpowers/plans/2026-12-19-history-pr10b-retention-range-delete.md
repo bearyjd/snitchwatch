@@ -22,7 +22,10 @@ Both delete **in place, in bounded chunks** (S2), with the writer stopped, throu
 `Engine::evict_victims_after`: each chunk is one transaction that deletes the rows, deletes
 every snapshot nothing references any more (D7) and writes the `evicted` marker, so a crash
 leaves rows and no marker or the marker and no rows, never one without the other. No new
-schema (no v5), no new gap cause.
+schema change (the schema stays at its current version, 5), no new gap cause. One removal
+run leaves **one merged marker**: every chunk of a run starts its marker where the first
+chunk's started (`Victims::continuing_from`), so a large run cannot fill the 2048-row ledger
+and collapse older, kept history into an `uncertain` span.
 
 ## What is out of scope (and why)
 
@@ -73,8 +76,9 @@ capability but no history control (not hooked up, history blocked) answers `unav
   `historyRetentionPreview` instead. The existing test
   `retention_expansion_keeps_rows_and_refused_shrink_leaves_state_unchanged` stays valid.
 - The `historyControlResult` serialisation of the existing 17 kinds is unchanged; three kinds
-  are added. The Kirigami client is updated in the same PR so its exhaustive result mapping
-  still builds (new kinds read as "unrecognised, refresh" until the GUI item below).
+  are added. The Kirigami client needed test changes only (its `clear_result` matches on strings,
+  there is no exhaustive enum match); new kinds read as "unrecognised, refresh" until the GUI
+  item below.
 
 ## Design (bridge)
 
@@ -175,6 +179,21 @@ for every other control message.
   harmless (each chunk is atomic). A kill between settings save and the first chunk is the
   case above.
 - **Budget reduction** (above).
+- **History off.** Both scoped operations refuse while history is off (`enabled_settings`: they
+  run a writable engine on the store). A user who disabled recording has to re-enable before
+  purging a range or reducing retention; `historyDelete` removes everything.
+- **The recheck is unbounded.** `check_unchanged` rescans the set with the writer stopped and
+  readers closed, with no time limit. It adds to the not-recorded window, which the first
+  bullet counts only as `Limits::removal`, the drain and the quiesce. A time limit that
+  refuses with nothing removed is a follow-up.
+- **Coalescing refuses ranges over live traffic.** Coalescing raises `repeat_count` on rows
+  with `id <= max_id`, so a range that covers recent active traffic is often refused as
+  `changed`; preview again.
+- **Retention marker over a late old event.** The `Aged` marker is a prefix span up to the
+  later of the earliest survivor and the last removed row. An event with an older timestamp
+  accepted after the preview (id above the token's maximum, so kept) can lie inside that
+  span; the resumed writer's age expiry removes such rows later. Accepted and tested
+  (`an_older_event_accepted_after_the_preview_does_not_shorten_the_marker`).
 - **Preview-token slots (#446, closed by #460).** One session holds at most 2 of the 4
   gate-wide slots, but a caller that opens two authenticated connections can still hold all
   four. The GUI uses one connection; not closed here because the only fix (a per-peer
@@ -250,7 +269,9 @@ limit visible in `historyStatus`.
 
 The Kirigami result-kind test lists the three new kinds.
 
-Not tested, and why: a **first chunk that fails** after the new retention is saved (the undo puts the old limit back; no fault can be injected without a trigger, which the store open refuses, or a mode change, which the restart refuses); a **wall clock stepped between preview and confirm** (no clock seam in
+A failing **settings save** and a failing **first chunk** are injected through the gate's fault seam (`Fault::SettingsSave`, `Fault::FirstChunk`, the same `take_fault` that `FirstResume` uses): nothing is removed, the old limit is back, recording restarts. A first-chunk failure is reported as `unavailable` ("the first chunk failed and nothing was removed"), not as a files error. A range preview that counts 0 is refused (`unavailable`), so a client cannot loop empty deletes to churn the ledger and kill other connections' tokens; a count-0 retention preview with fewer days still saves the new limit.
+
+Not tested, and why: a **wall clock stepped between preview and confirm** (no clock seam in
 the gate; the cutoff is a field of the token and confirm never reads the clock: reading it
 would be visible in `an_old_event_accepted_after_a_retention_preview_is_not_in_its_set` only
 by accident); a **real `opensnitchd`** feeding events during the removal window (the

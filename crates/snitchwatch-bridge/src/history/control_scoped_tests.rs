@@ -7,6 +7,7 @@ use std::fs;
 use std::time::Duration;
 
 use super::control::{Limits, Refused};
+use super::control_files::{with_fault, Fault};
 use super::control_scoped::ScopedStep;
 use super::control_support::{count, event, rule};
 use super::control_tests::{gate_rig, wait_for, GateRig};
@@ -456,34 +457,61 @@ fn retention_changed_since_the_preview_is_refused() {
 }
 
 #[test]
-fn a_settings_failure_removes_nothing() {
-    use std::os::unix::fs::PermissionsExt;
-    if super::open::effective_uid() == 0 {
-        return; // root ignores the mode this test relies on
-    }
+fn a_settings_failure_removes_nothing_and_recording_goes_on() {
     let rig = gate_rig(Limits::default());
     old_and_new(&rig);
     let client = rig.gate.preview_client();
     let token = client.preview_retention(7).unwrap().token;
-    let dir = rig.location.dir().to_owned();
-    let result = client.reduce_retention_observed(token, &|step| {
-        if step == ScopedStep::Begin {
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-        }
-    });
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    // The directory is also not the mode a restart insists on, so recording
-    // cannot come back here: the restart after a refusal is covered by
-    // `a_changed_set_is_refused_and_recording_goes_on`.
-    assert!(
-        matches!(
-            result,
-            Err(Refused::Settings(_) | Refused::RollbackFailed { .. })
-        ),
-        "{result:?}"
-    );
+    let result = with_fault(Fault::SettingsSave, || client.reduce_retention(token));
+    assert!(matches!(result, Err(Refused::Settings(_))), "{result:?}");
     assert_eq!(rows(&rig), 42, "no row was removed");
-    assert_eq!(saved(&rig).retention_days, 30);
+    assert_eq!(saved(&rig).retention_days, 30, "the old limit stands");
+    assert!(rig.gate.slot().get().is_some(), "recording restarted");
+    seed(&rig, &[("after", now_ms())]);
+}
+
+#[test]
+fn a_first_chunk_failure_puts_the_old_retention_back() {
+    let rig = gate_rig(Limits::default());
+    old_and_new(&rig);
+    let client = rig.gate.preview_client();
+    let token = client.preview_retention(7).unwrap().token;
+    let result = with_fault(Fault::FirstChunk, || client.reduce_retention(token));
+    let Err(Refused::Unavailable(reason)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(reason.contains("nothing was removed"), "{reason}");
+    assert_eq!(rows(&rig), 42, "every row is still there");
+    assert_eq!(saved(&rig).retention_days, 30, "the new limit was undone");
+    assert!(rig.gate.slot().get().is_some(), "recording restarted");
+    seed(&rig, &[("after", now_ms())]);
+}
+
+#[test]
+fn a_first_chunk_failure_of_a_range_delete_removes_nothing() {
+    let rig = gate_rig(Limits::default());
+    seed(&rig, &[("a", 100), ("b", 200)]);
+    let client = rig.gate.preview_client();
+    let token = client.preview_range(0, 1_000).unwrap().token;
+    let result = with_fault(Fault::FirstChunk, || client.delete_range(token));
+    assert!(matches!(result, Err(Refused::Unavailable(_))), "{result:?}");
+    assert_eq!(hosts(&rig), ["a", "b"]);
+    assert!(rig.gate.slot().get().is_some(), "recording restarted");
+}
+
+#[test]
+fn a_range_with_nothing_in_it_is_not_previewed() {
+    let rig = gate_rig(Limits::default());
+    seed(&rig, &[("a", 100)]);
+    let client = rig.gate.preview_client();
+    let other = client.preview_range(0, 1_000).unwrap().token;
+    let generation = rig.gate.generation().current();
+    assert!(matches!(
+        client.preview_range(5_000, 6_000),
+        Err(Refused::Unavailable(_))
+    ));
+    assert_eq!(rig.gate.generation().current(), generation);
+    assert_eq!(client.delete_range(other), Ok(1), "the other token lives");
 }
 
 #[test]

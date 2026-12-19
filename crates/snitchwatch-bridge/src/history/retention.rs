@@ -36,13 +36,47 @@ pub(super) enum Victims<'a> {
     Before(i64),
     /// A confirmed range delete (PR 10b): events with `from <= ts_ms < to`
     /// and `id <= max_id`, the rows the preview counted. Spends no expiry
-    /// budget: the user approved exactly this set.
-    Window { from: i64, to: i64, max_id: i64 },
+    /// budget: the user approved exactly this set. `start` is where the
+    /// run's first chunk began its marker: later chunks start theirs there
+    /// too, so one run leaves one merged marker, not one per chunk.
+    Window {
+        from: i64,
+        to: i64,
+        max_id: i64,
+        start: Option<i64>,
+    },
     /// A confirmed retention reduction (PR 10b): events older than the
     /// cutoff frozen at the preview, `id <= max_id`. Like `Before`, but the
     /// user approved the set, so neither the expiry budget nor a pass cap
-    /// applies.
-    Aged { cutoff: i64, max_id: i64 },
+    /// applies. `start` is as for `Window`.
+    Aged {
+        cutoff: i64,
+        max_id: i64,
+        start: Option<i64>,
+    },
+}
+
+impl Victims<'_> {
+    /// The same victims, their markers starting at `start` (the first
+    /// chunk's, see [`Removed::marker_start`]) so that they merge into it.
+    pub(super) fn continuing_from(self, start: i64) -> Self {
+        match self {
+            Victims::Window {
+                from, to, max_id, ..
+            } => Victims::Window {
+                from,
+                to,
+                max_id,
+                start: Some(start),
+            },
+            Victims::Aged { cutoff, max_id, .. } => Victims::Aged {
+                cutoff,
+                max_id,
+                start: Some(start),
+            },
+            other => other,
+        }
+    }
 }
 
 /// A row picked for deletion.
@@ -72,6 +106,8 @@ pub(super) struct Removed {
     /// `(ts_ms, id)` of the last row removed: where the next chunk of the
     /// same victims may start.
     pub(super) cursor: Option<(i64, i64)>,
+    /// Where the chunk's marker starts.
+    pub(super) marker_start: i64,
 }
 
 impl Removed {
@@ -127,8 +163,10 @@ fn pick(
         Victims::Oldest => vec![],
         Victims::Process(p) => vec![p.to_string().into()],
         Victims::Before(cutoff) => vec![cutoff.into()],
-        Victims::Window { from, to, max_id } => vec![from.into(), to.into(), max_id.into()],
-        Victims::Aged { cutoff, max_id } => vec![cutoff.into(), max_id.into()],
+        Victims::Window {
+            from, to, max_id, ..
+        } => vec![from.into(), to.into(), max_id.into()],
+        Victims::Aged { cutoff, max_id, .. } => vec![cutoff.into(), max_id.into()],
     };
     if let Some((ts, id)) = after {
         args.extend([ts.into(), id.into()]);
@@ -159,15 +197,21 @@ fn marker(
     let (start_ms, end_ms, kind) = match victims {
         // A window may leave rows accepted after its preview inside the span,
         // so it claims no more than a sparse span, as a process does.
-        Victims::Process(_) | Victims::Window { .. } => {
-            (removed.first_ts, removed.last_ts, EvictionKind::Process)
-        }
+        Victims::Process(_) => (removed.first_ts, removed.last_ts, EvictionKind::Process),
+        Victims::Window { start, .. } => (
+            start.map_or(removed.first_ts, |s| s.min(removed.first_ts)),
+            removed.last_ts,
+            EvictionKind::Process,
+        ),
         // A prefix: everything before the earliest survivor, pre-epoch
         // events (a bad clock) included. A survivor older than what was
         // removed (an event accepted after an aged set was previewed, with
         // the clock stepped back) must not end the span before the removal.
         _ => (
-            removed.first_ts.min(0),
+            removed.first_ts.min(0).min(match victims {
+                Victims::Aged { start: Some(s), .. } => s,
+                _ => i64::MAX,
+            }),
             earliest_remaining.map_or(removed.last_ts, |e| e.max(removed.last_ts)),
             EvictionKind::Prefix,
         ),
@@ -261,6 +305,7 @@ fn delete_chunk(
         let earliest: Option<i64> =
             conn.query_row("SELECT min(ts_ms) FROM events", [], |r| r.get(0))?;
         let (marker, kind) = marker(victims, &removed, earliest, count);
+        removed.marker_start = marker.start_ms;
         record_eviction(conn, &marker, kind, limits)?;
     }
     Ok(removed)

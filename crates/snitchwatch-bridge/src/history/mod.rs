@@ -290,6 +290,8 @@ mod control_refusal_tests;
 #[cfg(test)]
 mod control_scoped_crash_tests;
 #[cfg(test)]
+mod control_scoped_run_tests;
+#[cfg(test)]
 mod control_scoped_tests;
 #[cfg(test)]
 mod control_staged_file_tests;

@@ -102,6 +102,13 @@ impl PreviewSession {
         })?;
         let generation = gate.0.generation.current();
         let scan = gate.scan_file_in(&ticket, &location.db_path(), scope.filter())?;
+        // Confirming would stop recording, advance the generation (every
+        // other preview token dies) and write a gap, to remove nothing.
+        if matches!(scope, TokenScope::Range { .. }) && scan.checksum.repeat_sum <= 0 {
+            return Err(Refused::Unavailable(
+                "no events are stored in that range".into(),
+            ));
+        }
         if let TokenScope::Retention {
             days, prior_days, ..
         } = scope
@@ -237,6 +244,10 @@ impl ControlGate {
                     retention_days: days,
                     ..prior.clone()
                 };
+                #[cfg(test)]
+                if super::control_files::take_fault(super::control_files::Fault::SettingsSave) {
+                    return Err(Refused::Settings("an injected failure".into()));
+                }
                 settings::save(location, &next).map_err(|e| Refused::Settings(e.to_string()))?;
                 changed = Some(prior.clone());
                 current = next;
@@ -256,7 +267,12 @@ impl ControlGate {
         if work.events == 0 {
             if let Some(reason) = work.stopped {
                 drop(engine);
-                return Err(self.undo(location, changed, was_recording, Refused::Files(reason)));
+                // Not `Files`: nothing about the files is wrong, the first
+                // chunk of the set did not commit and nothing was removed.
+                let refused = Refused::Unavailable(format!(
+                    "the first chunk failed and nothing was removed: {reason}"
+                ));
+                return Err(self.undo(location, changed, was_recording, refused));
             }
         }
         // Pages not returned in time are returned by the resumed writer.
@@ -326,15 +342,17 @@ fn evict(
     observe: &dyn Fn(ScopedStep),
 ) -> Work {
     let max_id = token.max_id;
-    let victims = match token.scope {
+    let mut victims = match token.scope {
         TokenScope::Range { from_ms, to_ms } => Victims::Window {
             from: from_ms,
             to: to_ms,
             max_id,
+            start: None,
         },
         TokenScope::Retention { cutoff_ms, .. } => Victims::Aged {
             cutoff: cutoff_ms,
             max_id,
+            start: None,
         },
         TokenScope::All => {
             return Work {
@@ -349,10 +367,18 @@ fn evict(
     };
     let mut chunks = 0;
     loop {
+        #[cfg(test)]
+        if chunks == 0 && super::control_files::take_fault(super::control_files::Fault::FirstChunk)
+        {
+            work.stopped = Some("an injected failure".into());
+            return work;
+        }
         match engine.evict_victims(victims, u64::MAX) {
             Ok((_, removed)) if removed.rows == 0 => return work,
             Ok((_, removed)) => {
                 work.events += removed.events;
+                // One run, one marker: the next chunks merge into this one.
+                victims = victims.continuing_from(removed.marker_start);
                 chunks += 1;
                 observe(ScopedStep::Chunk(chunks));
             }
