@@ -612,7 +612,7 @@ Kirigami.ApplicationWindow {
 
     Component {
         id: threatFeedsPageComponent
-        ThreatFeedsPage { controller: threatFeedsController }
+        ThreatFeedsPage { controller: threatFeedsController; onDenyDestinationRequested: (address, asNetwork) => { if (!nav.replaceMain(rulesPageComponent).openDenyDestination(address, asNetwork)) root.showPassiveNotification("Snitchwatch can't make a rule for that address.", "long"); } }
     }
     Component {
         id: trafficPageComponent

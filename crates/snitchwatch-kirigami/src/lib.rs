@@ -80,6 +80,8 @@ pub mod settings_controller;
 pub mod settings_learning;
 pub(crate) mod silent_mode;
 pub mod single_instance;
+pub(crate) mod threat_deny;
+pub(crate) mod threat_watch;
 pub mod threat_feeds_controller;
 pub mod traffic;
 pub mod traffic_model;

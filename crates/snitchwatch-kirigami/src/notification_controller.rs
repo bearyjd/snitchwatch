@@ -200,6 +200,8 @@ impl qobject::NotificationController {
         // notice.
         let gate = Arc::new(Mutex::new(CooldownGate::new()));
         let runtime = handles.runtime().clone();
+        // New threat-feed findings (slice 2): asks the bridge, posts at most one notice.
+        runtime.spawn(crate::threat_watch::run(handles.clone()));
         runtime.spawn(relay_notices(notice_rx, handles, self.qt_thread(), gate));
     }
 }
