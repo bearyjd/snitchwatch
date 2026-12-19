@@ -1,6 +1,6 @@
 # Snitchwatch roadmap
 
-Status as of 2026-12-19, based on main at [`2f489254`](https://github.com/bearyjd/snitchwatch/commit/2f489254).
+Status as of 2026-12-19, based on main at [`40442dc7`](https://github.com/bearyjd/snitchwatch/commit/40442dc7).
 See the [changelog](CHANGELOG.md) for published release history.
 
 ## Publication and deployment
@@ -29,6 +29,11 @@ See the [changelog](CHANGELOG.md) for published release history.
   `historyPreview`, `historyClear` and `historyDelete`. Preview tokens
   belong to one connection. Replies distinguish a confirmed change from
   partial cleanup and an unknown outcome. [#462](https://github.com/bearyjd/snitchwatch/pull/462)
+- The bridge can also shorten retention and delete a time range, each as a
+  preview and then a confirm, advertised as `historyScopedDeleteV1`
+  ([#477](https://github.com/bearyjd/snitchwatch/pull/477), hardened in
+  [#481](https://github.com/bearyjd/snitchwatch/pull/481)). The desktop does
+  not use these requests yet, and reducing the storage budget stays refused.
 - The r17 source adds `historyV1` status, consent, paging, and selected-event rule
   evidence. The desktop shows redacted recorded and current rule snapshots,
   supports page filters and bounded older-page search, and labels gap loss
@@ -38,6 +43,19 @@ See the [changelog](CHANGELOG.md) for published release history.
   [Connection-history implementation plan](docs/superpowers/plans/2026-10-28-connection-history-implementation.md)
 - The r17 Host Firewall comparison uses the Live and explicitly loaded Saved
   snapshots to show differences in services, ports, and one-sided zones.
+
+## Known-malware IP feeds
+
+- Source on main has an opt-in, off-by-default matcher: the bridge fetches
+  three public lists, matches new connection destinations in memory, and the
+  desktop shows hits on a read-only Threat Feeds page, advertised as
+  `threatFeedsV1`. A finding can open the rule editor prefilled to deny the
+  address or range, and one rate-limited notice is posted. Nothing is blocked
+  automatically. [#484](https://github.com/bearyjd/snitchwatch/pull/484) ·
+  [#486](https://github.com/bearyjd/snitchwatch/pull/486)
+- Not yet decided or verified: the Spamhaus terms for this use and the 6 hour
+  refresh interval, and a download from the real hosts. Tower needs a new
+  bridge pin to ship it.
 
 ## Work that depends on the daemon or Tower
 

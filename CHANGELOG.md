@@ -82,6 +82,20 @@ separately built Flatpak to ship to users.
 - Operator docs cover where history lives on disk, excluding it from backups, multi-user systems, and the
   order to uninstall in. A packaging check keeps the docs in step with the code and the service unit.
   [#469](https://github.com/bearyjd/snitchwatch/pull/469)
+- The bridge can shorten history retention and delete a time range, each as a preview and then a confirm,
+  evicting in small chunks and recording each as an eviction gap. It advertises `historyScopedDeleteV1`
+  alongside `historyControlV1`; an older bridge does not, so treat the feature as unavailable there. The
+  desktop does not use these requests yet: its retention picker still only raises retention and there is no
+  range-delete dialog. Reducing the storage budget stays refused. Hardening after review: a refused
+  continuation can be previewed again, the checksum binds each row's id and timestamp, a continuation scans
+  only the rows frozen at preview, the check against removing every stored event is repeated at confirm, and
+  the clock-slew allowance is capped at 3 minutes. Tested against the in-process rig only, not a live daemon
+  or host. [Reduction and range delete #477](https://github.com/bearyjd/snitchwatch/pull/477) ·
+  [Hardening #481](https://github.com/bearyjd/snitchwatch/pull/481)
+- The documentation guard for the history operator docs is stricter. It checks every `rm` in the runbook
+  against the history directory, the stop, check, remove, start order, and that every cited source path and
+  sidecar file exists. The documented commands were not run on a real host.
+  [#480](https://github.com/bearyjd/snitchwatch/pull/480)
 
 ### Desktop and rules
 
@@ -109,6 +123,33 @@ Qt tests, not on a real display.
 - Keyboard and accessible-name tests now cover the History and Host Firewall pages. Host Firewall zone
   cards were skipped by Tab and can now be focused and chosen with the keyboard.
   [#473](https://github.com/bearyjd/snitchwatch/pull/473)
+- Review fixes for the pages above. The upstream-loss gap label no longer implies a count. Cloning a rule the
+  editor cannot express explains why instead of doing nothing. `country:` chips are flagged when they match
+  nothing, and equivalent chips such as `port:080` and `port:80` are deduplicated. Identical timed rules are no
+  longer called duplicates. The pivot banner words an IP address correctly. A lost or late Clear or retention
+  reply keeps its outcome visible. Status shows a daemon as Healthy only for the healthy report, and its state
+  words carry accessible names. Checked with headless Qt tests only, with no screen reader or real display.
+  [#483](https://github.com/bearyjd/snitchwatch/pull/483)
+
+### Known-malware IP feeds
+
+Off by default and local only. Findings are kept in memory (lost on restart), not broadcast, and not in the
+analysis export. The bridge offers it only with a persistent state folder.
+
+- When enabled, the bridge downloads the abuse.ch Feodo Tracker IP blocklist and the Spamhaus DROP IPv4 and
+  IPv6 lists at runtime, keeps them in memory, and checks each new connection destination. Hits appear on a
+  read-only Threat Feeds page. A feed is refreshed about every 6 hours, never more than once an hour, and a
+  failed refresh keeps the previous list. Feeds that fail strict parsing are rejected whole. The bridge
+  advertises `threatFeedsV1` only when the feature is available, and older bridges show an update message. The
+  Spamhaus terms for this use and the 6 hour interval are an open maintainer decision. The feed download
+  against the real hosts was not tested, only a fake fetcher.
+  [#484](https://github.com/bearyjd/snitchwatch/pull/484)
+- Each finding offers a Deny action that only opens the rule editor, prefilled for you to review and save;
+  nothing is blocked automatically. For a listed range, a second action shows what the range covers first.
+  One desktop notice with a count is posted at most every 10 minutes, with no address or feed name, and is
+  held while silent mode is on. This is a desktop-side change with no wire change. Tested with headless Qt
+  tests; no notification or real display was observed.
+  [#486](https://github.com/bearyjd/snitchwatch/pull/486)
 
 ### Monitoring, packaging, and reliability
 
