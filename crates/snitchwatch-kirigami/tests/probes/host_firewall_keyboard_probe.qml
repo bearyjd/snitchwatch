@@ -38,6 +38,8 @@ Window {
             services: [] });
     }
     readonly property var zones: ["work (active)", "public (default)", "other"]
+    // Only Live knows which zones are active.
+    readonly property var savedZones: ["work", "public (default)", "other"]
     readonly property var scopeAndRefresh: ["Live", "Saved", "Refresh Live"]
     // Saved only is disabled until Saved has been loaded: not a Tab stop.
     readonly property var editor: ["Live only", "Operation", "Allowance type", "Service name"]
@@ -106,7 +108,7 @@ Window {
         });
         probe.step("saved: itinerary", function () { return probe.shown("Refresh Saved"); }, function () {
             probe.sweep("saved");
-            probe.checkItinerary("saved", start, ["Live", "Saved", "Refresh Saved"].concat(probe.zones,
+            probe.checkItinerary("saved", start, ["Live", "Saved", "Refresh Saved"].concat(probe.savedZones,
                 ["Live only", "Saved only"].concat(probe.portEditor)));
             page.selectScope("live");
         });
@@ -124,7 +126,7 @@ Window {
             firewall.previewJson = "";
         });
         probe.step("names", null, function () {
-            probe.sawNames(["Live", "Saved", "Refresh Live", "Refresh Saved", "work (active)", "Live only", "Saved only",
+            probe.sawNames(["Live", "Saved", "Refresh Live", "Refresh Saved", "work (active)", "work", "Live only", "Saved only",
                 "Operation", "Allowance type", "Service name", "Port or range", "Protocol", "Review change", "Cancel", "Apply"]);
             probe.noMissingNames();
         });

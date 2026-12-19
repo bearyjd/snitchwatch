@@ -219,6 +219,9 @@ Kirigami.ScrollablePage {
                         showClickFeedback: true
                         checked: page.selectedZone !== null && page.selectedZone.name === modelData.name
                         enabled: !page.controller.busy
+                        // A card takes no focus by default: Tab skipped every zone.
+                        focusPolicy: Qt.StrongFocus
+                        Accessible.role: Accessible.RadioButton
                         Accessible.name: page.zoneLabel(modelData)
                         onClicked: {
                             page.controller.discardPreview();
