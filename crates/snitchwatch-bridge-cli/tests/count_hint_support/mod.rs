@@ -46,6 +46,7 @@ async fn start_in(
         RunOptions {
             storage,
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode,
         },
     )

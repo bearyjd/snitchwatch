@@ -71,6 +71,7 @@ async fn start(storage: Storage, mode: BridgeMode, snapshot: Vec<Rule>) -> Setup
         RunOptions {
             storage,
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode,
         },
     )

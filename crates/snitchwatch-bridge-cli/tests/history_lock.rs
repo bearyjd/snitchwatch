@@ -28,6 +28,7 @@ async fn a_running_bridge_keeps_the_writer_lock_for_as_long_as_it_runs() {
         RunOptions {
             storage: Storage::Persistent(root.clone()),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::User,
         },
     )

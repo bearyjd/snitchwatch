@@ -91,6 +91,7 @@ async fn start_with(transport: Transport, dir: &Path, state: &Path, n: u32, hell
     let options = RunOptions {
         storage: Storage::Persistent(state.to_path_buf()),
         blocklist_fetcher: None,
+        threat_feed_fetcher: None,
         mode: match transport {
             Transport::Unix => BridgeMode::System,
             Transport::UserUnix => BridgeMode::User,

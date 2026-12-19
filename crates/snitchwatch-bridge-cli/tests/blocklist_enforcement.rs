@@ -65,6 +65,7 @@ async fn start_as(persistent: bool, mode: BridgeMode) -> Setup {
         RunOptions {
             storage,
             blocklist_fetcher: Some(Arc::new(Fetcher)),
+            threat_feed_fetcher: None,
             mode,
         },
     )
@@ -414,6 +415,7 @@ async fn start_on(state: &Path, sockets: &Path) -> RunningBridge {
         RunOptions {
             storage: Storage::Persistent(state.to_path_buf()),
             blocklist_fetcher: Some(Arc::new(Fetcher)),
+            threat_feed_fetcher: None,
             mode: BridgeMode::System,
         },
     )

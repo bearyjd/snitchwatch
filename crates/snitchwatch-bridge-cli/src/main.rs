@@ -103,6 +103,7 @@ async fn run_bridge() -> Result<()> {
             let options = RunOptions {
                 storage: resolve_storage(BridgeMode::User),
                 blocklist_fetcher: None,
+                threat_feed_fetcher: None,
                 mode: BridgeMode::User,
             };
             run_with_options(config, options).await?

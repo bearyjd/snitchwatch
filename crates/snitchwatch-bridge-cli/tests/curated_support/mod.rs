@@ -40,6 +40,7 @@ pub async fn start(mode: BridgeMode) -> Setup {
         RunOptions {
             storage: Storage::Persistent(state.clone()),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode,
         },
     )

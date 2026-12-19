@@ -97,6 +97,10 @@ pub const SIZED_SHEET: &str = include_str!("../../qml/SizedOverlaySheet.qml");
 pub const ALL_QML: &[(&str, &str)] = &[
     ("HistoryPage.qml", include_str!("../../qml/HistoryPage.qml")),
     (
+        "ThreatFeedsPage.qml",
+        include_str!("../../qml/ThreatFeedsPage.qml"),
+    ),
+    (
         "HistoryRuleEvidence.qml",
         include_str!("../../qml/HistoryRuleEvidence.qml"),
     ),

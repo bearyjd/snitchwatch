@@ -38,6 +38,7 @@ pub mod rule_policy;
 pub mod rule_wire;
 pub mod sqlite_file;
 pub(crate) mod state_file;
+pub mod threat_feeds;
 pub mod translator;
 pub mod tray_state;
 pub mod ws_messages;

@@ -83,6 +83,7 @@ fn options(storage: Storage, fetcher: Arc<dyn BlocklistFetch>) -> RunOptions {
     RunOptions {
         storage,
         blocklist_fetcher: Some(fetcher),
+        threat_feed_fetcher: None,
         mode: BridgeMode::User,
     }
 }

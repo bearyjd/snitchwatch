@@ -40,6 +40,7 @@ async fn start(storage: Storage, sockets: &Path) -> RunningBridge {
         RunOptions {
             storage,
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::User,
         },
     )

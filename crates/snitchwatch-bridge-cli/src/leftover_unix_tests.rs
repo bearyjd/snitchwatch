@@ -82,6 +82,7 @@ async fn rules_nothing_manages_are_counted_with_their_cause_and_removable() {
     let options = RunOptions {
         storage: Storage::Ephemeral(EphemeralReason::NotConfigured),
         blocklist_fetcher: None,
+        threat_feed_fetcher: None,
         mode: BridgeMode::System,
     };
     let bridge = run_with_incoming(

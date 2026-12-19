@@ -39,6 +39,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
 mod history_control;
+mod threat_feeds;
 
 /// Channels the bridge core uses to talk to the WS server.
 #[derive(Clone)]
@@ -65,6 +66,7 @@ struct AppState {
     handles: WsHandles,
     token: Token,
     history_control: Option<history_control::Service>,
+    threat_feeds: Option<Arc<crate::threat_feeds::service::ThreatFeeds>>,
 }
 
 /// The connecting peer's uid from `SO_PEERCRED`, captured at accept so the
@@ -79,6 +81,7 @@ pub struct WsServer {
     handles: WsHandles,
     history_gate: Option<crate::history::control::ControlGate>,
     history_rules: Option<crate::cache::rules::SharedRulesCache>,
+    threat_feeds: Option<Arc<crate::threat_feeds::service::ThreatFeeds>>,
 }
 
 impl WsServer {
@@ -89,7 +92,18 @@ impl WsServer {
             handles,
             history_gate: None,
             history_rules: None,
+            threat_feeds: None,
         }
+    }
+
+    /// Adds the threat feed service (capability `threatFeedsV1`). Without
+    /// it the capability is not advertised.
+    pub fn with_threat_feeds(
+        mut self,
+        service: Option<Arc<crate::threat_feeds::service::ThreatFeeds>>,
+    ) -> Self {
+        self.threat_feeds = service;
+        self
     }
 
     /// Adds history control to this authenticated GUI endpoint.
@@ -175,6 +189,7 @@ impl WsServer {
             handles: self.handles,
             token: self.token,
             history_control,
+            threat_feeds: self.threat_feeds,
         };
         let app = Self::router(state);
 
@@ -257,6 +272,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
         handles,
         token,
         history_control,
+        threat_feeds,
     } = state;
     let (mut sender, mut receiver) = socket.split();
 
@@ -277,6 +293,9 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
         capabilities.push(crate::bridge_capabilities::HISTORY_CONTROL_V1.to_owned());
         capabilities.push(crate::bridge_capabilities::HISTORY_V1.to_owned());
         capabilities.push(crate::bridge_capabilities::HISTORY_SCOPED_DELETE_V1.to_owned());
+    }
+    if threat_feeds.is_some() {
+        capabilities.push(crate::bridge_capabilities::THREAT_FEEDS_V1.to_owned());
     }
     let authenticated = ServerMessage::Authenticated { capabilities };
     if !send_frame(
@@ -307,6 +326,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
         version_rx,
         peer_uid,
         history_client,
+        threat_feeds,
     )
     .await;
 }
@@ -362,6 +382,7 @@ async fn pump_authenticated<S, R>(
     version_rx: watch::Receiver<Option<crate::daemon_config::DaemonVersion>>,
     peer_uid: Option<u32>,
     mut history_client: Option<history_control::Connection>,
+    threat_feeds: Option<Arc<crate::threat_feeds::service::ThreatFeeds>>,
 ) where
     S: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
@@ -419,6 +440,14 @@ async fn pump_authenticated<S, R>(
                 }
                 Message::Text(text) => match crate::ws_messages::decode_client_message(&text) {
                     Ok(parsed) => {
+                        if threat_feeds::is_request(&parsed) {
+                            if !threat_feeds::answer(threat_feeds.as_ref(), &parsed, &reply_to)
+                                .await
+                            {
+                                break;
+                            }
+                            continue;
+                        }
                         if let Some(request) = history_control::Request::from_client(&parsed) {
                             if !request.submit(history_client.as_ref(), &reply_to) {
                                 break;
@@ -440,7 +469,14 @@ async fn pump_authenticated<S, R>(
                         // Never log submitted fields or decoder errors: a
                         // malformed ticket may otherwise appear in diagnostics.
                         warn!("client message rejected by protocol validation");
-                        if error.history_api {
+                        if error.threat_feeds {
+                            if let Some(request_id) = error.request_id {
+                                let _ = reply_to.try_send(ServerMessage::ThreatFeedsResult {
+                                    request_id,
+                                    outcome: crate::ws_messages::ThreatFeedsOutcome::InvalidRequest,
+                                });
+                            }
+                        } else if error.history_api {
                             if let Some(request_id) = error.request_id {
                                 let _ = reply_to.try_send(ServerMessage::HistoryResult {
                                     request_id,
@@ -527,7 +563,8 @@ async fn forward_outbound<S>(
                         | ServerMessage::CacheSummaryExportRefused { .. }
                         | ServerMessage::HistoryInvalidated { .. }
                         | ServerMessage::HistoryResult { .. }
-                        | ServerMessage::HistoryControlResult { .. }) => {
+                        | ServerMessage::HistoryControlResult { .. }
+                        | ServerMessage::ThreatFeedsResult { .. }) => {
                         warn!("private response rejected from broadcast channel");
                         continue;
                     }

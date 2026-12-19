@@ -194,6 +194,7 @@ fn the_manager_reports_the_resolved_storage() {
         RunOptions {
             storage: Storage::Persistent(state.clone()),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::User,
         },
         daemon(),
@@ -207,6 +208,7 @@ fn the_manager_reports_the_resolved_storage() {
         RunOptions {
             storage: Storage::Persistent(state),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::User,
         },
         daemon(),
@@ -255,6 +257,7 @@ fn ephemeral_storage_installs_nothing_and_says_why() {
             RunOptions {
                 storage,
                 blocklist_fetcher: None,
+                threat_feed_fetcher: None,
                 mode: BridgeMode::System,
             },
             daemon(),
@@ -272,6 +275,7 @@ fn ephemeral_storage_installs_nothing_and_says_why() {
         RunOptions {
             storage: Storage::Persistent(state.clone()),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::System,
         },
         daemon(),
@@ -290,6 +294,7 @@ fn the_system_bridge_creates_the_private_list_directory() {
         RunOptions {
             storage: Storage::Persistent(state.clone()),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::System,
         },
         daemon(),
@@ -349,6 +354,7 @@ fn the_per_user_bridge_never_installs_blocklist_rules() {
         RunOptions {
             storage: Storage::Persistent(state.clone()),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::User,
         },
         daemon(),

@@ -34,6 +34,7 @@ async fn start(mode: BridgeMode, sockets: &Path, state: &Path) -> RunningBridge 
         RunOptions {
             storage: Storage::Persistent(state.to_path_buf()),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode,
         },
     )
