@@ -246,9 +246,14 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
 ### Write path
 
 1. The record is built **inside `switch_lock`**, so its order matches the order
-   of transitions. The producer allocates its `seq` there too, and stamps it
-   with the **producer epoch**, read from an `AtomicU64` shared with the writer.
-   The epoch lives in memory only and is never written to the file.
+   of transitions. The producer allocates its `seq` there too, from an
+   in-memory counter **seeded with the loaded file's `nextSeq`** (1 for a
+   missing file), and stamps the record with the **producer epoch**, read from
+   an `AtomicU64` shared with the writer. The epoch lives in memory only and is
+   never written to the file. The phase-4 `enforced` record (built in
+   `record_statuses`, outside the transition path) takes its `epoch` and `seq`
+   the same way: it takes `switch_lock` for those and for the `try_send`, and
+   holds it for no waiting work.
 2. It is pushed with `try_send` onto a bounded `tokio::sync::mpsc` channel
    (capacity 32) feeding one writer task. **No blocking file I/O runs on the
    async path** (`state_file::write` fsyncs twice).
@@ -268,20 +273,37 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
 5. **Clear, network recording on and network recording off are commands, not
    records, and cannot be dropped.** They go to the writer on a separate
    **priority channel** (capacity 4) that the writer polls first (`select!`
-   with `biased`). The handler (which runs on its own task, see "Routing and
+   with `biased`). Page reads use **their own read channel** (capacity 8,
+   `try_send`, `busy` when full) that the writer polls after the priority
+   channel, so reads never take priority slots and a flood of reads cannot
+   refuse a Clear. The handler (which runs on its own task, see "Routing and
    back-pressure"):
-   1. takes `switch_lock`, **only for non-waiting work**: it bumps the epoch,
-      `E = epoch.fetch_add(1) + 1`, allocates the `seq` of the `cleared`
-      record (for Clear), and `try_send`s the command carrying `E` (and that
-      record). Doing all three under the one lock means every record built
-      afterwards has an epoch of at least `E` and a `seq` above the `cleared`
-      record's, and two concurrent commands reach the writer in epoch order;
-   2. a full priority channel answers `busy` at once. Nothing waits for room
-      (the lock is held for a few instructions, never across an `await` on the
-      writer);
-   3. awaits the writer's answer over a oneshot **under a 5 s timeout**. On
-      timeout the reply is `unavailable`, which means "result unknown": the
-      GUI re-requests the first page to see what happened.
+   1. takes `switch_lock`, **only for non-waiting work**, with the **5 s timer
+      already running** (`timeout(5 s, switch_lock.lock())`, so a lock held
+      by a slow transition ends in `unavailable`, not in an unbounded wait).
+      One critical section does all of: bump the epoch,
+      `E = epoch.fetch_add(1) + 1`; **flip the producer's `AtomicBool`
+      network mirror** (on and off commands); allocate the `seq` of the
+      `cleared` record (Clear); and `try_send` the command carrying `E` (and
+      that record). Records are built only under `switch_lock`, so no record
+      can be built with an epoch of at least `E` and the old mirror value;
+      every record built afterwards has an epoch of at least `E` and a `seq`
+      above the `cleared` record's, and two concurrent commands reach the
+      writer in epoch order;
+   2. **A full priority channel answers `busy` at once** for Clear and
+      network recording **on**, and a uid may have only one of them
+      outstanding (a per-uid cap of 1, besides the per-connection cap of 4
+      below), so one busy user cannot take every slot. **Network recording
+      off is never refused for room:** in the same critical section it also
+      stores `off_epoch = max(off_epoch, E)` in an `AtomicU64`, registers its
+      oneshot in a small waiter list (bounded by the in-flight caps) and
+      wakes the writer (`Notify`). The writer checks `off_epoch` before every
+      other source, so a busy or flooded priority channel cannot keep a
+      disable from happening. Nothing waits for room (the lock is held for a
+      few instructions, never across an `await` on the writer);
+   3. awaits the writer's answer over a oneshot **under the same 5 s
+      timer**. On timeout the reply is `unavailable`, which means "result
+      unknown": the GUI re-requests the first page to see what happened.
 
    **The writer applies the epoch, with two separate floors.**
    - **Clear sets the drop floor**, `drop_floor = max(drop_floor, E)`. It
@@ -294,29 +316,38 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
      and one built before it, arriving late, does not come back. Without the
      stamp, "discard everything queued" would erase a transition that happened
      after the Clear.
-   - **Network recording off sets the strip floor**, `strip_floor = max(strip_floor, E)`.
-     It sets `enabled: false` and **strips `network` (only) from every record
-     whose epoch is below the floor**, in the ring, in the queue and in the
-     file, **and from any such record that arrives later**, even if recording
-     has been turned on again meanwhile. It **deletes no record**.
+   - **Network recording off** sets `enabled: false` and **strips `network`
+     (only) from every record currently in the ring, in the queue and in the
+     file, whatever its epoch**. It **deletes no record**. A record built
+     before the epoch bump, or coalesced or read by the writer before the
+     command, is stripped like the others.
    - **Network recording on** sets `enabled`, `consentTextId`, `acceptedMs` and
-     `acceptedByUid`.
+     `acceptedByUid`, and sets `on_epoch = max(on_epoch, E)`. `on_epoch` starts
+     at 0 (a file that loads with `enabled: true` keeps it).
+   - **The keep rule, for every record the writer appends or reads later:** a
+     record keeps `network` only if recording is on in the writer **and** its
+     epoch is at least `on_epoch`. Anything else is stripped. That covers
+     disable, record, enable: a record built before the disable that reaches
+     the writer after the enable has an epoch below `on_epoch`, so its id is
+     stripped and cannot reappear.
    - Each command resets what it must, writes the file, and only then answers.
      Clear also resets both drop counters, and writes the `cleared` record and
      the kept records with the `networkIds` setting (a replaced bad file starts
      with it off).
 6. **The writer is the authority on `network`.** The producer may read an
-   `AtomicBool` mirror of the setting and leave the id out when it is off, but
-   it is only an optimisation. The writer strips `network` from **every**
-   record it appends, to the ring and to the file, while recording is off. A
-   transition racing a disable therefore cannot leave a name behind.
+   `AtomicBool` mirror of the setting (flipped under `switch_lock`, step 5)
+   and leave the id out when it is off, but it is only an optimisation. The
+   writer applies the keep rule to **every** record it appends, to the ring
+   and to the file. A transition racing a disable therefore cannot leave a
+   name behind, and `erased: true` is sent only after the writer has stripped
+   everything it holds and written the file.
 
 ### Routing and back-pressure
 
-The loop in `crates/snitchwatch-bridge-cli/src/lib.rs` (`:561-`) also carries
+The loop in `crates/snitchwatch-bridge-cli/src/lib.rs` (`:562-`) also carries
 prompt verdicts (`upstream::apply`, `VerdictApplied` at `:698`). It runs the
 profile messages **inline**: `is_profile_message` (`profile_storage.rs:149`)
-then `profile_actions::handle(...).await` (`lib.rs:642-644`). An `await` on the
+then `profile_actions::handle(...).await` (`lib.rs:643-644`). An `await` on the
 writer there would let a stalled writer (a full disk, a slow `fsync`, a flood of
 clears) hold up verdicts, and with `DefaultAction: allow` (settled decision 5) a
 prompt that is not answered lets the connection through, so a stalled loop can
@@ -328,10 +359,10 @@ let intended denies through.
 - **`ProfileAudit`, `ProfileAuditClear` and `ProfileAuditNetworks` are not added
   to `is_profile_message`.** Adding them would put them back on the inline path.
   They get their own router, `profile_audit.try_route(msg)`, in the `try_route`
-  chain (`lib.rs:562-579`, before the `is_profile_message` branch at `:642`). It
+  chain (`lib.rs:562-579`, before the `is_profile_message` branch at `:643`). It
   lives in the `snitchwatch-bridge` crate (so it can use `ReplyTo`'s
   crate-private slot reservation) and **never waits**, like
-  `RuleCommands::try_route` (`snitchwatch-bridge-cli/src/rule_commands.rs:182`:
+  `RuleCommands::try_route` (`snitchwatch-bridge-cli/src/rule_commands.rs:183`:
   "Never waits: replies are awaited on tasks of their own"). It `tokio::spawn`s
   one task per request. **All three** handlers are spawned, the page read
   included, because a page is read from the writer's ring over a oneshot too.
@@ -367,7 +398,7 @@ acceptable, and it is why the record cap is small.
 | **Clear**, file is a bridge-owned regular file that cannot be used (oversize, bad JSON, higher `v`) | The ring is cleared and the file is **replaced** by a file holding the `cleared` record (and any record kept) through `state_file::write` (the user asked for it to be gone). A higher-`v` file may hold records a newer bridge wrote, and the confirmation says Clear removes them | `cleared: true` |
 | **Clear**, file is unsafe (symlink, foreign owner, hard link, FIFO) | The ring is cleared. The file is **left untouched**, as for any write | `cleared: false`, `reason: "the saved profile history couldn't be cleared"` |
 | **Clear**, write fails | The ring is cleared, the file stays as it was | `cleared: false`, same reason |
-| **Network recording off**, file usable | Ring and file blanked of network ids, `enabled: false` | `erased: true` |
+| **Network recording off**, file usable | Every record in the ring and the file blanked of network ids (any epoch), `enabled: false` | `erased: true` |
 | **Network recording off**, file is a bridge-owned regular file that cannot be used | Ring blanked, the file **replaced** by a file holding the `cleared` record, as for Clear (names cannot be told apart in a file that cannot be read, and the confirmation says so) | `erased: true` |
 | **Network recording off**, file is unsafe, or the write fails | Ring blanked, recording stopped, the file **left untouched** | `erased: false`, `reason: "the saved network names couldn't be erased"` |
 
@@ -433,8 +464,10 @@ Other outcomes are:
   `{"outcome":"networks","enabled":bool,"consent":{"textId","acceptedMs","acceptedByUid"}|null,"erased":bool|null,"reason":string|null}`.
   `erased` is `true` or `false` after a disable (matching `cleared` for Clear,
   with the same static-reason rule) and `null` after an enable or a read;
-- `busy`, when the connection already has 4 audit requests in flight or the
-  priority channel is full;
+- `busy`, when the connection already has 4 audit requests in flight, the
+  uid already has a Clear or enable outstanding, the priority channel is full
+  (Clear and enable only; a disable is never refused for room) or the read
+  channel is full;
 - `invalidRequest`;
 - `unavailable`. It means only that the writer task is gone, or that its answer
   did not come within 5 s (the result is unknown). An unreadable file still
@@ -514,7 +547,7 @@ There is no NetworkManager, no D-Bus and no live daemon.
    recording off blanks ids already stored. **The writer is the authority:** a
    record that carries a canary `network` and is queued while recording is off
    (the producer's flag mirror forced stale) is stripped by the writer, in the
-   ring and in the file. A property test over maximum-length fields, including
+   ring and in the file. **A barrier between the writer's read of a record built after the bump (mirror forced stale, so it carries a canary `network`) and its read of the off command:** the reply is `erased: true`, and the canary is absent from the ring, from the page reply and from the file bytes. **Disable, record, enable:** a record built before the disable that reaches the writer after the enable (epoch below `on_epoch`) is stripped, one built after the enable keeps its id, and the canary of the first is absent from the file. A property test over maximum-length fields, including
    4-byte characters and escaped `"` and `\`, checks that every file the writer
    produces is at most 512 KiB **and is accepted by the reader**, so what save
    writes, load accepts.
@@ -545,9 +578,11 @@ There is no NetworkManager, no D-Bus and no live daemon.
    bump and delivered late is dropped. Run it with a barrier between the
    writer's read of the record and of the command. **Two concurrent clears**
    reach the writer in epoch order and the second does not lower the floor
-   (`max`). **Disable keeps history:** a disable strips `network` from records
-   below its epoch, including one that arrives after recording was switched on
-   again, and deletes no record.
+   (`max`). **Disable keeps history:** a disable strips `network` from every record
+   in the ring, the queue and the file whatever its epoch, and deletes no
+   record. **A disable is never refused for room:** with the priority channel
+   full of clears from other uids, a disable still completes and answers
+   `erased: true`.
 6b. **A stalled writer does not delay a verdict.** This is the test for the
    routing rule. Start the real bridge-cli orchestrator (`run_with_options`)
    with an isolated `XDG_RUNTIME_DIR` and a writer **blocked inside its first
@@ -617,7 +652,7 @@ There is no NetworkManager, no D-Bus and no live daemon.
 | PR | Scope | Files | Conflict hotspots |
 |---|---|---|---|
 | P07-1 | Audit module, file, writer task (records, epoch, priority channel, network authority), hooks at the transition sites, `sender_uid` stamping on the **existing** transition messages. **No new wire message** | new `profiles/audit.rs`, `profiles/audit_tests.rs`; `profiles/mod.rs` (`delete_profile` `:272-289`, with its name capture before `store.delete_profile`; `activate_inner`'s change check, which gates only the record, `:335-384`; `:476-520`); `ws_messages.rs` (`ActivateProfile`, `DeleteProfile` and the `DeactivateProfile` unit-to-struct change gain a skipped `sender_uid`); `ws_server.rs` (`stamp_sender`, `:702`); the `DeactivateProfile` sites: `profile_storage.rs:156`, `ws_messages/profile_message_tests.rs:128`, `translator/upstream.rs:92`, `:230`, `:314`, `snitchwatch-kirigami/src/bridge_dispatch/tests.rs:344`, `snitchwatch-kirigami/src/profiles_model.rs:281`, `snitchwatch-bridge-cli/tests/profile_enforcement.rs:243`; `translator/upstream.rs` (`handle_profile_action` passes the actor); `crates/snitchwatch-bridge-cli/src/profile_storage.rs` (path wiring) | `profiles/mod.rs` (any profile work); `ws_messages.rs` client enum (shared with C06, H03, O04); the Kirigami files above (`profiles_model.rs` is also P07-3's) |
-| P07-2 | Wire: `ProfileAudit`, `ProfileAuditClear` (with its skipped `sender_uid`) and `ProfileAuditNetworks` (with `sender_uid` and `acceptedByUid`), the `profile_audit.try_route` router and its spawned handlers, the in-flight cap on `ReplyTo`, `ReplyTo` stamping, capability, protocol tests | new `ws_messages/profile_audit_wire.rs`; `ws_messages.rs` (enums and the fixed-string `Debug` arms, `:807-866`); `ws_messages/reply_to.rs` (the in-flight counter, `:10-13`); `ws_server.rs` (`stamp_sender` `:702`, `stamp_reply` `:656`); **`snitchwatch-bridge-cli/src/lib.rs` (the router goes into the chain at `:562-579`, before the `is_profile_message` branch at `:642`; the audit messages are **not** added to `is_profile_message`, `profile_storage.rs:149`)**; `bridge_capabilities.rs` and its test; translator dispatch; `tests/bridge_protocol_test/profile_audit.rs`; the stalled-writer verdict test (6b) | `lib.rs` chain (shared with C06-2, O04-1); the `bridge_capabilities.rs` pinned list (land after or before C06-2, H03-2, O04-3, never in parallel) |
+| P07-2 | Wire: `ProfileAudit`, `ProfileAuditClear` (with its skipped `sender_uid`) and `ProfileAuditNetworks` (with `sender_uid` and `acceptedByUid`), the `profile_audit.try_route` router and its spawned handlers, the in-flight cap on `ReplyTo`, `ReplyTo` stamping, capability, protocol tests | new `ws_messages/profile_audit_wire.rs`; `ws_messages.rs` (enums and the fixed-string `Debug` arms, `:807-866`); `ws_messages/reply_to.rs` (the in-flight counter, `:10-13`); `ws_server.rs` (`stamp_sender` `:702`, `stamp_reply` `:656`); **`snitchwatch-bridge-cli/src/lib.rs` (the router goes into the chain at `:562-579`, before the `is_profile_message` branch at `:643`; the audit messages are **not** added to `is_profile_message`, `profile_storage.rs:149`)**; `bridge_capabilities.rs` and its test; translator dispatch; `tests/bridge_protocol_test/profile_audit.rs`; the stalled-writer verdict test (6b) | `lib.rs` chain (shared with C06-2, O04-1); the `bridge_capabilities.rs` pinned list (land after or before C06-2, H03-2, O04-3, never in parallel) |
 | P07-3 | GUI section and clear | `qml/ProfilesPage.qml`; `src/profiles*.rs` / `profiles_model.rs`; `src/demo.rs` | `ProfilesPage.qml` |
 | P07-4 (optional) | `enforced` summary records | `profiles/mod.rs` (`record_statuses`), `profiles/audit.rs`; tests with the mock loader | `profiles/mod.rs`, `enforcer.rs` |
 

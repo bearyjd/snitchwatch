@@ -261,9 +261,11 @@ same code. Each stage is a pure function, and stages run in order.
       **one space**. Spaces inside an element can matter (a `-d '{"user":
       "a", "password": "x"}'` body), so the element stays one word.
    The final output of every field also passes through `strip_display_hazards`,
-   which by then has no whitespace to glue. `redact_text` has no argv: it
-   splits the line on space and control whitespace first, then applies step 1
-   to each word.
+   which by then has no whitespace to glue. `redact_text` has no argv: it first
+   runs the **header rule** (stage 8, first bullet) over the whole line, then
+   splits the rest on space and control whitespace **with quotes in mind**
+   (single and double quotes group, so `password='a b'` is one word for
+   stage 7), then applies step 1 to each word.
 3. **Unwrap and split commands.** This runs before the per-program table, so the
    table sees the real program.
    - *Wrappers.* When a word's basename is one of `sudo`, `doas`, `env`, `nice`,
@@ -277,20 +279,41 @@ same code. Each stage is a pure function, and stages run in order.
      the shell-string rule below: `su -c STRING` and `runuser -c STRING`, `ssh
      HOST STRING…` (every word after the host, joined, and also as an argv),
      and `env -S STRING` (which splits its string itself).
-   - *The table applies wherever the program appears.* The stage 6 rows apply
-     from the **first word whose basename is in the table**, wherever it
-     sits, not only when the wrapper list identified it. The wrapper list is
-     therefore an accelerator, and a wrapper nobody listed (`firejail`, `proot`,
-     `chroot`, `script -c`) still reaches the row. If **no** word is in the
-     table and the program cannot be identified, apply **every** row of the
-     stage 6 table to every word (over-redaction rather than a miss).
-   - *Shell strings.* For `sh`, `bash`, `dash`, `zsh`, `ksh` and `fish`, the
-     command string is the word after the **first short-option cluster that
-     contains `c`** (`-c`, `-lc`, `-ec`, `-xc`, `-ic`), after skipping other
-     options and their values (`bash -o pipefail -c STRING`, `-O shopt`,
-     `+o NAME`, `--rcfile FILE`). The scan stops at the first word that is neither
-     an option nor an option's value, so `bash script.sh -c` has no command
-     string. Split the string with a minimal quote-aware
+   - *The table applies wherever the program appears, from each place.* The
+     stage 6 rows apply from **every word whose basename is in the table**,
+     wherever it sits, not only when the wrapper list identified it, and each
+     occurrence applies **its own row** to the words after it (up to the next
+     command separator). `strace -o /tmp/curl mysql -pS3cret` therefore hides
+     the password: `curl` there is only the value of `-o`, but `mysql` is a
+     second table word and gets its row. The wrapper list is an accelerator,
+     and a wrapper nobody listed (`firejail`, `proot`, `chroot`, `unshare`,
+     `nsenter`, `strace`, `watch`, `distrobox-enter`, `podman exec`) still
+     reaches the row. If **no** word is in the table and the program cannot be
+     identified, apply **every** row of the stage 6 table to every word
+     (over-redaction rather than a miss).
+   - *Leftover elements with whitespace.* Any other argv element that still
+     contains whitespace (`watch 'curl -u me:S3cret x'`, `script -c 'mysql
+     -pS3cret'`, whose `-c` takes a command string that no wrapper row names)
+     is split into words **with quotes in mind** and **rescanned as an argv**
+     through stage 3 (it counts toward the nesting depth), as well as being
+     kept as one word for stages 4 to 9. The rescan applies only the rows it
+     finds, **never the every-row fallback** (so a JSON body with spaces is
+     not over-redacted by it).
+   - *Shell strings.* The rule applies **wherever a word's basename is `sh`,
+     `bash`, `dash`, `zsh`, `ksh` or `fish`**, not only for the program the
+     wrapper list identified (`firejail bash -c '…'`, `podman exec c sh -c
+     '…'`, `distrobox-enter -- bash -lc '…'`, `strace -f sh -c '…'`). Parse the
+     shell's options **fully**, starting at the word after it: a short-option
+     cluster (`-lc`, `-ec`, `-xc`, `-ic`, and the `+` forms) may contain `c`;
+     `-o`, `-O`, `+o`, `+O`, `--rcfile` and `--init-file` consume the **next
+     word** as their value; `--` ends the options; any other option takes no
+     value. **`-c` takes no argument of its own**, so the command string is the
+     **first operand** after the options (`bash -c -e 'echo ok'`, `bash -c --
+     '…'`, `sh -c -e '…'` all give `echo ok` or `…`, and `bash -o pipefail -c
+     STRING` gives STRING). Later operands are `$0` and the positional
+     parameters, scanned as plain words. With no `c` in the options there is
+     no command string (`bash script.sh -c`: the first operand is the script).
+     Split the string with a minimal quote-aware
      splitter (single quotes, double quotes, `$'…'` and backslash; no
      expansion). **`;`, `|`, `&`, `&&`, `||`, a newline, `(`, `)`, `$(` and a
      backtick are command separators**, and each separated command is **one
@@ -335,7 +358,10 @@ same code. Each stage is a pure function, and stages run in order.
 8. **Header-like text and bodies.**
    - Redact the value after `Authorization:`, `Proxy-Authorization:`,
      `Cookie:`, `Set-Cookie:` and `X-Api-Key:`, matched case-insensitively,
-     and the value of any header whose name is sensitive.
+     and the value of any header whose name is sensitive. **The value is
+     everything after the colon to the end of the line or element**, scheme
+     word and spaces included (`Authorization: Basic dXNlcjpTM2NyZXQ=`), and
+     the rule runs **before** any whitespace split (stage 2).
    - In a word that contains both `=` and `&` (and in every `-d`, `--data*`
      value), treat it as a form body and redact sensitive names' values.
    - In a word that contains `{`, scan for `"name": value` pairs with a
@@ -386,7 +412,10 @@ same code. Each stage is a pure function, and stages run in order.
       `RulesSync::learn_homes_detached(&self, lookup, uids)`: the same
       `want`, `BatchGuard`, `learn`, `release`, `next_batch` loop, spawned
       with the `JoinHandle` dropped, and `learn_account_names` is refactored to
-      share the loop. The intake calls it with the owner's uid when
+      share the loop. The shared loop keeps its `publish_after_command()`
+      call (`:384`, defined at `:547`), so a detached lookup that learns a
+      name can **republish the rules list** to subscribers, once per batch;
+      this is accepted (one publish per batch, not per connection). The intake calls it with the owner's uid when
       `owner_home` is missing, and **never awaits it**. (The alternative is a
       non-claiming `want_later` that records the uid without starting a batch
       and leaves the lookup to the next rules snapshot. It never wedges, but
@@ -426,8 +455,10 @@ on `_`, `-`, `.` and camelCase boundaries (`awsSecretAccessKey` gives `aws`,
   above. C06's intake calls it.
 - `redact_text(line, owner_home) -> String`: for **free text with no argv**
   (O04's log ring messages, the crash-log and `gui.log` tails). It applies
-  stage 1's caps, splits the line on whitespace (stage 2's rule for strings),
-  and runs **stages 4, 5, 7, 8, 9 and 10** on the words. Stage 6 is not run,
+  stage 1's caps, runs **the header rule of stage 8 over the rest of the line**
+  (a sensitive header name through the end of the line, before any split), then
+  splits the line with quotes in mind (stage 2's rule for strings), and runs
+  **stages 4, 5, 7, 8 (the rest), 9 and 10** on the words. Stage 6 is not run,
   because there is no program; stage 3 is not run either, because a log line is
   not a command. It never reads the environment or the filesystem. A URL with
   credentials in a log line is therefore redacted by stage 4, a `token=…` by
@@ -609,9 +640,17 @@ Other outcomes carry no `details`:
      `su -c 'mysql -pS3cret'`, `ssh host "mysql -pS3cret"`,
      `env -S 'curl -u me:S3cret https://x'`, and an unlisted wrapper
      (`firejail curl -u me:S3cret …`), which reaches the row through the
-     apply-from-the-first-listed-word rule;
+     apply-from-every-listed-word rule; and the unlisted-program shapes
+     `script -c 'curl -u me:S3cret x'`, `firejail bash -c 'mysql -pS3cret'`,
+     `podman exec c sh -c 'mysql -pS3cret'`, `watch 'curl -u me:S3cret x'`,
+     `distrobox-enter -- bash -lc 'mysql -pS3cret'`, `unshare -r mysql
+     -pS3cret`, `chroot /r mysql -pS3cret`, `nsenter -t 1 -m mysql -pS3cret`,
+     `strace -f sh -c 'mysql -pS3cret'` and `strace -o /tmp/curl mysql
+     -pS3cret` (each table word gets its own row);
    - shell strings: `bash -c 'curl -u me:S3cret https://x'`, `bash -lc`,
-     `sh -ec`, `bash -o pipefail -c '…'`, an unbalanced quote (which must still
+     `sh -ec`, `bash -o pipefail -c '…'`, `-c` without an argument of its own
+     (`bash -c -e 'curl -u me:S3cret x'`, `bash -c -- 'curl -u me:S3cret x'`,
+     `sh -c -e '…'`), `-O extglob` and `--rcfile F` before `-c`, an unbalanced quote (which must still
      hide `curl -u me:S3cret` through stages 4 and 6), and a nested
      `sh -c "sudo … -c '…'"`;
    - **separators, each with a secret in the second command:** a newline
@@ -635,7 +674,10 @@ Other outcomes carry no `details`:
    `token=S3cret`, a JWT, a 32-hex run and `/home/other/x` (credentials, the
    token and the other user's home are hidden); and a line with a host, an IP
    and a non-home path, which **survive**, so O04's notice stays true. A newline
-   or tab inside the line separates words, it does not join them.
+   or tab inside the line separates words, it does not join them. **Two lines
+   that a split-first design leaks**: `Authorization: Basic dXNlcjpTM2NyZXQ=`
+   (the whole value is hidden, not just `Basic`) and `connect password='a b'
+   host=h` (the quoted value is hidden whole, `host=h` survives).
 
    Entries the rules do not cover go in a `KNOWN_MISSES` list. The test prints
    a coverage count for the corpus, and fails if a known miss starts being

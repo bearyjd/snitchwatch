@@ -297,8 +297,11 @@ with `SNITCHWATCH_LOG`.
     `missed`, `kind`, `error_kind`.
 - **Field values: literal or enum only for `kind` and `error_kind`.** The
   fields `kind` and `error_kind` hold text, so at a marked callsite their value
-  must be a **string literal or the `as_str()` of an enum** whose variants are
-  static names. A value computed from a path, a host, a rule name, an error
+  must be a **string literal, or a call of the sealed trait method
+  `RingStr::ring_str(&self) -> &'static str`** (implemented only in the logging
+  module, for the reviewed enums, so its result is always a static name; an
+  `as_str()` on any other type is **not** accepted, because the guard cannot
+  prove where its text comes from). A value computed from a path, a host, a rule name, an error
   message or any other runtime text is refused by review and by the guard
   below. The other allowlisted fields are numbers and bools (`notif`, `ok`,
   `elapsedMs`, `missed`), or IDs the bridge builds itself (`conn`, `row`) or
@@ -325,8 +328,11 @@ with `SNITCHWATCH_LOG`.
   finds every `tracing` macro whose arguments contain `ring = true`, and fails
   when: the message is not a string literal or contains `{`; a field name is
   outside the allowlist; a field uses the `?` or `%` sigil; or `kind` or
-  `error_kind` is anything but a literal or a `.as_str()` call. Adding the
-  marker to a callsite is the review point.
+  `error_kind` is anything but a literal or a `.ring_str()` call; or **a `ring`
+  token appears anywhere the guard cannot attribute to a parsed `tracing`
+  macro**, notably inside a `macro_rules!` body or another macro's token
+  stream it does not expand. Such a marker is a failure, not a skip. Adding
+  the marker to a callsite is the review point.
 - **Bounds.** The message is cut at 200 characters and passes through
   C06's `redact_text(message, None)` (which includes `strip_display_hazards`
   per word) as a second line of defence. The bridge does not know a user's home,
@@ -408,12 +414,12 @@ Reply:
 - The reply goes to the asking connection only, through its `ReplyTo`
   (`ws_messages/reply_to.rs:10`, stamped in `stamp_reply`, `ws_server.rs:656`),
   never the broadcast.
-- **It never runs on the inbound loop.** That loop (`lib.rs:561-`) also carries
+- **It never runs on the inbound loop.** That loop (`lib.rs:562-`) also carries
   prompt verdicts (`upstream::apply`, `VerdictApplied` at `:698`), and with
   `DefaultAction: allow` a loop held up by a slow section lets prompts through
   unanswered. `supportBundle` gets its own router, `support_bundle.try_route(msg)`,
   in the `try_route` chain (`lib.rs:562-579`), placed next to the other routers
-  and, like `RuleCommands::try_route` (`snitchwatch-bridge-cli/src/rule_commands.rs:182`,
+  and, like `RuleCommands::try_route` (`snitchwatch-bridge-cli/src/rule_commands.rs:183`,
   "Never waits"), returning at once after `tokio::spawn`ing one task per
   request. It is **not** routed through `is_profile_message` or any inline
   branch. It lives in the `snitchwatch-bridge` crate, beside `ReplyTo`'s
@@ -592,8 +598,9 @@ There is no live daemon or journal.
    fails if any `ring = true` callsite, **including one that `rustfmt` split
    over several lines**, has a message that is not a literal or contains `{`, a
    field outside the allowlist, a `?` or `%` sigil, or a `kind` or `error_kind`
-   that is not a literal or an `as_str()` call. Self-test: the guard flags a
-   deliberately bad fixture file. **Shape filter:** a single-label canary
+   that is not a literal or a `ring_str()` call, **and a `ring` token inside a
+   `macro_rules!` body**. Self-test: the guard flags a deliberately bad fixture
+   file for each of these. **Shape filter:** a single-label canary
    (`alice`) **passes** the shape filter; the test pins that, so nobody
    mistakes the filter for the guarantee.
 5. **Bundle redaction canaries.** Seed the token, `ARGSECRETCANARY`, a home
@@ -604,7 +611,9 @@ There is no live daemon or journal.
    (`canary.example.invalid`), an IP (`203.0.113.77`) and a non-home path
    (`/srv/CANARYDIR/x`) next to a secret canary **and a URL-credential canary**
    (`https://user:URLSECRETCANARY@host/x`, which `redact_text` must hide while
-   the host stays). With the tails **off** (the
+   the host stays), **a header line** (`Authorization: Basic HEADERCANARY`)
+   **and a quoted assignment** (`password='QUOTEDCANARY a b'`), none of which
+   may leave a trace (C06's `redact_text` table pins the same two). With the tails **off** (the
    default) none appears. With them **on**, the secret canary is redacted and
    the test **pins that the host, IP and path remain** (so the notice cannot
    quietly become untrue), and that `tailsIncluded` and the notice name them.
@@ -698,7 +707,7 @@ Codex second review on top of the adversarial review.
 | # | Decision | Recommendation |
 |---|---|---|
 | OD1 | Correlation ID source | **Reuse `requestId` when it is valid** (`valid_request_id`), with server-assigned `b-<conn>-<n>` IDs where it is absent or invalid. No new wire field |
-| OD2 | Include the bridge log ring | **Yes**: only events a callsite marks ring-eligible (the command INFO lines and a reviewed list of WARN/ERROR callsites), 500 entries, callsite plus allowlisted fields (`kind` and `error_kind` literal or `as_str()` only, checked by a `syn` guard; the shape filter is a second line of defence); messages are literals |
+| OD2 | Include the bridge log ring | **Yes**: only events a callsite marks ring-eligible (the command INFO lines and a reviewed list of WARN/ERROR callsites), 500 entries, callsite plus allowlisted fields (`kind` and `error_kind` literal or the sealed `ring_str()` only, checked by a `syn` guard; the shape filter is a second line of defence); messages are literals |
 | OD3 | Connection, host or path data in the bundle | **None in the structured sections.** The optional tails (OD4) are free text: they can contain hosts, IPs and paths, and the notice and the preview say so. Alternative: also scrub hosts, IPs and non-home paths in the tails (`[host]`, `[ip]`, `[path]`), at the price of less useful tails. Point users to the analysis export if activity data is needed |
 | OD4 | Crash log and `gui.log` tails | **Both opt-in, both default off.** Crash tail: last 50 lines. `gui.log`: last 200 lines. Both redacted by C06's `redact_text` of secrets, URL credentials and home paths only (not hosts, IPs or other paths), with the warning shown when either is on |
 | OD5 | Profile and network names | **Pseudonymise per bundle** (HMAC, fresh key) |
