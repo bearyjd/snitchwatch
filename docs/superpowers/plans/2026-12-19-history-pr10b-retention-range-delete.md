@@ -60,7 +60,7 @@ stored size of those rows, an estimate; `leftover` is true when a tombstone or s
 beside the store, see 4a).
 
 New `historyControlResult` outcomes: `removed{events}` (done), `partiallyRemoved{events}`
-(some chunks committed, then the work stopped: time limit or a failure; the rest of the scope
+(some chunks committed, then the work stopped: time limit, the retention pass cap or a failure; the rest of the scope
 is still stored, preview again), `removedNotResumed{events}` (the removal finished and
 recording could not be restarted). Existing refusals keep their meaning (`busy`,
 `unavailable`, `staleToken`, `changed`, `failed`, `rollbackFailed`, `outcomeUnknown`).
@@ -91,7 +91,7 @@ New module `history/control_scoped.rs` (the operation) and `control_scoped_tests
 `Token` gains `scope: TokenScope` = `All | Range{from_ms,to_ms} | Retention{cutoff_ms,
 prior_days, days}`. `scan_events` gets a filter (`ts_ms >= from AND ts_ms < to`, `None` = no bound)
 and still scans the id windows up to `max_id` with the same chunking, 100 ms statements and
-reader slot as 10a. The checksum is `(rows, sum(id), sum(repeat_count))` of the **filtered**
+reader slot as 10a. The checksum is `(rows, sum(id), sum(repeat_count), sum(ts_ms % 1000000007))` of the **filtered**
 set with `id <= max_id`. The retention cutoff is `now_ms - days * 86_400_000`, computed once
 at preview and stored: confirm never reads the wall clock for the scope. The preview refuses
 a retention day count that is not an offered value, higher than the current one, or when settings do not exist (`Unavailable`).
@@ -145,14 +145,25 @@ cutoff leaves **no stored event** is refused with `Unavailable` pointing to `his
    `Victims::Aged{cutoff,max_id}` (retention) through `evict_victims` (no cursor: each chunk
    picks again from the start of the set, which rescans rows accepted after the preview that
    sit inside the window and are skipped by `id <= max_id`), until a chunk
-   removes nothing, or `Limits::removal` (20 s) is spent, or a chunk fails. Then `vacuum_all_until`, stopped when the same `Limits::removal` (counted from the first
+   removes nothing, or `Limits::removal` (20 s) is spent, or a chunk fails, or (retention
+   only) the one-tenth pass cap is reached. Then `vacuum_all_until`, stopped when the same `Limits::removal` (counted from the first
    chunk, so it covers the chunks and the vacuum) is spent (a failure is logged, not fatal:
    `secure_delete` already zeroes freed pages; pages not returned in time are returned by the
-   resumed writer's own vacuum). **Neither variant spends the age-expiry budget or obeys its one-tenth cap**
-   (`Victims::Before` does, and stays what the writer's expiry uses).
-   **Stepped clock: mostly closed, the cap question still OPEN, needs the owner.** Owner decision 2026-11-24
-   item 4 says a stepped clock cannot erase history in one pass. A confirmed reduction does
-   not obey the one-tenth cap (the user approved the counted set). Closed here: (a) the
+   resumed writer's own vacuum). Neither variant spends the age-expiry *budget* (`Victims::Before` does, and stays
+   what the writer's expiry uses).
+   **Stepped clock and the pass cap: CLOSED, owner ruling 2026-12-19.** Owner decision
+   2026-11-24 item 4 says a stepped clock cannot erase history in one pass. The review of
+   PR #477 found that a confirmed retention reduction bypassed the one-tenth cap (the
+   preview's count was taken as approval), so a clock stepped far ahead and not caught by the
+   check below could still erase most of a store in one confirm. **The owner ruled: take the
+   reviewer's fix.** A confirmed `Victims::Aged` reduction obeys the writer's pass cap
+   (`retention::pass_cap`: one tenth of the stored rows, at least one chunk when the whole
+   store fits in one chunk), counted in rows at the start of the confirm, and answers
+   `partiallyRemoved{events}` when the set is bigger. The continuation is the existing one:
+   previewing the same days again uses the frozen cutoff and counts what is left; each
+   confirm is capped again, so a large reduction takes several confirms (each pass takes a
+   tenth of what is stored then). A range delete has no cap: the user names its bounds.
+   Closed here: (a) the
    "same days" preview, which needed no retention change, only exists to continue a partial
    run, with that run's frozen cutoff; (b) a reduction whose cutoff leaves no stored event is
    refused (it is a clear), also when it is a continuation; (c) a retention preview that
@@ -162,11 +173,14 @@ cutoff leaves **no stored event** is refused with `Unavailable` pointing to `his
    the gate's start, tolerance `CLOCK_JUMP_THRESHOLD_MS` plus 0.1% of the uptime. A range
    preview names its own bounds and does not read the clock; (d) a stopped reduction's
    frozen cutoff carries the generation it left, so a clear, delete, disable, update or
-   other removal since ends it. **Still open for the owner:** a clock already wrong when the
+   other removal since ends it. **Still limited:** a clock already wrong when the
    bridge started is not seen (nothing to compare with; the stored timestamps were written
-   by it too), and whether a confirmed, previewed reduction may bypass the one-tenth cap at
-   all (it does today; the previewed `count` is the user's approval). The messages are
-   advertised (`historyScopedDeleteV1`) to any authenticated client, though the GUI does not send them yet.
+   by it too), and a clock stepped legitimately after the bridge started (a first NTP sync)
+   refuses reductions until the bridge restarts: the unit is ordered
+   `After=time-sync.target` (ordered, not pulled in) so that the usual first step comes
+   before the start, and a step recorded as a `ClockJump` gap does not re-anchor the check
+   (left as is: re-anchoring on the gap would let the check follow a wrong clock; the refusal
+   says to restart). The messages are advertised (`historyScopedDeleteV1`) to any authenticated client, though the GUI does not send them yet.
 9. Resume recording (`record_again`, one retry). Drop the readers' guard (reopen),
    release the mutex, acknowledge.
 
@@ -188,7 +202,7 @@ event) cannot end the span before the removal.
 | refused before step 4 (busy, stale, changed at 3) | the refusal | nothing changed |
 | refused at 5, 6 or 7 | the refusal (`RollbackFailed` if recording could not be restarted) | no row removed; recording restarted |
 | all chunks done, recording back | `removed{events}` | scope removed |
-| time limit or a chunk failed after some chunks | `partiallyRemoved{events}` | the removed chunks stay removed, each with its marker; the rest is still stored; recording restarted |
+| time limit, pass cap (retention) or a chunk failed after some chunks | `partiallyRemoved{events}` | the removed chunks stay removed, each with its marker; the rest is still stored; recording restarted |
 | nothing removed and a chunk failed first | `unavailable` ("the first chunk failed and nothing was removed") | recording restarted; a retention's old limit is put back |
 | removal done, recording not restarted | `removedNotResumed{events}` | history stays off until restart or enable |
 | time limit or a chunk failed, and recording not restarted | `removedNotResumed{events}` too | as above; **the wire cannot tell it from a finished removal**, the set may be incomplete (documented on the outcome; a preview shows what is left) |
@@ -228,6 +242,14 @@ for every other control message.
   connections' tokens and cursors die) and writes a `disabled` gap, only to save a setting.
   Left as is: saving the limit directly needs the live-apply path of `update_retention`,
   which is outside this PR.
+- **A large reduction takes several confirms.** Each pass removes about a tenth of what is
+  stored then (owner ruling 2026-12-19), so taking away 80% of a store is about 15 passes.
+  Every confirm stops the writer, advances the generation (other sessions lose their tokens)
+  and leaves a `disabled` gap, so the cost of a big reduction is one gap per pass. Clearing
+  the history is the one-step alternative.
+- **The rollback path does not start recording from an empty slot.** A refusal at the recheck
+  (or the settings save) with the slot already empty restarts nothing; only a completed
+  removal starts recording (`record_again` whenever history is on).
 - **Coalescing refuses ranges over live traffic.** Coalescing raises `repeat_count` on rows
   with `id <= max_id`, so a range that covers recent active traffic is often refused as
   `changed`; preview again.
@@ -280,22 +302,22 @@ shortening as unavailable on every bridge, as it does today.
 9. `removed_content_is_gone_from_every_file_and_kept_content_is_not` (S5 canary scan of the
    history directory, with a positive control).
 10. Retention: `a_retention_reduction_removes_what_the_new_limit_evicts_and_nothing_else`
-    (40 of 42 rows removed in one confirmed action, settings keep budget and consent),
+    (a store that fits one chunk: all 8 old of 10 rows in one confirmed action, settings keep budget and consent),
     `the_new_retention_is_on_disk_before_the_first_chunk`,
     `a_retention_preview_refuses_what_is_not_a_reduction` (equal with nothing older stored, higher, not offered, zero),
     `retention_changed_since_the_preview_is_refused` (`Changed`),
     `a_settings_failure_removes_nothing_and_recording_goes_on`,
-    `a_reduction_that_stopped_partway_is_continued_by_previewing_again` (zero time limit: 32
-    rows, `PartiallyRemoved`, the same days previewed again counts the 8 left and removes them,
-    then the same days are refused),
+    `a_reduction_that_stopped_partway_is_continued_by_previewing_again` (zero time limit: the
+    first pass takes 4 of 42 rows, `PartiallyRemoved`, the same days previewed again counts the 36 left, and
+    continuing finishes, then the same days are refused),
     `an_older_event_accepted_after_the_preview_does_not_shorten_the_marker`,
     `a_set_that_fits_one_chunk_is_not_called_partial_when_time_is_spent`,
     `an_old_event_accepted_after_a_retention_preview_is_not_in_its_set`.
 
 `history/control_scoped_crash_tests.rs` (child process, `kill -9`, the 10a harness): kill at
 `Begin`, `SettingsSaved`, after chunk 1, 2 and 3, and `Evicted`. After each: integrity
-check ok, the old rows left are exactly what the committed chunks did not take (70, 70, 38, 6,
-0, 0), the `evicted` markers add up to the rows removed (a chunk and its marker are one
+check ok, the old rows left are exactly what the committed chunks did not take (a retention
+child with 400 old rows and a pass cap of 40: 400, 400, 368, 360, 360; a range child with 70 rows: 70, 38, 6, 0, 0), the `evicted` markers add up to the rows removed (a chunk and its marker are one
 transaction), the new rows are intact, the retention on disk is the old one at `Begin` and
 the new one from `SettingsSaved` on, and a restarted gate records again.
 
@@ -323,10 +345,10 @@ set read as "nothing removed".
 
 A failing **settings save** and a failing **first chunk** are injected through the gate's fault seam (`Fault::SettingsSave`, `Fault::FirstChunk`, the same `take_fault` that `FirstResume` uses): nothing is removed, the old limit is back, recording restarts. A first-chunk failure is reported as `unavailable` ("the first chunk failed and nothing was removed"), not as a files error. A range preview that counts 0 is refused (`unavailable`), so a client cannot loop empty deletes to churn the ledger and kill other connections' tokens; a count-0 retention preview with fewer days still saves the new limit.
 
-Not tested, and why: a **wall clock stepped between preview and confirm** (no clock seam in
-the gate; the cutoff is a field of the token and confirm never reads the clock: reading it
-would be visible in `an_old_event_accepted_after_a_retention_preview_is_not_in_its_set` only
-by accident); a **real `opensnitchd`** feeding events during the removal window (the
+A **wall clock stepped between preview and confirm** is not tested at confirm: confirm
+never reads the clock (the cutoff is a field of the token), so there is nothing to step. The
+preview's clock check is tested through `ClockAnchor::step_for_test`
+(`control_clock_tests.rs`). Not tested, and why: a **real `opensnitchd`** feeding events during the removal window (the
 `mock_opensnitchd` path covers the 10a barrier; this removal's window is the same stop and
 resume of the writer).
 
@@ -377,3 +399,25 @@ continuation that would empty the store is refused; a reused id after the newest
 then fails). Range delete has **no** "would remove every stored event" guard on purpose: the
 user names the bounds, and `fromMs`/`toMs` spanning everything is a deliberate clear with its
 own preview count; the retention guard exists because the user names days, not the cutoff.
+
+## Review round 3 (PR #477, owner ruling 2026-12-19)
+
+Each fix has a test seen to fail first (`control_scoped_guard_tests.rs`, the system package
+contract test):
+
+- HIGH: a confirmed reduction obeys the one-tenth pass cap (step 8, above); the capped result
+  is `partiallyRemoved` and the continuation finishes it
+  (`a_confirmed_reduction_obeys_the_one_tenth_pass_cap_and_continues_to_the_end`). The crash
+  test's retention child now has 400 old rows, so that it still crosses two chunks.
+- MEDIUM: the checksum also sums `ts_ms`, so a reused id that carries another timestamp is
+  `changed` (`two_reused_ids_with_new_timestamps_in_the_range_are_changed`).
+- MEDIUM: an empty store (or one just cleared) accepts a reduction preview: with nothing
+  counted there is nothing to empty, and the confirm saves the lower limit. Refused only when
+  rows would go and none would stay (`reducing_retention_on_an_empty_store_saves_the_limit`,
+  `reducing_retention_after_a_clear_saves_the_limit`).
+- MEDIUM: the unit is `After=time-sync.target` (see step 8, stepped clock).
+- LOW: the generation is read once before the scope closure and compared again after the
+  reader ticket (`changed` if it moved, `Fault::AdvanceBeforeTicket`); a scoped confirm
+  starts recording whenever history is on, also from an empty slot
+  (`a_confirm_starts_recording_when_the_slot_was_empty`); `Limits::recheck` documents
+  `unavailable`. The range marker keeps reusing `EvictionKind::Process`, as documented.

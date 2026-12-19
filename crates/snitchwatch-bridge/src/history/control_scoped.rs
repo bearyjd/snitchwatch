@@ -62,7 +62,7 @@ impl PreviewSession {
         if from_ms >= to_ms {
             return Err(Refused::Unavailable("the range is empty".into()));
         }
-        self.preview_scoped(|_| Ok(TokenScope::Range { from_ms, to_ms }))
+        self.preview_scoped(|_, _| Ok(TokenScope::Range { from_ms, to_ms }))
     }
 
     /// Counts the events a retention of `days` would evict: those older than
@@ -76,7 +76,7 @@ impl PreviewSession {
     /// that stepped forward must not make "keep 30 days" erase history.
     pub fn preview_retention(&self, days: u16) -> Result<Preview, Refused> {
         let partial = &self.gate.0.partial_reduction;
-        self.preview_scoped(|prior| {
+        self.preview_scoped(|prior, generation| {
             let not_a_reduction = || {
                 Refused::Unavailable(format!(
                     "{days} days is not a reduction of {} days",
@@ -91,8 +91,8 @@ impl PreviewSession {
                 // delete, disable, enable or other removal since has ended it,
                 // and its cutoff must not name what is stored now.
                 match *partial.lock().unwrap_or_else(|e| e.into_inner()) {
-                    Some((saved, cutoff, generation))
-                        if saved == days && generation == self.gate.0.generation.current() =>
+                    Some((saved, cutoff, stopped_at))
+                        if saved == days && stopped_at == generation =>
                     {
                         cutoff
                     }
@@ -114,18 +114,29 @@ impl PreviewSession {
 
     fn preview_scoped(
         &self,
-        scope: impl FnOnce(&Settings) -> Result<TokenScope, Refused>,
+        scope: impl FnOnce(&Settings, u64) -> Result<TokenScope, Refused>,
     ) -> Result<Preview, Refused> {
         self.check_open()?;
         let gate = &self.gate;
         let location = &gate.owned_location()?;
+        // Everything this preview reads (the settings, a stopped run's
+        // cutoff) is as of this generation, and so is its token.
+        let generation = gate.0.generation.current();
         let prior = enabled_settings(location)?;
-        let scope = scope(&prior)?;
+        let scope = scope(&prior, generation)?;
+        #[cfg(test)]
+        if super::control_files::take_fault(super::control_files::Fault::AdvanceBeforeTicket) {
+            let _ = gate.0.generation.advance_for_test();
+        }
         let ticket = gate.0.registry.try_acquire().map_err(|e| match e {
             NotAdmitted::Busy => Refused::Busy,
             NotAdmitted::ControlOperation => Refused::InProgress,
         })?;
-        let generation = gate.0.generation.current();
+        // A clear, delete or removal that closed the store since the read
+        // above has changed what it saw: preview again.
+        if gate.0.generation.current() != generation {
+            return Err(Refused::Changed);
+        }
         let scan = gate.scan_file_in(&ticket, &location.db_path(), scope.filter())?;
         // Confirming would stop recording, advance the generation (every
         // other preview token dies) and write a gap, to remove nothing.
@@ -152,11 +163,15 @@ impl PreviewSession {
                      and nothing older is stored"
                 )));
             }
-            if !survivor_after(location, cutoff_ms)? {
+            // Nothing counted (an empty store, a cleared one): there is
+            // nothing to empty, and saving the lower limit is all a confirm
+            // does. Refused only when rows would go and none would stay.
+            if scan.checksum.rows > 0 && !survivor_after(location, cutoff_ms)? {
                 // Every stored event is older than the cutoff: either the
                 // history is idle, or the wall clock is far ahead. Either way
-                // one confirm would empty the store with no pass cap, which is
-                // what clearing is for, with its own preview.
+                // the confirms would empty the store (a small one in one pass,
+                // a larger one in a few), which is what clearing is for, with
+                // its own preview.
                 return Err(Refused::Unavailable(format!(
                     "{days} days would remove every stored event; \
                      clear the history to do that"
@@ -289,6 +304,8 @@ struct Work {
     /// Chunks that committed.
     chunks: u32,
     events: u64,
+    /// Rows those chunks removed.
+    rows: u64,
     /// Why it stopped short, if it did.
     stopped: Option<String>,
 }
@@ -369,11 +386,10 @@ impl ControlGate {
         }
         drop(engine);
         observe(ScopedStep::Evicted);
-        let resumed = if was_recording {
-            self.record_again(location, &current)
-        } else {
-            Ok(())
-        };
+        // History is on (`enabled_settings`), so recording is started even
+        // when the slot was empty: an earlier removal that could not resume
+        // must not stay unresumed after this one.
+        let resumed = self.record_again(location, &current);
         let events = work.events;
         match (work.stopped, resumed) {
             (None, Ok(())) => Ok(events),
@@ -464,13 +480,32 @@ fn evict(
             return Work {
                 chunks: 0,
                 events: 0,
+                rows: 0,
                 stopped: Some("not a scoped token".into()),
             };
         }
     };
+    // A confirmed reduction, like the writer's age expiry, removes at most
+    // one tenth of the stored rows in a pass (owner decision 2026-12-19); a
+    // range names its own bounds and has no cap.
+    let cap = match victims {
+        Victims::Aged { .. } => match engine.aged_pass_cap() {
+            Ok(cap) => cap,
+            Err(error) => {
+                return Work {
+                    chunks: 0,
+                    events: 0,
+                    rows: 0,
+                    stopped: Some(error.to_string()),
+                };
+            }
+        },
+        _ => u64::MAX,
+    };
     let mut work = Work {
         chunks: 0,
         events: 0,
+        rows: 0,
         stopped: None,
     };
     loop {
@@ -481,10 +516,11 @@ fn evict(
             work.stopped = Some("an injected failure".into());
             return work;
         }
-        match engine.evict_victims(victims, u64::MAX) {
+        match engine.evict_victims(victims, cap - work.rows) {
             Ok((_, removed)) if removed.rows == 0 => return work,
             Ok((_, removed)) => {
                 work.events += removed.events;
+                work.rows += removed.rows;
                 // One run, one marker: the next chunks merge into this one.
                 victims = victims.continuing_from(removed.marker_start);
                 work.chunks += 1;
@@ -495,9 +531,14 @@ fn evict(
                 return work;
             }
         }
-        if started.elapsed() >= limit {
+        let capped = work.rows >= cap;
+        if capped || started.elapsed() >= limit {
             if engine.victims_left(victims).unwrap_or(true) {
-                work.stopped = Some("the time limit for one removal was spent".into());
+                work.stopped = Some(if capped {
+                    "one pass removes at most a tenth of the stored events".into()
+                } else {
+                    "the time limit for one removal was spent".into()
+                });
             }
             return work;
         }

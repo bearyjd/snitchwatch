@@ -1,8 +1,8 @@
 //! A wall clock that has stepped since the bridge started must not choose
 //! what a retention reduction removes (owner decision 2026-11-24, item 4: a
 //! stepped clock cannot erase history in one pass). The writer's age expiry
-//! has the same rule through its `ClockWatch`; a reduction is confirmed in one
-//! pass without the one-tenth cap, so the gate checks the clock itself: the
+//! has the same rule through its `ClockWatch`; a confirmed reduction obeys the
+//! same one-tenth pass cap, and the gate also checks the clock itself: the
 //! wall clock against the clock that counts suspended time too, from the
 //! moment the gate started.
 //!

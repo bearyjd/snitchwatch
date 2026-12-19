@@ -70,8 +70,8 @@ pub enum HistoryControlOutcome {
     Removed {
         events: u64,
     },
-    /// Some chunks were removed and then the work stopped (its time limit or
-    /// a failed chunk): what was removed stays removed, the rest of the scope
+    /// Some chunks were removed and then the work stopped (its time limit, the
+    /// one-tenth pass cap of a retention reduction, or a failed chunk): what was removed stays removed, the rest of the scope
     /// is still stored. Preview again.
     PartiallyRemoved {
         events: u64,

@@ -48,6 +48,10 @@ pub(super) struct Checksum {
     pub rows: i64,
     pub id_sum: i64,
     pub repeat_sum: i64,
+    /// Sum of `ts_ms % 1000000007` (the column is unbounded, and SQLite's
+    /// `SUM` errors on overflow; each term here is small): a reused id that now carries another timestamp (the
+    /// writer deleted rows and new events took their ids) moves it.
+    pub ts_sum: i64,
 }
 
 pub(super) struct Scan {
@@ -380,7 +384,8 @@ fn add_window(
     } else {
         format!("SUM({})", super::measure::row_bytes_sql())
     };
-    let (rows, ids, repeats, from, to, size): (
+    let (rows, ids, repeats, stamps, from, to, size): (
+        i64,
         i64,
         i64,
         i64,
@@ -391,7 +396,7 @@ fn add_window(
         .query_row(
             &format!(
                 "SELECT COUNT(*), COALESCE(SUM(id), 0), COALESCE(SUM(repeat_count), 0), \
-                 MIN(ts_ms), MAX(ts_ms), {bytes} FROM events \
+                 COALESCE(SUM(ts_ms % 1000000007), 0), MIN(ts_ms), MAX(ts_ms), {bytes} FROM events \
                  WHERE id > ?1 AND id <= ?2 AND (?3 IS NULL OR ts_ms >= ?3) \
                  AND (?4 IS NULL OR ts_ms < ?4)"
             ),
@@ -404,6 +409,7 @@ fn add_window(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             },
         )
@@ -418,6 +424,7 @@ fn add_window(
     sum.rows += rows;
     sum.id_sum += ids;
     sum.repeat_sum += repeats;
+    sum.ts_sum = sum.ts_sum.wrapping_add(stamps);
     scan.from_ms = [scan.from_ms, from].into_iter().flatten().min();
     scan.to_ms = [scan.to_ms, to].into_iter().flatten().max();
     scan.bytes += u64::try_from(size.unwrap_or(0)).unwrap_or(0);

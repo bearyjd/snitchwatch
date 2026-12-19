@@ -47,8 +47,9 @@ pub(super) enum Victims<'a> {
     },
     /// A confirmed retention reduction (PR 10b): events older than the
     /// cutoff frozen at the preview, `id <= max_id`. Like `Before`, but the
-    /// user approved the set, so neither the expiry budget nor a pass cap
-    /// applies. `start` is as for `Window`.
+    /// user approved the set, so it spends no expiry budget; the caller
+    /// caps a pass at one tenth of the stored rows (`pass_cap`, owner
+    /// decision 2026-12-19). `start` is as for `Window`.
     Aged {
         cutoff: i64,
         max_id: i64,
@@ -358,6 +359,16 @@ impl Engine {
         Ok((report, removed))
     }
 
+    /// How many rows one confirmed age reduction may remove: the writer's
+    /// own one-tenth pass cap (owner decision 2026-12-19: a confirmed
+    /// reduction obeys it too, and previewing the same days again continues).
+    pub(super) fn aged_pass_cap(&self) -> Result<u64, WriteError> {
+        let total: i64 = self
+            .connection()
+            .query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
+        Ok(pass_cap(total.max(0) as u64, self.budget().rows_per_txn))
+    }
+
     /// Whether any of `victims` is left (a confirmed scoped removal that ran
     /// out of time asks, so that it does not call a finished job partial).
     pub(super) fn victims_left(&self, victims: Victims<'_>) -> Result<bool, WriteError> {
@@ -377,6 +388,14 @@ const DAY_MS: i64 = 86_400_000;
 /// whatever the clock says (owner decision 2026-11-24, item 4): a wall clock
 /// stepped far forward cannot erase history in one pass.
 const PASS_DIVISOR: u64 = 10;
+
+/// Rows one pass may remove from a store of `events` rows: one tenth, and
+/// at least one chunk when the whole store fits in one.
+pub(super) fn pass_cap(events: u64, chunk_rows: u64) -> u64 {
+    let floor = if events <= chunk_rows { chunk_rows } else { 0 };
+    (events / PASS_DIVISOR).max(floor)
+}
+
 /// Most processes the released-bytes log keeps: admission's ledger holds no
 /// more.
 const MAX_RELEASED: usize = super::admission::MAX_BUCKETS;
@@ -445,14 +464,13 @@ impl Engine {
             .query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
         let events = total.max(0) as u64;
         let chunk = self.budget().rows_per_txn;
-        let floor = if events <= chunk { chunk } else { 0 };
         let now = self.expiry.now_ms();
-        let cap = (events / PASS_DIVISOR)
-            .max(floor)
-            .min(
-                self.expiry
-                    .allowance(now, events, chunk, self.retention_days),
-            );
+        let cap = pass_cap(events, chunk).min(self.expiry.allowance(
+            now,
+            events,
+            chunk,
+            self.retention_days,
+        ));
         let mut removed = 0;
         let mut stopped = false;
         while removed < cap {

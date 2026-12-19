@@ -394,6 +394,8 @@ async fn scoped_removal_runs_end_to_end_over_the_authenticated_socket() {
     let mut client = connect(&bridge, true).await;
     // The store exists once the bridge records; rows are put in beside it.
     let db = rusqlite::Connection::open(location.db_path()).unwrap();
+    // The bridge's writer may hold the lock for a moment.
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
     for ts in [100, 200, 300] {
         db.execute(
             "INSERT INTO events (ts_ms, dst_host, action, answered_by) \
@@ -462,6 +464,7 @@ async fn scoped_removal_runs_end_to_end_over_the_authenticated_socket() {
         assert_eq!(removed["events"], 2);
         // Put the rows back for the next round.
         let db = rusqlite::Connection::open(location.db_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
         for ts in [200, 300] {
             db.execute(
                 "INSERT INTO events (ts_ms, dst_host, action, answered_by) \
@@ -492,14 +495,14 @@ async fn scoped_removal_runs_end_to_end_over_the_authenticated_socket() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    rusqlite::Connection::open(location.db_path())
-        .unwrap()
-        .execute(
-            "INSERT INTO events (ts_ms, dst_host, action, answered_by) \
+    let db = rusqlite::Connection::open(location.db_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db.execute(
+        "INSERT INTO events (ts_ms, dst_host, action, answered_by) \
              VALUES (?1, 'recent.example', 'allow', 'rule')",
-            [now_ms],
-        )
-        .unwrap();
+        [now_ms],
+    )
+    .unwrap();
     let preview = control(
         &mut client,
         json!({"action": "historyRetentionPreview", "requestId": "r1", "retentionDays": 7}),

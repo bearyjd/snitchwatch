@@ -107,6 +107,28 @@ fn service_is_unprivileged_socket_activation_only() {
     );
 }
 
+/// PR 10b: the retention reduction compares the wall clock with a steady one
+/// from the moment the bridge starts, so a first NTP step after that would
+/// refuse reductions until a restart. Order after the time sync target (as
+/// systemd.special advises for services that need correct time) without
+/// pulling it in, so a machine with no sync service starts as before.
+#[test]
+fn service_starts_after_the_clock_is_synchronised_without_waiting_for_it() {
+    let body = file("packaging/system/snitchwatch-system-bridge.service");
+    let lines = active_lines(&body);
+    assert!(
+        lines.contains(&"After=time-sync.target"),
+        "the service must order after time-sync.target"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| (l.starts_with("Wants=") || l.starts_with("Requires="))
+                && l.contains("time-sync")),
+        "time-sync.target is ordered after, never pulled in"
+    );
+}
+
 /// Issue #45: both bridge units cap the bridge's memory, so a hostile or
 /// oversized blocklist can't take the desktop down with it.
 #[test]

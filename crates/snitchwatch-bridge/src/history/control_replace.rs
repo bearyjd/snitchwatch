@@ -294,6 +294,9 @@ pub(in crate::history) enum Fault {
     SettingsSave,
     /// A scoped removal's first chunk fails.
     FirstChunk,
+    /// The generation moves after a scoped preview read its settings and
+    /// before it has its reader ticket.
+    AdvanceBeforeTicket,
 }
 
 #[cfg(test)]

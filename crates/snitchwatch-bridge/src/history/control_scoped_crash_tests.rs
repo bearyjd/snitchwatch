@@ -17,7 +17,9 @@ const KILL_AT: &str = "SW_SCOPED_CRASH_AT";
 const STATE: &str = "SW_SCOPED_CRASH_STATE";
 const DAY_MS: i64 = 86_400_000;
 
-/// The child: 70 old rows and two new ones, reduce to 7 days, die at the step.
+/// The child: 400 old rows and two new ones, reduce to 7 days, die at the step.
+/// One confirmed pass removes at most a tenth of the 402 rows: 40, so two
+/// chunks (32, then 8).
 #[test]
 fn reduce_child() {
     let (Ok(at), Ok(state)) = (std::env::var(KILL_AT), std::env::var(STATE)) else {
@@ -26,10 +28,11 @@ fn reduce_child() {
     let gate = ControlGate::start(Mode::User, Some(Path::new(&state)), Limits::default());
     let capture = gate.slot().get().expect("recording");
     let now = now_ms();
-    let mut events: Vec<_> = (0..70)
+    let mut events: Vec<_> = (0..400)
         .map(|i| {
+            // Ten processes: admission lets one process take 100 at most.
             event(
-                "/opt/canary-5521/bin",
+                &format!("/opt/canary-5521/bin{}", i % 10),
                 &format!("{i}.canary-5521.example"),
                 now - 10 * DAY_MS + i,
             )
@@ -39,7 +42,7 @@ fn reduce_child() {
     events.push(event("/usr/bin/curl", "new1.example", now - 900));
     capture.observe(&events.iter().collect::<Vec<_>>());
     let location = locate(Mode::User, Some(Path::new(&state))).unwrap();
-    while count(&location, "SELECT COUNT(*) FROM events") < 72 {
+    while count(&location, "SELECT COUNT(*) FROM events") < 402 {
         std::thread::sleep(Duration::from_millis(5));
     }
     let connection = gate.open_preview_session();
@@ -60,12 +63,11 @@ use std::time::Duration;
 fn a_kill_between_chunks_leaves_whole_chunks_and_the_new_retention() {
     // (step, old rows left, retention days on disk)
     for (step, old_left, days) in [
-        ("Begin", 70, 30),
-        ("SettingsSaved", 70, 7),
-        ("Chunk(1)", 38, 7),
-        ("Chunk(2)", 6, 7),
-        ("Chunk(3)", 0, 7),
-        ("Evicted", 0, 7),
+        ("Begin", 400, 30),
+        ("SettingsSaved", 400, 7),
+        ("Chunk(1)", 368, 7),
+        ("Chunk(2)", 360, 7),
+        ("Evicted", 360, 7),
     ] {
         let root = tempdir();
         let state = state_dir(&root);
@@ -102,7 +104,7 @@ fn a_kill_between_chunks_leaves_whole_chunks_and_the_new_retention() {
         );
         // Removed rows and their marker are one transaction: either both or
         // neither, per chunk.
-        let removed = 70 - old_left;
+        let removed = 400 - old_left;
         assert_eq!(
             count(
                 &location,

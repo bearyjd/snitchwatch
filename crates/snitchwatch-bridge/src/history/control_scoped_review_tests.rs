@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::control::{Limits, Refused};
 use super::control_recheck_tests::grow;
-use super::control_scoped_tests::{hosts, old_and_new, rows, saved, seed};
+use super::control_scoped_tests::{finish_reduction, hosts, old_and_new, rows, saved, seed};
 use super::control_staged_file_tests::{assert_no_staged, plant_all};
 use super::control_tests::gate_rig;
 use super::control_wire::now_ms;
@@ -63,8 +63,7 @@ fn a_continued_reduction_may_leave_nothing_older_but_only_once() {
         client.reduce_retention(token),
         Err(Refused::PartiallyRemoved { .. })
     ));
-    let again = client.preview_retention(7).unwrap();
-    assert_eq!(client.reduce_retention(again.token), Ok(8));
+    finish_reduction(&client, 7);
     // Finished: the record of the partial run is gone with it.
     assert!(matches!(
         client.preview_retention(7),

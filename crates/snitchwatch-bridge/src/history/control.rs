@@ -89,7 +89,7 @@ pub enum Refused {
     #[error("history was cleared, but the change may not survive a power loss: {0}")]
     ClearedNotDurable(String),
     /// A range delete or retention reduction removed `events` and then
-    /// stopped (its time limit, or a failed chunk): what was removed stays
+    /// stopped (its time limit, the one-tenth pass cap of a retention reduction, or a failed chunk): what was removed stays
     /// removed, each chunk with its marker, and the rest of the scope is still
     /// stored. Preview again to continue.
     #[error("{events} events were removed, then the work stopped: {reason}; preview again")]
@@ -124,7 +124,8 @@ pub struct Limits {
     pub removal: Duration,
     /// How long the authoritative recheck of a range delete or retention
     /// reduction may run with the writer stopped (PR 10b). Past it nothing is
-    /// removed and the answer is `busy`. A clear (10a) rechecks without one.
+    /// removed and the answer is `unavailable` (a retry would not fit either).
+    /// A clear (10a) rechecks without one.
     pub recheck: Duration,
 }
 

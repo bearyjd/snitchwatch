@@ -370,6 +370,35 @@ pub(super) fn old_and_new(rig: &GateRig) {
     seed(rig, &all);
 }
 
+/// Eight old events and two new ones: a store that fits one chunk, so a
+/// confirmed reduction removes the whole set in one pass (the one-tenth cap
+/// has a floor of one chunk, as the writer's expiry has).
+pub(super) fn few_old_and_new(rig: &GateRig) {
+    let now = now_ms();
+    let old: Vec<(String, i64)> = (0..8)
+        .map(|i| (format!("old{i}"), now - 10 * DAY_MS + i))
+        .collect();
+    let mut all: Vec<(&str, i64)> = old.iter().map(|(h, t)| (h.as_str(), *t)).collect();
+    all.extend([("new0", now - DAY_MS), ("new1", now - 1_000)]);
+    seed(rig, &all);
+}
+
+/// Previews and confirms `days` again and again, as a client continuing a
+/// capped reduction does, until a confirm finishes; returns the passes.
+pub(super) fn finish_reduction(client: &super::control_preview::PreviewSession, days: u16) -> u32 {
+    let mut passes = 0;
+    loop {
+        passes += 1;
+        assert!(passes < 40, "the continuation does not end");
+        let preview = client.preview_retention(days).unwrap();
+        match client.reduce_retention(preview.token) {
+            Ok(_) => return passes,
+            Err(Refused::PartiallyRemoved { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 pub(super) fn saved(rig: &GateRig) -> super::Settings {
     super::settings::load_read_only(&rig.location)
         .unwrap()
@@ -379,16 +408,17 @@ pub(super) fn saved(rig: &GateRig) -> super::Settings {
 #[test]
 fn a_retention_reduction_removes_what_the_new_limit_evicts_and_nothing_else() {
     let rig = gate_rig(Limits::default());
-    old_and_new(&rig);
+    few_old_and_new(&rig);
     let before = saved(&rig);
     assert_eq!(before.retention_days, 30);
     let client = rig.gate.preview_client();
     let preview = client.preview_retention(7).unwrap();
-    assert_eq!(preview.count, 40, "all 40 are older than 7 days");
+    assert_eq!(preview.count, 8, "all 8 are older than 7 days");
     assert!(preview.approx_bytes > 0);
     assert_eq!(saved(&rig), before, "a preview changes nothing");
-    // The whole set goes: no one-tenth pass cap applies to a confirmed delete.
-    assert_eq!(client.reduce_retention(preview.token), Ok(40));
+    // A store that fits one chunk goes in one pass, as the writer's own age
+    // expiry does; a larger one is capped (see the guard tests).
+    assert_eq!(client.reduce_retention(preview.token), Ok(8));
     assert_eq!(hosts(&rig), ["new0", "new1"]);
     let after = saved(&rig);
     assert_eq!(after.retention_days, 7);
@@ -400,7 +430,7 @@ fn a_retention_reduction_removes_what_the_new_limit_evicts_and_nothing_else() {
 #[test]
 fn the_new_retention_is_on_disk_before_the_first_chunk() {
     let rig = gate_rig(Limits::default());
-    old_and_new(&rig);
+    few_old_and_new(&rig);
     let client = rig.gate.preview_client();
     let token = client.preview_retention(7).unwrap().token;
     let seen = RefCell::new(Vec::new());
@@ -421,7 +451,7 @@ fn the_new_retention_is_on_disk_before_the_first_chunk() {
         .expect("a chunk");
     assert!(saved_at < first, "{seen:?}");
     assert_eq!(seen[saved_at].1, 7);
-    assert_eq!(seen[saved_at].2, 42, "nothing removed yet");
+    assert_eq!(seen[saved_at].2, 10, "nothing removed yet");
 }
 
 #[test]
@@ -517,11 +547,11 @@ fn a_range_with_nothing_in_it_is_not_previewed() {
 #[test]
 fn an_old_event_accepted_after_a_retention_preview_is_not_in_its_set() {
     let rig = gate_rig(Limits::default());
-    old_and_new(&rig);
+    few_old_and_new(&rig);
     let client = rig.gate.preview_client();
     let token = client.preview_retention(7).unwrap().token;
     seed(&rig, &[("late-old", now_ms() - 10 * DAY_MS)]);
-    assert_eq!(client.reduce_retention(token), Ok(40));
+    assert_eq!(client.reduce_retention(token), Ok(8));
     assert_eq!(hosts(&rig), ["late-old", "new0", "new1"]);
 }
 
@@ -535,15 +565,19 @@ fn a_reduction_that_stopped_partway_is_continued_by_previewing_again() {
     let client = rig.gate.preview_client();
     let token = client.preview_retention(7).unwrap().token;
     let Err(Refused::PartiallyRemoved { events, .. }) = client.reduce_retention(token) else {
-        panic!("a zero time limit stops after one chunk of 32");
+        panic!("a pass is capped at a tenth of the 42 rows");
     };
-    assert_eq!(events, 32);
+    assert_eq!(events, 4);
     assert_eq!(saved(&rig).retention_days, 7, "the limit is already saved");
-    assert_eq!(rows(&rig), 10);
+    assert_eq!(rows(&rig), 38);
     // The same days again: what is left of the set, not a refusal.
     let again = client.preview_retention(7).unwrap();
-    assert_eq!(again.count, 8);
-    assert_eq!(client.reduce_retention(again.token), Ok(8));
+    assert_eq!(again.count, 36);
+    assert!(matches!(
+        client.reduce_retention(again.token),
+        Err(Refused::PartiallyRemoved { .. })
+    ));
+    finish_reduction(&client, 7);
     assert_eq!(hosts(&rig), ["new0", "new1"]);
     assert_eq!(saved(&rig).retention_days, 7);
     // Nothing older is left: the same days are a refusal again.
@@ -557,7 +591,7 @@ fn a_reduction_that_stopped_partway_is_continued_by_previewing_again() {
 #[test]
 fn an_older_event_accepted_after_the_preview_does_not_shorten_the_marker() {
     let rig = gate_rig(Limits::default());
-    old_and_new(&rig);
+    few_old_and_new(&rig);
     let removed_last = count(
         &rig.location,
         "SELECT MAX(ts_ms) FROM events WHERE dst_host LIKE 'old%'",
@@ -566,7 +600,7 @@ fn an_older_event_accepted_after_the_preview_does_not_shorten_the_marker() {
     let token = client.preview_retention(7).unwrap().token;
     // Older than every row in the set, and newer than the 30 day limit.
     seed(&rig, &[("late-old", now_ms() - 20 * DAY_MS)]);
-    assert_eq!(client.reduce_retention(token), Ok(40));
+    assert_eq!(client.reduce_retention(token), Ok(8));
     assert_eq!(hosts(&rig), ["late-old", "new0", "new1"]);
     assert_eq!(
         count(
