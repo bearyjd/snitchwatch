@@ -1,6 +1,6 @@
 //! Strict raw-frame boundary for modern consent operations. The top-level
 //! visitor preserves duplicate keys before any serde_json value map exists.
-use super::{valid_request_id, ClientMessage};
+use super::{ClientMessage, valid_request_id};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;

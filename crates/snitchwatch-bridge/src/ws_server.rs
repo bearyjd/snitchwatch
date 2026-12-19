@@ -24,11 +24,11 @@ use crate::profiles::ProfilesManager;
 use crate::ws_messages::{ClientMessage, DaemonPolicy, ServerMessage};
 use anyhow::Context;
 use axum::{
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    Extension, Router,
     extract::State,
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
     response::IntoResponse,
     routing::get,
-    Extension, Router,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

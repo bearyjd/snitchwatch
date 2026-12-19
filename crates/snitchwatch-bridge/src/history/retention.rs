@@ -163,10 +163,12 @@ fn marker(
             (removed.first_ts, removed.last_ts, EvictionKind::Process)
         }
         // A prefix: everything before the earliest survivor, pre-epoch
-        // events (a bad clock) included.
+        // events (a bad clock) included. A survivor older than what was
+        // removed (an event accepted after an aged set was previewed, with
+        // the clock stepped back) must not end the span before the removal.
         _ => (
             removed.first_ts.min(0),
-            earliest_remaining.unwrap_or(removed.last_ts),
+            earliest_remaining.map_or(removed.last_ts, |e| e.max(removed.last_ts)),
             EvictionKind::Prefix,
         ),
     };

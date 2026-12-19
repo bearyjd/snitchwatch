@@ -1,11 +1,11 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
-use snitchwatch_bridge::history::{enable, locate, Consent, Mode};
-use snitchwatch_bridge_cli::{run_with_options, BridgeConfig, RunOptions, RunningBridge, Storage};
+use serde_json::{Value, json};
+use snitchwatch_bridge::history::{Consent, Mode, enable, locate};
+use snitchwatch_bridge_cli::{BridgeConfig, RunOptions, RunningBridge, Storage, run_with_options};
 use tokio::{net::UnixStream, time::timeout};
-use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
+use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
 const WAIT: Duration = Duration::from_secs(5);
 type Client = WebSocketStream<UnixStream>;
@@ -75,9 +75,11 @@ async fn preview(client: &mut Client, id: &str) -> String {
     assert_eq!(reply["leftover"], false);
     let token = reply["token"].as_str().unwrap();
     assert_eq!(token.len(), 16);
-    assert!(token
-        .bytes()
-        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    assert!(
+        token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
     token.to_owned()
 }
 
@@ -421,12 +423,26 @@ async fn scoped_removal_runs_end_to_end_over_the_authenticated_socket() {
         (range["count"].as_u64(), range["fromMs"].as_i64()),
         (Some(2), Some(200))
     );
-    let token = range["token"].as_str().unwrap().to_owned();
-    // A range token is spent by its own confirm only.
-    for action in ["historyClear", "historyDelete", "historyRetentionReduce"] {
+    // A range token is spent by its own confirm only: each round previews a
+    // fresh one, so that a refusal can only be the kind check.
+    for (round, action) in ["historyClear", "historyDelete", "historyRetentionReduce"]
+        .into_iter()
+        .enumerate()
+    {
+        let fresh = if round == 0 {
+            range.clone()
+        } else {
+            control(
+                &mut client,
+                json!({"action": "historyRangePreview", "requestId": "fresh", "fromMs": 150, "toMs": 350}),
+            )
+            .await
+        };
+        assert_eq!(fresh["outcome"], "previewed", "{fresh}");
+        let token = fresh["token"].as_str().unwrap().to_owned();
         let wrong = control(
             &mut client,
-            json!({"action": action, "requestId": "wrong", "token": &token}),
+            json!({"action": action, "requestId": "wrong", "token": token}),
         )
         .await;
         assert_eq!(wrong["outcome"], "staleToken", "{action}: {wrong}");
@@ -458,7 +474,7 @@ async fn scoped_removal_runs_end_to_end_over_the_authenticated_socket() {
 
     let not_a_reduction = control(
         &mut client,
-        json!({"action": "historyRetentionPreview", "requestId": "same", "retentionDays": 30}),
+        json!({"action": "historyRetentionPreview", "requestId": "up", "retentionDays": 90}),
     )
     .await;
     assert_eq!(

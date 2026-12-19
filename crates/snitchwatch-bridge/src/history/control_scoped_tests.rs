@@ -262,6 +262,27 @@ fn removal_is_chunked_with_a_marker_and_stops_at_its_time_limit() {
     assert!(events > 0 && events < 100, "{events}");
     assert_eq!(rows(&rig), 100 - events as i64, "what was removed stays so");
     assert!(rig.gate.slot().get().is_some(), "recording resumed");
+    assert_eq!(
+        count(
+            &rig.location,
+            "SELECT COALESCE(SUM(count), 0) FROM gaps WHERE cause = 'evicted'"
+        ),
+        events as i64,
+        "the chunk left its marker"
+    );
+}
+
+#[test]
+fn a_set_that_fits_one_chunk_is_not_called_partial_when_time_is_spent() {
+    let rig = gate_rig(Limits {
+        removal: Duration::ZERO,
+        ..Limits::default()
+    });
+    seed(&rig, &[("a", 100), ("b", 200), ("c", 300)]);
+    let client = rig.gate.preview_client();
+    let token = client.preview_range(0, 1_000).unwrap().token;
+    assert_eq!(client.delete_range(token), Ok(3));
+    assert_eq!(rows(&rig), 0);
 }
 
 #[test]
@@ -435,8 +456,11 @@ fn retention_changed_since_the_preview_is_refused() {
 }
 
 #[test]
-fn a_settings_failure_removes_nothing_and_restarts_recording() {
+fn a_settings_failure_removes_nothing() {
     use std::os::unix::fs::PermissionsExt;
+    if super::open::effective_uid() == 0 {
+        return; // root ignores the mode this test relies on
+    }
     let rig = gate_rig(Limits::default());
     old_and_new(&rig);
     let client = rig.gate.preview_client();
@@ -448,6 +472,9 @@ fn a_settings_failure_removes_nothing_and_restarts_recording() {
         }
     });
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    // The directory is also not the mode a restart insists on, so recording
+    // cannot come back here: the restart after a refusal is covered by
+    // `a_changed_set_is_refused_and_recording_goes_on`.
     assert!(
         matches!(
             result,
@@ -468,4 +495,59 @@ fn an_old_event_accepted_after_a_retention_preview_is_not_in_its_set() {
     seed(&rig, &[("late-old", now_ms() - 10 * DAY_MS)]);
     assert_eq!(client.reduce_retention(token), Ok(40));
     assert_eq!(hosts(&rig), ["late-old", "new0", "new1"]);
+}
+
+#[test]
+fn a_reduction_that_stopped_partway_is_continued_by_previewing_again() {
+    let rig = gate_rig(Limits {
+        removal: Duration::ZERO,
+        ..Limits::default()
+    });
+    old_and_new(&rig);
+    let client = rig.gate.preview_client();
+    let token = client.preview_retention(7).unwrap().token;
+    let Err(Refused::PartiallyRemoved { events, .. }) = client.reduce_retention(token) else {
+        panic!("a zero time limit stops after one chunk of 32");
+    };
+    assert_eq!(events, 32);
+    assert_eq!(saved(&rig).retention_days, 7, "the limit is already saved");
+    assert_eq!(rows(&rig), 10);
+    // The same days again: what is left of the set, not a refusal.
+    let again = client.preview_retention(7).unwrap();
+    assert_eq!(again.count, 8);
+    assert_eq!(client.reduce_retention(again.token), Ok(8));
+    assert_eq!(hosts(&rig), ["new0", "new1"]);
+    assert_eq!(saved(&rig).retention_days, 7);
+    // Nothing older is left: the same days are a refusal again.
+    assert!(matches!(
+        client.preview_retention(7),
+        Err(Refused::Unavailable(_))
+    ));
+    assert_eq!(rig.gate.readers().in_use(), 0, "no ticket is kept");
+}
+
+#[test]
+fn an_older_event_accepted_after_the_preview_does_not_shorten_the_marker() {
+    let rig = gate_rig(Limits::default());
+    old_and_new(&rig);
+    let removed_last = count(
+        &rig.location,
+        "SELECT MAX(ts_ms) FROM events WHERE dst_host LIKE 'old%'",
+    );
+    let client = rig.gate.preview_client();
+    let token = client.preview_retention(7).unwrap().token;
+    // Older than every row in the set, and newer than the 30 day limit.
+    seed(&rig, &[("late-old", now_ms() - 20 * DAY_MS)]);
+    assert_eq!(client.reduce_retention(token), Ok(40));
+    assert_eq!(hosts(&rig), ["late-old", "new0", "new1"]);
+    assert_eq!(
+        count(
+            &rig.location,
+            &format!(
+                "SELECT COUNT(*) FROM gaps WHERE cause = 'evicted' AND end_ms >= {removed_last}"
+            )
+        ),
+        1,
+        "the marker reaches the last removed row"
+    );
 }

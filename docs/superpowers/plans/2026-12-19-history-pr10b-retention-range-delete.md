@@ -78,8 +78,7 @@ capability but no history control (not hooked up, history blocked) answers `unav
 
 ## Design (bridge)
 
-New module `history/control_scoped.rs` (the operation) and `control_scoped_tests.rs`,
-`control_scoped_crash_tests.rs`, `control_scoped_ws_tests.rs`; wire types in
+New module `history/control_scoped.rs` (the operation) and `control_scoped_tests.rs` and `control_scoped_crash_tests.rs` (the end-to-end socket run lives in `snitchwatch-bridge-cli/tests/history_control_ws.rs`); wire types in
 `ws_messages/history_control_wire.rs`.
 
 ### Token and preview
@@ -90,8 +89,10 @@ and still scans the id windows up to `max_id` with the same chunking, 100 ms sta
 reader slot as 10a. The checksum is `(rows, sum(id), sum(repeat_count))` of the **filtered**
 set with `id <= max_id`. The retention cutoff is `now_ms - days * 86_400_000`, computed once
 at preview and stored: confirm never reads the wall clock for the scope. The preview refuses
-a retention day count that is not an offered value, not lower than the current one, or when
-settings do not exist (`Unavailable`).
+a retention day count that is not an offered value, higher than the current one, or when settings do not exist (`Unavailable`).
+**A day count equal to the current one is a reduction only while events older than it are
+stored** (else `Unavailable`): a reduction that stopped partway has already saved its limit,
+and this is how it is continued by previewing again.
 
 ### Order (the 10a order, with in-place chunks)
 
@@ -121,18 +122,27 @@ settings do not exist (`Unavailable`).
 8. **Evict** with a fresh `Engine` on the store (the budget as saved): chunks of
    `rows_per_txn` of `Victims::Window{from,to,max_id}` (range) or
    `Victims::Aged{cutoff,max_id}` (retention) through `evict_victims_after`, until a chunk
-   removes nothing, or `Limits::removal` (20 s) is spent, or a chunk fails. Then
-   `vacuum_all_until` (a failure is logged, not fatal: `secure_delete` already zeroes freed
-   pages). **Neither variant spends the age-expiry budget or obeys its one-tenth cap**
-   (`Victims::Before` does, and stays what the writer's expiry uses): a confirmed user
-   delete is not a clock-jump hazard.
+   removes nothing, or `Limits::removal` (20 s) is spent, or a chunk fails. Then `vacuum_all_until`, stopped when the same `Limits::removal` (counted from the first
+   chunk, so it covers the chunks and the vacuum) is spent (a failure is logged, not fatal:
+   `secure_delete` already zeroes freed pages; pages not returned in time are returned by the
+   resumed writer's own vacuum). **Neither variant spends the age-expiry budget or obeys its one-tenth cap**
+   (`Victims::Before` does, and stays what the writer's expiry uses). **OPEN, needs the owner:**
+   a retention preview taken while the wall clock is stepped far forward has a cutoff that
+   covers all of history, and one confirm removes it with no one-tenth cap (owner decision
+   2026-11-24 item 4 says a stepped clock cannot erase history in one pass). The only
+   mitigation today is that the preview's `count` shows what would go. Refusing the preview
+   while a clock jump is flagged needs the writer's `ClockWatch` state exposed to the gate (it
+   is private to the writer loop and consumed by each expiry pass); not done without a
+   decision on whether a confirmed reduction may bypass the cap.
 9. Resume recording (`record_again`, one retry). Drop the readers' guard (reopen),
    release the mutex, acknowledge.
 
 The `evicted` marker for a window is `EvictionKind::Process`-like (a sparse span,
 `start_exact = false`): rows accepted after the preview may remain inside the span, so it
-must not claim a clean prefix. A retention chunk takes the oldest rows and uses the existing
-prefix marker (`Victims::Aged` is a prefix victim).
+must not claim a clean prefix. A retention chunk takes the oldest rows and uses the existing prefix marker (`Victims::Aged`
+is a prefix victim), ended at the later of the earliest survivor and the last removed row, so
+that an event accepted after the preview with an older timestamp (clock stepped back, late
+event) cannot end the span before the removal.
 
 ### Outcomes
 
@@ -144,6 +154,7 @@ prefix marker (`Victims::Aged` is a prefix victim).
 | time limit or a chunk failed after some chunks | `partiallyRemoved{events}` | the removed chunks stay removed, each with its marker; the rest is still stored; recording restarted |
 | nothing removed and a chunk failed first | `failed` | recording restarted |
 | removal done, recording not restarted | `removedNotResumed{events}` | history stays off until restart or enable |
+| time limit or a chunk failed, and recording not restarted | `removedNotResumed{events}` too | as above; **the wire cannot tell it from a finished removal**, the set may be incomplete (documented on the outcome; a preview shows what is left) |
 
 `events` counts repeats (the preview's unit). A panic in the worker is `outcomeUnknown` as
 for every other control message.
@@ -151,7 +162,7 @@ for every other control message.
 ### Known limitations recorded in this plan (not papered over)
 
 - **Recording gap during the work.** Readers are closed and the writer is stopped for the
-  duration (bounded by `Limits::removal`, 20 s, plus the writer's drain). Events decided in
+  duration (the chunks and the vacuum are bounded by `Limits::removal`, 20 s; the writer's drain and the quiesce wait come on top). Events decided in
   the window are not recorded; the next session's `disabled` gap says so. Pending prompts
   are covered by one `disabled` gap (same as disable). A longer window needs the writer to
   do the eviction itself, which is a lifecycle change not made here.
@@ -210,9 +221,14 @@ shortening as unavailable on every bridge, as it does today.
 10. Retention: `a_retention_reduction_removes_what_the_new_limit_evicts_and_nothing_else`
     (40 of 42 rows removed in one confirmed action, settings keep budget and consent),
     `the_new_retention_is_on_disk_before_the_first_chunk`,
-    `a_retention_preview_refuses_what_is_not_a_reduction` (equal, higher, not offered, zero),
+    `a_retention_preview_refuses_what_is_not_a_reduction` (equal with nothing older stored, higher, not offered, zero),
     `retention_changed_since_the_preview_is_refused` (`Changed`),
-    `a_settings_failure_removes_nothing_and_restarts_recording`,
+    `a_settings_failure_removes_nothing`,
+    `a_reduction_that_stopped_partway_is_continued_by_previewing_again` (zero time limit: 32
+    rows, `PartiallyRemoved`, the same days previewed again counts the 8 left and removes them,
+    then the same days are refused),
+    `an_older_event_accepted_after_the_preview_does_not_shorten_the_marker`,
+    `a_set_that_fits_one_chunk_is_not_called_partial_when_time_is_spent`,
     `an_old_event_accepted_after_a_retention_preview_is_not_in_its_set`.
 
 `history/control_scoped_crash_tests.rs` (child process, `kill -9`, the 10a harness): kill at
@@ -229,13 +245,12 @@ preview), Debug not exposing a token, and the three outcomes round-tripping.
 `snitchwatch-bridge-cli/tests/history_control_ws.rs`: the capability is advertised exactly
 when history control is (and not on an ephemeral bridge); an end-to-end run on a real
 bridge over the authenticated socket: invalid requests, range preview and delete, the range
-token refused by `historyClear`, `historyDelete` and `historyRetentionReduce`, a retention
-preview that is not a reduction (`unavailable`), a retention preview and reduce, and the new
+token refused by `historyClear`, `historyDelete` and `historyRetentionReduce`, a retention preview that is not a reduction (a higher count, `unavailable`), a retention preview and reduce, and the new
 limit visible in `historyStatus`.
 
 The Kirigami result-kind test lists the three new kinds.
 
-Not tested, and why: a **wall clock stepped between preview and confirm** (no clock seam in
+Not tested, and why: a **first chunk that fails** after the new retention is saved (the undo puts the old limit back; no fault can be injected without a trigger, which the store open refuses, or a mode change, which the restart refuses); a **wall clock stepped between preview and confirm** (no clock seam in
 the gate; the cutoff is a field of the token and confirm never reads the clock: reading it
 would be visible in `an_old_event_accepted_after_a_retention_preview_is_not_in_its_set` only
 by accident); a **real `opensnitchd`** feeding events during the removal window (the
@@ -273,6 +288,6 @@ resume of the writer).
 
 `CARGO_TARGET_DIR=/home/user/.sw-h10b-target TMPDIR=/home/user/.sw-h10b-tmp just test-bridge`,
 `cargo clippy -p snitchwatch-bridge -p snitchwatch-bridge-cli --all-targets -- -D warnings`,
-`cargo fmt --all --check`, and `cargo test -p snitchwatch-bridge-cli --test history_control_ws`;
+`rustfmt --check` on the touched files in the style each file already has on main (main is not uniformly formatted, and import-only reordering is deliberately not part of this PR), and `cargo test -p snitchwatch-bridge-cli --test history_control_ws`;
 `cargo build/test -p snitchwatch-kirigami` offscreen for the result mapping. Not verifiable
 here: a real `opensnitchd`, a real Bazzite host, the GUI against a live bridge.

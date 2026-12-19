@@ -18,13 +18,13 @@ mod status_wire;
 mod verdict_wire;
 pub use crate::curated::intent::IntentContext;
 pub use blocklist_wire::{
-    BlocklistEntry, BlocklistSummary, BLOCKLIST_ENTRIES_PAGE_MAX, ENFORCEMENT_NOT_ENFORCED,
+    BLOCKLIST_ENTRIES_PAGE_MAX, BlocklistEntry, BlocklistSummary, ENFORCEMENT_NOT_ENFORCED,
     ENFORCEMENT_PENDING, ENFORCEMENT_RULE_INSTALLED, LEFTOVER_CAUSE_NO_STATE_DIR,
     LEFTOVER_CAUSE_STORE_UNREADABLE,
 };
 pub use curated_wire::{
-    decode_client_message, CuratedIntentPurpose, CuratedRequestOutcome, CuratedRequestResult,
-    IntentDecodeError,
+    CuratedIntentPurpose, CuratedRequestOutcome, CuratedRequestResult, IntentDecodeError,
+    decode_client_message,
 };
 
 pub use diagnostic_wire::{
@@ -32,16 +32,16 @@ pub use diagnostic_wire::{
 };
 pub use history_control_wire::{HistoryControlOutcome, HistoryControlToken};
 pub use history_wire::{
-    HistoryConsent, HistoryCursor, HistoryHealth, HistoryOutcome, HistoryStatus,
-    HISTORY_CONSENT_TEXT_ID,
+    HISTORY_CONSENT_TEXT_ID, HistoryConsent, HistoryCursor, HistoryHealth, HistoryOutcome,
+    HistoryStatus,
 };
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
 pub use rule_wire::{RuleCommandOutcome, RuleHitWire};
 pub use status_wire::{AboutInfo, ConnectionsStatus, DaemonPolicy, StorageStatus, TrafficEvent};
 pub use verdict_wire::{
-    effective_verdict_duration, AutoAnswer, ConnectionRow, VerdictAction, VerdictDuration,
-    VerdictScope,
+    AutoAnswer, ConnectionRow, VerdictAction, VerdictDuration, VerdictScope,
+    effective_verdict_duration,
 };
 
 use crate::notice::Notice;

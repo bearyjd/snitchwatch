@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{valid_request_id, ClientMessage};
+use super::{ClientMessage, valid_request_id};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct HistoryControlToken(pub(crate) u64);
@@ -76,7 +76,9 @@ pub enum HistoryControlOutcome {
     PartiallyRemoved {
         events: u64,
     },
-    /// The removal finished and recording could not be started again.
+    /// The removal ran and recording could not be started again. The set is
+    /// not necessarily complete (a run that also stopped early reads the same):
+    /// preview again to see what is left.
     RemovedNotResumed {
         events: u64,
     },
@@ -199,7 +201,7 @@ pub(super) fn decode_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ws_messages::{decode_client_message, ServerMessage};
+    use crate::ws_messages::{ServerMessage, decode_client_message};
 
     #[test]
     fn requests_are_strict_for_text_and_programmatic_deserialization() {

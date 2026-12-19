@@ -67,9 +67,13 @@ impl PreviewSession {
 
     /// Counts the events a retention of `days` would evict: those older than
     /// `days`, as of now. The cutoff is fixed in the token.
+    ///
+    /// `days` equal to the current limit is a reduction only while events
+    /// older than it are stored: it is how a reduction that stopped partway
+    /// (its limit is already saved) is continued.
     pub fn preview_retention(&self, days: u16) -> Result<Preview, Refused> {
         self.preview_scoped(|prior| {
-            if !settings::RETENTION_DAYS.contains(&days) || days >= prior.retention_days {
+            if !settings::RETENTION_DAYS.contains(&days) || days > prior.retention_days {
                 return Err(Refused::Unavailable(format!(
                     "{days} days is not a reduction of {} days",
                     prior.retention_days
@@ -98,6 +102,17 @@ impl PreviewSession {
         })?;
         let generation = gate.0.generation.current();
         let scan = gate.scan_file_in(&ticket, &location.db_path(), scope.filter())?;
+        if let TokenScope::Retention {
+            days, prior_days, ..
+        } = scope
+        {
+            if days == prior_days && scan.checksum.repeat_sum <= 0 {
+                return Err(Refused::Unavailable(format!(
+                    "{days} days is not a reduction of {prior_days} days, \
+                     and nothing older is stored"
+                )));
+            }
+        }
         let token = self.issue_token(Token {
             scope,
             generation,
@@ -234,14 +249,18 @@ impl ControlGate {
             // Nothing was removed: put everything back.
             Err(refused) => return Err(self.undo(location, changed, was_recording, refused)),
         };
-        let work = evict(&mut engine, token, self.0.limits.removal, observe);
+        // The limit covers the chunks and the vacuum after them: the whole
+        // time nothing is recorded and no reader is admitted.
+        let (limit, started) = (self.0.limits.removal, Instant::now());
+        let work = evict(&mut engine, token, (started, limit), observe);
         if work.events == 0 {
             if let Some(reason) = work.stopped {
                 drop(engine);
                 return Err(self.undo(location, changed, was_recording, Refused::Files(reason)));
             }
         }
-        if let Err(error) = engine.vacuum_all_until(&mut || false) {
+        // Pages not returned in time are returned by the resumed writer.
+        if let Err(error) = engine.vacuum_all_until(&mut || started.elapsed() >= limit) {
             tracing::warn!(%error, "freed history pages could not be returned");
         }
         drop(engine);
@@ -256,9 +275,11 @@ impl ControlGate {
             (None, Ok(())) => Ok(events),
             (None, Err(reason)) => Err(Refused::RemovedNotResumed { events, reason }),
             (Some(reason), Ok(())) => Err(Refused::PartiallyRemoved { events, reason }),
+            // The wire has no outcome for "partly removed and not resumed":
+            // it reads as RemovedNotResumed, and a preview shows what is left.
             (Some(stopped), Err(reason)) => Err(Refused::RemovedNotResumed {
                 events,
-                reason: format!("{reason}; the work had stopped: {stopped}"),
+                reason: format!("{reason}; the work had also stopped early: {stopped}"),
             }),
         }
     }
@@ -301,7 +322,7 @@ impl ControlGate {
 fn evict(
     engine: &mut Engine,
     token: &Token,
-    limit: Duration,
+    (started, limit): (Instant, Duration),
     observe: &dyn Fn(ScopedStep),
 ) -> Work {
     let max_id = token.max_id;
@@ -322,7 +343,6 @@ fn evict(
             };
         }
     };
-    let started = Instant::now();
     let mut work = Work {
         events: 0,
         stopped: None,

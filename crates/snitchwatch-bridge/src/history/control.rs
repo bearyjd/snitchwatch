@@ -30,7 +30,7 @@ use super::lifecycle::{AcceptanceSeq, Generation};
 use super::pins::PinRegistry;
 use super::reader_registry::{ControlGuard, ReaderRegistry};
 use super::writer::Engine;
-use super::{load_state, locate, open_store, settings, Location, Mode, Settings, State};
+use super::{Location, Mode, Settings, State, load_state, locate, open_store, settings};
 
 /// Why a control operation did nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -94,7 +94,9 @@ pub enum Refused {
     /// stored. Preview again to continue.
     #[error("{events} events were removed, then the work stopped: {reason}; preview again")]
     PartiallyRemoved { events: u64, reason: String },
-    /// The removal finished and recording could not be started again.
+    /// The removal ran and recording could not be started again. The set is
+    /// not necessarily complete (the reason says if the run also stopped
+    /// early).
     #[error("{events} events were removed; recording could not be resumed: {reason}")]
     RemovedNotResumed { events: u64, reason: String },
     /// The clear happened, but a subsequent check or recovery step failed.

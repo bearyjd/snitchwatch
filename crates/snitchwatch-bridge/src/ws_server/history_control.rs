@@ -7,7 +7,7 @@ use crate::cache::rules::SharedRulesCache;
 use crate::history::lifecycle::Generation;
 use crate::history::reader;
 use crate::history::reader_registry::{
-    CancelToken, ConnectionReads, ResponseSlot, ResponseSlots, RESPONSE_SLOTS, SEND_DEADLINE,
+    CancelToken, ConnectionReads, RESPONSE_SLOTS, ResponseSlot, ResponseSlots, SEND_DEADLINE,
 };
 use crate::ws_messages::{HistoryCursor, HistoryOutcome};
 
