@@ -31,6 +31,7 @@ pub mod all_apps;
 pub mod command_notes;
 pub mod daemon_refusal;
 pub mod deciding;
+pub mod duplicate;
 pub mod editor;
 pub mod editor_profile;
 pub mod editor_view;
@@ -44,6 +45,9 @@ pub mod sections;
 pub mod simulator;
 #[cfg(test)]
 mod user_names_tests;
+
+#[cfg(test)]
+mod duplicate_tests;
 
 #[cfg(test)]
 mod editor_tests;

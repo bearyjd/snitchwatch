@@ -104,6 +104,14 @@ pub mod qobject {
         #[cxx_name = "load"]
         fn load(self: Pin<&mut RuleEditorController>, editable_json: &QString) -> QString;
 
+        /// Start a new rule that copies a cached rule
+        /// (`RulesModel.cloneableRuleJson`: its wire form under a new unique
+        /// name). Nothing is sent or saved; Save sends `AddRule`. Returns its
+        /// draft as JSON, or empty with the reason in `statusText`.
+        #[qinvokable]
+        #[cxx_name = "startClone"]
+        fn start_clone(self: Pin<&mut RuleEditorController>, cloneable_json: &QString) -> QString;
+
         /// Check a draft (JSON) as the bridge will; updates `checkJson`.
         #[qinvokable]
         #[cxx_name = "check"]
@@ -238,19 +246,39 @@ impl qobject::RuleEditorController {
         draft_json(&draft)
     }
 
-    fn load(mut self: Pin<&mut Self>, editable_json: &QString) -> QString {
+    fn load(self: Pin<&mut Self>, editable_json: &QString) -> QString {
+        self.open_cached(editable_json, true)
+    }
+
+    /// A new rule that copies a cached one: `editingName` stays empty (so
+    /// Save is an `AddRule`) and there is no old rule to loosen.
+    fn start_clone(self: Pin<&mut Self>, cloneable_json: &QString) -> QString {
+        self.open_cached(cloneable_json, false)
+    }
+
+    /// Open the draft of a cached rule (`Editable` JSON): editing it, or
+    /// (`editing` false) as a new rule.
+    fn open_cached(mut self: Pin<&mut Self>, editable_json: &QString, editing: bool) -> QString {
         let found: Value = serde_json::from_str(&editable_json.to_string()).unwrap_or_default();
         let not_editable = found["notEditable"].as_str().unwrap_or_default();
+        let refused = if editing {
+            editor_view::NOT_EDITABLE
+        } else {
+            crate::rules::duplicate::NOT_CLONEABLE
+        };
         let draft = if not_editable.is_empty() {
-            RuleDraft::from_wire(&found["rule"])
-                .map_err(|reason| format!("{}{reason}", editor_view::NOT_EDITABLE))
+            RuleDraft::from_wire(&found["rule"]).map_err(|reason| format!("{refused}{reason}"))
         } else {
             Err(not_editable.to_string())
         };
         match draft {
-            Ok(draft) => {
+            Ok(draft) if editing => {
                 let name = draft.name.clone();
                 self.start(&name, Some(found["rule"].clone()), &draft);
+                draft_json(&draft)
+            }
+            Ok(draft) => {
+                self.start("", None, &draft);
                 draft_json(&draft)
             }
             Err(reason) => {

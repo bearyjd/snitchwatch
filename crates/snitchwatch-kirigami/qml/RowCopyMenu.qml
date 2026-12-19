@@ -14,6 +14,11 @@ TapHandler {
     objectName: "rowCopyMenu"
     // The plain text "Copy" puts on the clipboard.
     property string copyText: ""
+    // An optional second item (a row action such as "Clone…"): shown when
+    // `extraText` is not empty, and `extraTriggered` fires when chosen.
+    property string extraText: ""
+    property string extraIcon: "edit-copy"
+    signal extraTriggered()
     // The menu once opened; null before.
     property var menu: null
     acceptedButtons: Qt.RightButton
@@ -34,6 +39,15 @@ TapHandler {
                 icon.name: "edit-copy"
                 Accessible.name: "Copy"
                 onTriggered: menu.clipboard.copy(handler.copyText)
+            }
+            GuardedMenuItem {
+                objectName: "rowExtraItem"
+                visible: handler.extraText.length > 0
+                height: visible ? implicitHeight : 0
+                text: handler.extraText
+                icon.name: handler.extraIcon
+                Accessible.name: handler.extraText
+                onTriggered: handler.extraTriggered()
             }
         }
     }
