@@ -409,3 +409,40 @@ async fn an_endless_body_stops_at_the_production_cap() {
         "server streamed {sent} bytes; the client did not stop at the cap"
     );
 }
+
+async fn fetch_body_test(url: &str, cap: u64) -> Result<Vec<u8>, String> {
+    fetch_body_checked(&test_client(), url, cap, allow_test_server).await
+}
+
+/// The threat feeds reuse the guarded body fetch without the host parser.
+#[tokio::test]
+async fn the_raw_body_fetch_returns_the_bytes_unparsed() {
+    let servers = start_servers().await;
+    let body = fetch_body_test(&servers.url("/hosts.txt"), MAX_BODY_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(body, HOSTS_BODY.as_bytes());
+}
+
+#[tokio::test]
+async fn the_raw_body_fetch_keeps_every_guard() {
+    let servers = start_servers().await;
+    let reason = fetch_body_test(&servers.url("/gzip-bomb"), 256 * 1024)
+        .await
+        .unwrap_err();
+    assert!(reason.contains("too large"), "unexpected reason: {reason}");
+    let reason = fetch_body_test(&servers.url("/declared-huge"), 1024 * 1024)
+        .await
+        .unwrap_err();
+    assert!(reason.contains("too large"), "unexpected reason: {reason}");
+    let refused_before = servers.refused_accepts.load(Ordering::SeqCst);
+    let reason = fetch_body_test(&format!("https://{}/hosts.txt", servers.refused), 1024)
+        .await
+        .unwrap_err();
+    assert!(!reason.is_empty());
+    assert_eq!(servers.refused_accepts.load(Ordering::SeqCst), refused_before);
+    let plain = fetch_body_test("http://127.0.0.2:1/hosts.txt", 1024)
+        .await
+        .unwrap_err();
+    assert!(plain.contains("https"), "unexpected reason: {plain}");
+}

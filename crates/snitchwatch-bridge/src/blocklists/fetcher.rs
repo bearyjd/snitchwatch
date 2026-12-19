@@ -120,44 +120,10 @@ pub(crate) async fn fetch_checked(
     max_body_bytes: u64,
     allow: fn(IpAddr) -> bool,
 ) -> FetchOutcome {
-    debug!(url, "blocklist fetch begin");
-    let parsed = match validate_with(url, allow) {
-        Ok(parsed) => parsed,
+    let body = match fetch_body_checked(client, url, max_body_bytes, allow).await {
+        Ok(body) => body,
         Err(reason) => return FetchOutcome::Failed { reason },
     };
-    let mut resp = match client.get(parsed).send().await {
-        Ok(r) => r,
-        Err(e) => {
-            warn!(url, error = %e, "blocklist fetch transport error");
-            return download_failed();
-        }
-    };
-    let status = resp.status();
-    if !status.is_success() {
-        warn!(url, %status, "blocklist fetch non-2xx");
-        return download_failed();
-    }
-    if let Some(declared) = resp.content_length().filter(|n| *n > max_body_bytes) {
-        warn!(url, declared, "blocklist body declared over the cap");
-        return too_large(max_body_bytes);
-    }
-    let mut body: Vec<u8> = Vec::new();
-    loop {
-        match resp.chunk().await {
-            Ok(Some(chunk)) => {
-                if body.len() as u64 + chunk.len() as u64 > max_body_bytes {
-                    warn!(url, max_body_bytes, "blocklist body exceeds cap; aborted");
-                    return too_large(max_body_bytes);
-                }
-                body.extend_from_slice(&chunk);
-            }
-            Ok(None) => break,
-            Err(e) => {
-                warn!(url, error = %e, "blocklist body read failed");
-                return download_failed();
-            }
-        }
-    }
     // Parsing a large list is CPU work: keep it off the async threads.
     tokio::task::spawn_blocking(move || process_body(&String::from_utf8_lossy(&body)))
         .await
@@ -167,22 +133,67 @@ pub(crate) async fn fetch_checked(
         })
 }
 
+/// The guarded GET alone: every check of [`fetch_checked`] (https only,
+/// address policy on resolution and on every redirect, no proxy, timeout, the
+/// body cap on decoded bytes while streaming), and the raw body back, or the
+/// user-facing reason. The threat feeds read their own formats from it.
+pub(crate) async fn fetch_body_checked(
+    client: &Client,
+    url: &str,
+    max_body_bytes: u64,
+    allow: fn(IpAddr) -> bool,
+) -> Result<Vec<u8>, String> {
+    debug!(url, "blocklist fetch begin");
+    let parsed = validate_with(url, allow)?;
+    let mut resp = match client.get(parsed).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            warn!(url, error = %e, "blocklist fetch transport error");
+            return Err(DOWNLOAD_FAILED_REASON.to_string());
+        }
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        warn!(url, %status, "blocklist fetch non-2xx");
+        return Err(DOWNLOAD_FAILED_REASON.to_string());
+    }
+    if let Some(declared) = resp.content_length().filter(|n| *n > max_body_bytes) {
+        warn!(url, declared, "blocklist body declared over the cap");
+        return Err(too_large_reason(max_body_bytes));
+    }
+    let mut body: Vec<u8> = Vec::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if body.len() as u64 + chunk.len() as u64 > max_body_bytes {
+                    warn!(url, max_body_bytes, "blocklist body exceeds cap; aborted");
+                    return Err(too_large_reason(max_body_bytes));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => return Ok(body),
+            Err(e) => {
+                warn!(url, error = %e, "blocklist body read failed");
+                return Err(DOWNLOAD_FAILED_REASON.to_string());
+            }
+        }
+    }
+}
+
 fn download_failed() -> FetchOutcome {
     FetchOutcome::Failed {
         reason: DOWNLOAD_FAILED_REASON.to_string(),
     }
 }
 
-fn too_large(max_body_bytes: u64) -> FetchOutcome {
+fn too_large_reason(max_body_bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     let limit = if max_body_bytes >= MIB && max_body_bytes.is_multiple_of(MIB) {
         format!("{} MiB", max_body_bytes / MIB)
     } else {
         format!("{max_body_bytes} bytes")
     };
-    FetchOutcome::Failed {
-        reason: format!("The list is too large (over {limit})"),
-    }
+    format!("The list is too large (over {limit})")
 }
 
 /// Where a [`BlocklistsManager`](crate::blocklists::BlocklistsManager) gets
