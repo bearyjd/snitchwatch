@@ -68,8 +68,16 @@ only hook lines.
 - **Caps.** Body at most 4 MiB (`MAX_FEED_BODY_BYTES`; real DROP v4 is ~108
   KiB), at most 50,000 entries per feed (`MAX_ENTRIES_PER_FEED`), lines at
   most 512 bytes (`MAX_LINE_BYTES`). Entries broader than /8 (IPv4) or /16 (IPv6)
-  are rejected (`MIN_PREFIX_V4`, `MIN_PREFIX_V6`): a corrupt or hostile feed
-  must not be able to flag most of the internet, so such a feed fails whole.
+  are rejected (`MIN_PREFIX_V4`, `MIN_PREFIX_V6`). That floor alone is not
+  enough (256 lines of `/8` pass it), so two more rules apply to every
+  feed, fresh or cached: (1) an entry that overlaps a non-public range
+  (this-network, private, CGNAT, loopback, link-local, multicast and
+  reserved IPv4; `::/8`, unique-local, link-local and multicast IPv6) is a
+  bad line, so a feed cannot make LAN traffic look like malware;
+  documentation ranges stay allowed; (2) the entries together may cover at
+  most 1/64 of the address space per family (`MAX_COVERAGE_V4`,
+  `MAX_COVERAGE_V6`, entries added without merging), else `TooBroad`. A feed
+  that breaks any rule fails whole and the old list stays.
 - **Parser** (`parse.rs`): strict and bounded. Lines are CRLF-tolerant; `#`
   and `;` comments (whole-line and trailing); blank lines ignored. Text
   format: an IP, or a CIDR. NDJSON: one JSON object per line, `cidr` string
@@ -91,26 +99,50 @@ only hook lines.
   specific first. No new dependency; nested CIDRs from several feeds all
   resolve and the most specific wins. `::ffff:a.b.c.d` destinations are
   looked up as IPv4. Empty, hostname or unparsable `dst_ip` is skipped.
-  The matcher is immutable behind an `Arc`, swapped whole when a feed
-  refreshes (atomic replacement in memory).
+  The matcher is immutable behind an `Arc`. A refresh builds the new one
+  from `Arc`-shared entry lists on a blocking thread, outside the
+  `observe` lock, and swaps the `Arc` in under the lock (a refresh that
+  began before a disable or enable is dropped, see Refresh).
 - **Storage** (`store.rs`): `<state>/threat-feeds/state.json` (consent: text
-  id + time) and `<state>/threat-feeds/<id>.json` (`fetched_ms` + entries),
+  id + time), `<state>/threat-feeds/attempts.json` (per feed: the wall-clock
+  time of the last attempt and the failures in a row; written BEFORE each
+  request) and `<state>/threat-feeds/<id>.json` (`fetched_ms` + entries),
   written with the existing `state_file::write` (0600, temp file, fsync,
   rename, dir sync) and read with `state_file::read` (no symlink, owner,
   size). A corrupt or oversized cache file is ignored and the feed starts
   empty. Findings are NOT persisted at all (see below).
-- **Refresh** (`refresh.rs`): on enable (and at start when already enabled)
-  fetch every feed now, then every 6 h + up to 15 % jitter (`rand`, already a
-  dependency). A failed feed keeps its previous good list and backs off
-  1 h, 2 h, 4 h (`BACKOFF`), in-memory, on `tokio::time` (tests pause the
-  clock, no sleeps). No feed is fetched twice within `MIN_GAP` (1 h, the
-  Spamhaus rule), including by switching it off and on again: the time of
-  the last fetch is kept across disable. A restart with a fresh saved list
-  does not fetch. Known limit: a restart right after a FAILED first fetch
-  (no saved list, and the attempt time is not persisted) fetches again, so a
-  crash-looping bridge on a dead network retries once per restart; systemd's
-  start limit bounds that. Feeds are fetched one at a time. Disable stops the loop and clears the in-memory lists, matcher and
-  ring; the cached files are deleted.
+- **Refresh** (`service.rs`, timing rules in `schedule.rs`): on enable (and
+  at start when already enabled) fetch every feed that is due, then every
+  6 h + up to 15 % jitter (`rand`, already a dependency). A failed feed keeps
+  its previous good list and backs off 1 h, 2 h, 4 h (`BACKOFF`), on
+  `tokio::time` (tests pause the clock, no sleeps). **No feed is fetched twice
+  within `MIN_GAP` (1 h, the Spamhaus rule), across restarts too.** Before
+  each GET the attempt time and failure count are saved (`attempts.json`,
+  awaited; if it cannot be saved, nothing is fetched and the feed shows a
+  reason). At start the next try is the later of "list is 6 h old" and
+  "last attempt + the backoff for its failures" (`schedule::startup_delay`);
+  a time in the future counts as just now (for an attempt) or as a stale
+  list, and nothing overflows on a tampered time. So a crash loop (OOM kill,
+  watchdog, panic) with `StartLimitIntervalSec=0` and `RestartSec=2s`, as the
+  shipped unit has, still makes at most one GET per feed per hour (the earlier
+  draft of this plan wrongly leaned on systemd's start limit, which the
+  unit disables). Switching off and on in one process is covered by the
+  in-memory last-fetch time; "Disable" deletes `attempts.json` with the other
+  files, so disable, restart, enable by hand is bounded only by the owner's
+  own actions. Feeds are fetched one at a time.
+  **Disable and enable are serialized** (one switch lock) and each bumps an
+  epoch under the service lock; a refresh remembers the epoch it began in and,
+  at its commit and at every write (under a store gate shared with "forget"),
+  drops its result if the epoch moved. So an answer that arrives after
+  Disable writes nothing, and one from before an off-and-on is not applied
+  to the new run. An in-flight GET itself still completes; its answer is
+  thrown away.
+  **Disable order**: memory off first; then the saved choice is rewritten as
+  `enabled: false` (atomic) before anything is deleted; then everything is
+  removed, trying every file. `remove_all` refuses a threat-feeds folder that
+  is a link. If cleanup fails, the reply is `disableIncomplete` with
+  `choiceSavedOff`, and the GUI says what is true (off now; files remain, or
+  the choice might come back after a restart) instead of "nothing changed".
 - **Service** (`service.rs`): `ThreatFeeds` holds enabled flag, per-feed
   status, the matcher and the findings ring. `observe(&ConnectionRow)` is
   synchronous, non-blocking (a short `std::sync::Mutex`, no I/O) and a no-op
@@ -119,9 +151,10 @@ only hook lines.
   name, matched entry as text, list-updated time, first/last seen, count,
   connection summary: process, process path, dst ip/host/port, protocol,
   action). Repeats of the same (feed, entry, dst ip, process path) bump
-  `count` and `last_seen` instead of adding rows (the count is observations
-  of the same program reaching the same listed address, not unique connections) (daemon pings repeat
-  events). Oldest by last seen is evicted. Process and host text is
+  `count` and `last_seen` instead of adding rows. The count is how often the
+  bridge reported that program reaching that address, NOT a count of
+  connections: daemon pings resend recent events. The page says "Reported N
+  times" for that reason. Oldest by last seen is evicted. Process and host text is
   attacker-influenced and passes through `translator::verdict::sanitize_for_display`
   before it is stored. In memory only: a bridge restart forgets findings.
   That is documented in the page.
@@ -155,7 +188,8 @@ broadcast; `forward_outbound` rejects them from the broadcast channel):
   (`enabled`, `consentTextId`, `refreshIntervalSecs`, `feeds[]` with id,
   name, url, license note, `lastUpdatedMs`, `entries`, `lastError`,
   `lastAttemptMs`), `findings` (`status` plus `findings[]`, `cap`),
-  `invalidRequest`, `unavailable`, `failed`.
+  `disableIncomplete` (`status`, `choiceSavedOff`), `invalidRequest`,
+  `unavailable`, `failed`.
 
 A malformed frame gets `invalidRequest` (needs one new `threat_feeds: bool`
 on `IntentDecodeError`, set `false` at the existing constructors).
@@ -167,21 +201,32 @@ projection has no field for them) and never in `diagnostics`/the GUI
 diagnostics snapshot (the text copied for support). Tests: (1) seed a finding
 with a distinctive IP and feed name next to a matching cache row, build the
 export document and assert neither string appears; (2) source guards: no file
-under `analysis_export/`, `diagnostics/`, the Kirigami `analysis_export*` or
-`diagnostics*` sources references `threat_feeds`/`ThreatFeeds`; (3) the
+under `analysis_export/`, `diagnostics/`, the Kirigami `analysis_export*`
+sources, `crash_log.rs`, `panic_hook.rs`, the About and daemon-health models,
+or the bridge-cli logging references `threat_feeds`/`ThreatFeeds` (the
+earlier behavioural export test was removed: it gave the export no route to
+the service, so it could not fail); (3) the
 findings reply is rejected from the broadcast path.
 
 ## GUI (Kirigami)
 
 New `threat_feeds_controller.rs` (cxx-qt, modelled on `HistoryController`,
 JSON properties, replies routed through their own broadcast so they never
-hit the shared feed), `ThreatFindingsPage.qml`, and one line each in
+hit the shared feed), `ThreatFeedsPage.qml`, and one line each in
 `build.rs` (qml file + rs file), `lib.rs`, `main.qml` (controller, component,
 page map) and `GlobalDrawer.qml`. The page shows: the exact feed URLs before
 enabling and an explicit Enable button (consent text id `threat-feeds-v1`),
 an off state, the findings list, the last refresh per feed, a
 shared-infrastructure / false-positive warning, and the honest unavailable
-state on a bridge without `threatFeedsV1`. Read-only: no action buttons.
+state on a bridge without `threatFeedsV1` (only while connected; a dropped
+connection says "Not connected to the bridge"). Disable asks for confirmation
+first. Read-only findings: no action buttons.
+The consent wording says the list operators see the user's IP address, the
+timing and that the request comes from Snitchwatch. The wording lives in QML,
+the bridge enforces only `THREAT_FEEDS_CONSENT_TEXT_ID`, so
+`tests/threat_feeds_consent.rs` pins a hash of the text to the id: new words
+need a new id and a new row. The id stays `threat-feeds-v1` because nothing
+has shipped yet.
 
 ## Tests (written first; each fails before its implementation)
 
@@ -213,8 +258,14 @@ state on a bridge without `threatFeedsV1`. Read-only: no action buttons.
   not "this host is malicious".
 - Findings are lost on restart and capped at 200 (documented).
 - A prompted connection is observed once at `ask_rule` and again when its
-  decided event arrives in `ping`, so its finding count can be 2 for one
-  connection (counts are observations, not unique connections).
+  decided event arrives in `ping`, and pings resend recent events, so the
+  count can be well above the number of real connections. It is labelled
+  "Reported N times"; deduplicating by daemon event identity is left for a
+  later slice.
+- Tests do not reach two windows: a `disable` landing between a refresh's
+  commit and its file write (the write is guarded by the epoch under the
+  store gate, which is reviewed but not driven by a test), and the matcher
+  swap racing a disable (guarded by the same epoch).
 - cxx-qt GUI work cannot be seen in a real display here; only the offscreen
   QML tests are run.
 

@@ -20,6 +20,9 @@ pub enum ParseError {
     NotUtf8,
     TooLarge,
     TooManyEntries,
+    /// The entries together cover more address space than any list of
+    /// malware hosts plausibly does ([`MAX_COVERAGE_V4`], [`MAX_COVERAGE_V6`]).
+    TooBroad,
     LineTooLong {
         line: usize,
     },
@@ -40,6 +43,35 @@ pub const MAX_LINE_BYTES: usize = 512;
 /// connection, so it is refused instead.
 pub const MIN_PREFIX_V4: u8 = 8;
 pub const MIN_PREFIX_V6: u8 = 16;
+/// Most address space one feed may cover in total: 1/64 of IPv4 (in
+/// addresses), 1/64 of IPv6 (in /48 blocks). Entries are added up without
+/// merging, so overlapping ones count twice (conservative). Real lists are
+/// orders of magnitude below this; a body above it is corrupt or hostile.
+pub const MAX_COVERAGE_V4: u64 = 1 << 26;
+pub const MAX_COVERAGE_V6: u64 = 1 << 42;
+
+/// Ranges no malware feed may flag: this-network, private, CGNAT, loopback,
+/// link-local, multicast and reserved space (IPv4); unspecified, loopback and
+/// mapped (`::/8`), unique-local, link-local and multicast (IPv6). An entry
+/// that overlaps any of them is refused, so a feed cannot make LAN traffic
+/// look like malware. Documentation ranges are not listed: they are public
+/// in the matcher's sense and the tests use them.
+const NON_PUBLIC_V4: [(u32, u8); 8] = [
+    (0x0000_0000, 8),  // 0.0.0.0/8
+    (0x0a00_0000, 8),  // 10/8
+    (0x6440_0000, 10), // 100.64/10
+    (0x7f00_0000, 8),  // 127/8
+    (0xa9fe_0000, 16), // 169.254/16
+    (0xac10_0000, 12), // 172.16/12
+    (0xc0a8_0000, 16), // 192.168/16
+    (0xe000_0000, 3),  // 224/3: multicast and 240/4 reserved, broadcast
+];
+const NON_PUBLIC_V6: [(u128, u8); 4] = [
+    (0, 8),              // ::/8
+    (0xfc00 << 112, 7),  // fc00::/7
+    (0xfe80 << 112, 10), // fe80::/10
+    (0xff00 << 112, 8),  // ff00::/8
+];
 
 pub fn parse(format: FeedFormat, body: &[u8]) -> Result<Vec<Cidr>, ParseError> {
     if body.len() > MAX_FEED_BODY_BYTES {
@@ -47,6 +79,7 @@ pub fn parse(format: FeedFormat, body: &[u8]) -> Result<Vec<Cidr>, ParseError> {
     }
     let text = std::str::from_utf8(body).map_err(|_| ParseError::NotUtf8)?;
     let mut entries = Vec::new();
+    let (mut cover_v4, mut cover_v6) = (0u64, 0u64);
     for (index, raw) in text.split('\n').enumerate() {
         let line = index + 1;
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
@@ -59,6 +92,16 @@ pub fn parse(format: FeedFormat, body: &[u8]) -> Result<Vec<Cidr>, ParseError> {
         };
         match parsed {
             Ok(Some(entry)) => {
+                if overlaps_non_public(&entry) {
+                    return Err(ParseError::BadLine { line });
+                }
+                match entry.addr {
+                    IpAddr::V4(_) => cover_v4 += 1u64 << (32 - u32::from(entry.prefix)),
+                    IpAddr::V6(_) => cover_v6 += 1u64 << 48u32.saturating_sub(entry.prefix.into()),
+                }
+                if cover_v4 > MAX_COVERAGE_V4 || cover_v6 > MAX_COVERAGE_V6 {
+                    return Err(ParseError::TooBroad);
+                }
                 entries.push(entry);
                 if entries.len() > MAX_ENTRIES_PER_FEED {
                     return Err(ParseError::TooManyEntries);
@@ -136,6 +179,24 @@ fn parse_cidr(text: &str) -> Result<Cidr, ()> {
         return Err(());
     }
     Ok(Cidr { addr, prefix })
+}
+
+/// Two aligned networks overlap exactly when the shorter prefix of the two
+/// contains the other.
+fn overlaps_non_public(entry: &Cidr) -> bool {
+    let bits = to_bits(entry.addr);
+    let overlaps = |block: u128, block_prefix: u8, width: u32| {
+        let shorter = entry.prefix.min(block_prefix);
+        bits & mask(shorter, width) == block & mask(shorter, width)
+    };
+    match entry.addr {
+        IpAddr::V4(_) => NON_PUBLIC_V4
+            .iter()
+            .any(|(block, prefix)| overlaps(u128::from(*block), *prefix, 32)),
+        IpAddr::V6(_) => NON_PUBLIC_V6
+            .iter()
+            .any(|(block, prefix)| overlaps(*block, *prefix, 128)),
+    }
 }
 
 /// The address as an integer (a v4 one in the low 32 bits).

@@ -14,6 +14,7 @@ pub mod fetch;
 pub mod findings;
 pub mod matcher;
 pub mod parse;
+pub mod schedule;
 pub mod service;
 pub mod store;
 
@@ -28,5 +29,7 @@ mod findings_tests;
 mod matcher_tests;
 #[cfg(test)]
 mod parse_tests;
+#[cfg(test)]
+mod persistence_tests;
 #[cfg(test)]
 mod service_tests;

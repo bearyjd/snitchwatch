@@ -5,6 +5,7 @@
 //! lock, no I/O); everything slow (fetch, parse of a large body, files) runs
 //! outside the lock.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -17,28 +18,21 @@ use super::fetch::ThreatFeedFetch;
 use super::findings::{ConnectionSummary, Finding, Ring, FINDINGS_CAP};
 use super::matcher::Matcher;
 use super::parse::{parse, Cidr, ParseError};
-use super::store::{Consent, Store};
+use super::schedule::{gap_after, startup_delay, Attempt};
+pub use super::schedule::{BACKOFF, MIN_GAP, REFRESH_INTERVAL};
+use super::store::{Consent, Leftover, Store};
 use crate::translator::verdict::sanitize_for_display;
 use crate::ws_messages::{
     ClientMessage, ConnectionRow, ServerMessage, ThreatFeedStatus, ThreatFeedsOutcome,
     ThreatFeedsStatus, THREAT_FEEDS_CONSENT_TEXT_ID,
 };
 
-/// How often a feed is fetched, before jitter.
-pub const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 /// Up to this much of the interval is added at random, so bridges do not
 /// all call the feed hosts on the same minute.
 pub const JITTER_PERCENT: u64 = 15;
-/// The least time between two fetches of one feed, however they come about
-/// (a failure, or switching it off and on). Spamhaus asks for no more than
-/// one automatic fetch an hour.
-pub const MIN_GAP: Duration = Duration::from_secs(60 * 60);
-/// Wait after the first, second and later failures of one feed.
-pub const BACKOFF: [Duration; 3] = [
-    MIN_GAP,
-    Duration::from_secs(2 * 60 * 60),
-    Duration::from_secs(4 * 60 * 60),
-];
+/// Shown when the attempt could not be written down first: the limit of one
+/// fetch an hour cannot be kept without it, so nothing is fetched.
+const NOT_SAVED: &str = "Snitchwatch couldn't save its state, so it didn't download";
 /// Bodies at most this big are parsed in place rather than on a blocking
 /// thread (the real feeds are far smaller).
 const INLINE_PARSE_BYTES: usize = 64 * 1024;
@@ -47,7 +41,7 @@ pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 #[derive(Default)]
 struct FeedState {
-    entries: Vec<Cidr>,
+    entries: Arc<Vec<Cidr>>,
     updated_ms: Option<i64>,
     attempt_ms: Option<i64>,
     error: Option<String>,
@@ -60,11 +54,14 @@ struct FeedState {
 struct Inner {
     enabled: bool,
     feeds: Vec<FeedState>,
-    matcher: Matcher,
+    /// Built outside the lock, then swapped in whole.
+    matcher: Arc<Matcher>,
     ring: Ring,
     /// When each feed was last fetched. Kept across off and on, so that
     /// switching cannot be used to fetch more often than `MIN_GAP`.
     last_fetch: Vec<Option<Instant>>,
+    /// The last attempt per feed, as saved in the store.
+    attempts: Vec<Option<Attempt>>,
 }
 
 pub struct ThreatFeeds {
@@ -75,6 +72,26 @@ pub struct ThreatFeeds {
     wake: Notify,
     /// One refresh pass at a time.
     pass: tokio::sync::Mutex<()>,
+    /// One enable or disable at a time.
+    switch: tokio::sync::Mutex<()>,
+    /// Bumped, under the `inner` lock, by every enable and disable. A refresh
+    /// that began in an earlier epoch drops its results and writes nothing.
+    epoch: Arc<AtomicU64>,
+    /// Held while the store is written or emptied, so a write and "forget"
+    /// never interleave. Taken before `inner`, never while holding it.
+    gate: Arc<Mutex<()>>,
+}
+
+/// How a write of the attempt (and list) went.
+enum Persist {
+    Saved,
+    /// The feature was turned off or on since: nothing was written.
+    Stale,
+    Failed,
+}
+
+fn feed_ids() -> Vec<&'static str> {
+    FEEDS.iter().map(|f| f.id).collect()
 }
 
 pub fn system_clock() -> Clock {
@@ -96,9 +113,10 @@ fn jittered(base: Duration) -> Duration {
 
 fn reason_for(error: &ParseError) -> &'static str {
     match error {
-        ParseError::TooLarge | ParseError::TooManyEntries | ParseError::LineTooLong { .. } => {
-            "The feed is larger than Snitchwatch accepts"
-        }
+        ParseError::TooLarge
+        | ParseError::TooManyEntries
+        | ParseError::TooBroad
+        | ParseError::LineTooLong { .. } => "The feed is larger than Snitchwatch accepts",
         _ => "The feed wasn't in the expected format",
     }
 }
@@ -121,6 +139,7 @@ impl ThreatFeeds {
         let mut inner = Inner {
             feeds: FEEDS.iter().map(|_| FeedState::default()).collect(),
             last_fetch: vec![None; FEEDS.len()],
+            attempts: vec![None; FEEDS.len()],
             ..Inner::default()
         };
         let consented = store
@@ -131,16 +150,22 @@ impl ThreatFeeds {
             inner.enabled = true;
             let now_ms = clock();
             let now = Instant::now();
+            let attempts = store
+                .as_ref()
+                .map_or_else(Vec::new, |s| s.load_attempts(&feed_ids()));
             for (i, feed) in FEEDS.iter().enumerate() {
-                let Some((fetched_ms, entries)) = store.as_ref().and_then(|s| s.load_feed(feed.id))
-                else {
-                    continue;
-                };
-                let age = Duration::from_millis(u64::try_from(now_ms - fetched_ms).unwrap_or(0));
+                let attempt = attempts.get(i).copied().flatten();
+                let list = store.as_ref().and_then(|s| s.load_feed(feed.id));
                 let state = &mut inner.feeds[i];
-                state.entries = entries;
-                state.updated_ms = Some(fetched_ms);
-                state.next_try = REFRESH_INTERVAL.checked_sub(age).map(|left| now + left);
+                state.failures = attempt.map_or(0, |a| a.failures);
+                state.attempt_ms = attempt.map(|a| a.attempt_ms).filter(|ms| *ms <= now_ms);
+                state.next_try = startup_delay(now_ms, list.as_ref().map(|l| l.0), attempt)
+                    .map(|wait| now + wait);
+                if let Some((fetched_ms, entries)) = list {
+                    state.entries = Arc::new(entries);
+                    state.updated_ms = Some(fetched_ms);
+                }
+                inner.attempts[i] = attempt;
             }
             rebuild(&mut inner);
             info!("threat feeds are on (saved choice)");
@@ -152,6 +177,9 @@ impl ThreatFeeds {
             clock,
             wake: Notify::new(),
             pass: tokio::sync::Mutex::new(()),
+            switch: tokio::sync::Mutex::new(()),
+            epoch: Arc::new(AtomicU64::new(0)),
+            gate: Arc::new(Mutex::new(())),
         })
     }
 
@@ -209,6 +237,7 @@ impl ThreatFeeds {
     }
 
     pub async fn enable(&self) -> Result<(), StateError> {
+        let _switch = self.switch.lock().await;
         if self.is_enabled() {
             return Ok(());
         }
@@ -218,7 +247,12 @@ impl ThreatFeeds {
                 consent_text_id: THREAT_FEEDS_CONSENT_TEXT_ID.to_owned(),
                 accepted_ms: (self.clock)(),
             };
-            let saved = tokio::task::spawn_blocking(move || store.save_consent(&consent)).await;
+            let gate = self.gate.clone();
+            let saved = tokio::task::spawn_blocking(move || {
+                let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+                store.save_consent(&consent)
+            })
+            .await;
             if !matches!(saved, Ok(Ok(()))) {
                 warn!("threat feeds: could not save the choice; staying off");
                 return Err(StateError);
@@ -227,7 +261,9 @@ impl ThreatFeeds {
         {
             let mut inner = self.lock();
             inner.enabled = true;
+            self.epoch.fetch_add(1, Ordering::SeqCst);
             inner.feeds = FEEDS.iter().map(|_| FeedState::default()).collect();
+            inner.attempts = vec![None; FEEDS.len()];
             let now = Instant::now();
             let inner = &mut *inner;
             for (state, last) in inner.feeds.iter_mut().zip(&inner.last_fetch) {
@@ -239,14 +275,19 @@ impl ThreatFeeds {
         Ok(())
     }
 
-    /// Off, in memory first: lists, matcher and findings are dropped. `Err`
-    /// when the saved files could not all be removed.
-    pub async fn disable(&self) -> Result<(), StateError> {
+    /// Off, in memory first: lists, matcher and findings are dropped, and any
+    /// refresh in flight is cancelled in effect (it writes nothing). Then the
+    /// saved choice is switched off and every saved file removed. `Err` says
+    /// what could not be done; the feature is off for this run either way.
+    pub async fn disable(&self) -> Result<(), Leftover> {
+        let _switch = self.switch.lock().await;
         {
             let mut inner = self.lock();
             inner.enabled = false;
+            self.epoch.fetch_add(1, Ordering::SeqCst);
             inner.feeds = FEEDS.iter().map(|_| FeedState::default()).collect();
-            inner.matcher = Matcher::default();
+            inner.attempts = vec![None; FEEDS.len()];
+            inner.matcher = Arc::default();
             inner.ring.clear();
         }
         info!("threat feeds turned off");
@@ -254,13 +295,17 @@ impl ThreatFeeds {
         let Some(store) = self.store.clone() else {
             return Ok(());
         };
-        match tokio::task::spawn_blocking(move || store.remove_all()).await {
-            Ok(Ok(())) => Ok(()),
-            _ => {
-                warn!("threat feeds: could not remove the saved files");
-                Err(StateError)
-            }
+        let gate = self.gate.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+            store.forget_all()
+        })
+        .await
+        .unwrap_or(Err(Leftover::Choice));
+        if result.is_err() {
+            warn!("threat feeds: could not remove all the saved files");
         }
+        result
     }
 
     /// Fetch every feed that is due, then say when the next one will be.
@@ -290,51 +335,113 @@ impl ThreatFeeds {
 
     async fn refresh_one(&self, index: usize) {
         let feed = &FEEDS[index];
-        debug!(feed = feed.id, "threat feed fetch");
-        self.lock().last_fetch[index] = Some(Instant::now());
-        let fetched = match self.fetcher.fetch(feed.url).await {
-            Ok(body) => parse_body(feed.format, body).await,
-            Err(reason) => Err(reason),
-        };
-        let now_ms = (self.clock)();
-        let saved = {
+        let started_ms = (self.clock)();
+        let (epoch, attempts) = {
             let mut inner = self.lock();
             if !inner.enabled {
                 return;
             }
+            inner.last_fetch[index] = Some(Instant::now());
+            let failures = inner.feeds[index].failures;
+            inner.attempts[index] = Some(Attempt {
+                attempt_ms: started_ms,
+                failures,
+            });
+            (self.epoch.load(Ordering::SeqCst), inner.attempts.clone())
+        };
+        // The attempt is written down BEFORE the GET goes out, so a restart
+        // (a crash, a watchdog kill) cannot make it go out again too soon.
+        let fetched = match self.persist(epoch, attempts, None).await {
+            Persist::Stale => return,
+            Persist::Failed => Err(NOT_SAVED.to_owned()),
+            Persist::Saved => {
+                debug!(feed = feed.id, "threat feed fetch");
+                match self.fetcher.fetch(feed.url).await {
+                    Ok(body) => parse_body(feed.format, body).await,
+                    Err(reason) => Err(reason),
+                }
+            }
+        };
+        let now_ms = (self.clock)();
+        let (kept, attempts, matcher_input) = {
+            let mut inner = self.lock();
+            if !inner.enabled || self.epoch.load(Ordering::SeqCst) != epoch {
+                return;
+            }
             let state = &mut inner.feeds[index];
             state.attempt_ms = Some(now_ms);
-            match fetched {
+            let kept = match fetched {
                 Ok(entries) => {
                     state.failures = 0;
                     state.error = None;
                     state.updated_ms = Some(now_ms);
                     state.next_try = Some(Instant::now() + jittered(REFRESH_INTERVAL));
-                    state.entries = entries.clone();
-                    rebuild(&mut inner);
-                    Some(entries)
+                    state.entries = Arc::new(entries);
+                    Some(state.entries.clone())
                 }
                 Err(reason) => {
                     // The previous good list stays as it was.
                     state.failures = state.failures.saturating_add(1);
-                    let step = usize::try_from(state.failures - 1)
-                        .unwrap_or(usize::MAX)
-                        .min(BACKOFF.len() - 1);
                     state.error = Some(reason);
-                    state.next_try = Some(Instant::now() + BACKOFF[step].min(REFRESH_INTERVAL));
+                    state.next_try = Some(Instant::now() + gap_after(state.failures));
                     None
                 }
-            }
+            };
+            let failures = state.failures;
+            inner.attempts[index] = Some(Attempt {
+                attempt_ms: started_ms,
+                failures,
+            });
+            let input = kept.is_some().then(|| matcher_input(&inner));
+            (kept, inner.attempts.clone(), input)
         };
-        if let (Some(entries), Some(store)) = (saved, self.store.clone()) {
-            let id = feed.id;
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(error) = store.save_feed(id, now_ms, &entries) {
+        if let Some(input) = matcher_input {
+            // The sort of a big list runs off the lock and off the async
+            // thread; only the swap is under the lock.
+            if let Ok(built) = tokio::task::spawn_blocking(move || build_matcher(&input)).await {
+                let mut inner = self.lock();
+                if inner.enabled && self.epoch.load(Ordering::SeqCst) == epoch {
+                    inner.matcher = Arc::new(built);
+                }
+            }
+        }
+        let list = kept.map(|entries| (feed.id, now_ms, entries));
+        self.persist(epoch, attempts, list).await;
+    }
+
+    /// Writes the attempts (and, after a good fetch, the list) unless the
+    /// feature was switched since `epoch`, under the store gate so a
+    /// "forget" can never be followed by a write from an older refresh.
+    async fn persist(
+        &self,
+        epoch: u64,
+        attempts: Vec<Option<Attempt>>,
+        list: Option<(&'static str, i64, Arc<Vec<Cidr>>)>,
+    ) -> Persist {
+        let Some(store) = self.store.clone() else {
+            return Persist::Saved;
+        };
+        let (gate, current) = (self.gate.clone(), self.epoch.clone());
+        tokio::task::spawn_blocking(move || {
+            let _held = gate.lock().unwrap_or_else(|e| e.into_inner());
+            if current.load(Ordering::SeqCst) != epoch {
+                return Persist::Stale;
+            }
+            if let Some((id, fetched_ms, entries)) = list {
+                if let Err(error) = store.save_feed(id, fetched_ms, &entries) {
                     warn!(feed = id, %error, "threat feeds: could not save a list");
                 }
-            })
-            .await;
-        }
+            }
+            match store.save_attempts(&feed_ids(), &attempts) {
+                Ok(()) => Persist::Saved,
+                Err(error) => {
+                    warn!(%error, "threat feeds: could not save the attempt times");
+                    Persist::Failed
+                }
+            }
+        })
+        .await
+        .unwrap_or(Persist::Failed)
     }
 
     /// The refresh loop: runs until its task is dropped.
@@ -376,7 +483,10 @@ impl ThreatFeeds {
                     Ok(()) => ThreatFeedsOutcome::Status {
                         status: self.status(),
                     },
-                    Err(StateError) => ThreatFeedsOutcome::Failed,
+                    Err(left) => ThreatFeedsOutcome::DisableIncomplete {
+                        status: self.status(),
+                        choice_saved_off: left == Leftover::Files,
+                    },
                 },
             ),
             ClientMessage::ThreatFeedsFindings { request_id } => (
@@ -413,14 +523,25 @@ async fn parse_body(format: FeedFormat, body: Vec<u8>) -> Result<Vec<Cidr>, Stri
     parsed.map_err(|e| reason_for(&e).to_owned())
 }
 
-fn rebuild(inner: &mut Inner) {
-    let feeds: Vec<(usize, &[Cidr])> = inner
+type MatcherInput = Vec<(usize, Arc<Vec<Cidr>>)>;
+
+fn matcher_input(inner: &Inner) -> MatcherInput {
+    inner
         .feeds
         .iter()
         .enumerate()
-        .map(|(i, f)| (i, f.entries.as_slice()))
-        .collect();
-    inner.matcher = Matcher::build(&feeds);
+        .map(|(i, f)| (i, f.entries.clone()))
+        .collect()
+}
+
+fn build_matcher(input: &MatcherInput) -> Matcher {
+    let feeds: Vec<(usize, &[Cidr])> = input.iter().map(|(i, e)| (*i, e.as_slice())).collect();
+    Matcher::build(&feeds)
+}
+
+/// At start only, before the service is shared.
+fn rebuild(inner: &mut Inner) {
+    inner.matcher = Arc::new(build_matcher(&matcher_input(inner)));
 }
 
 fn status_of(inner: &Inner, persistent: bool) -> ThreatFeedsStatus {

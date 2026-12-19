@@ -68,8 +68,13 @@ Kirigami.ApplicationWindow {
                 entry.trigger();
                 const page = root.pageStack.currentItem;
                 root.need(page.title === "Threat Feeds", "wrong page " + page.title);
+                // Not connected: say so, and do not tell the user to update.
+                root.need(root.find(page, "threatFeedsDisconnected").visible, "disconnected not shown");
+                root.need(!root.find(page, "threatFeedsUnavailable").visible, "update advice while disconnected");
                 // An older bridge: an honest unavailable state, no controls.
+                threatController.connected = true;
                 root.need(root.find(page, "threatFeedsUnavailable").visible, "unavailable not shown");
+                root.need(!root.find(page, "threatFeedsDisconnected").visible, "disconnected shown while connected");
                 root.need(!root.find(page, "threatFeedsEnable").visible, "enable offered without support");
 
                 // Supported and off: the exact URLs, an explicit Enable, no findings.
@@ -81,6 +86,7 @@ Kirigami.ApplicationWindow {
                     {id:"b", name:"Feed B", url:"https://b.example/drop.json", terms:"Terms B",
                      entries:0, lastUpdatedMs:null, lastAttemptMs:null, lastError:null}]});
                 root.need(!root.find(page, "threatFeedsUnavailable").visible, "unavailable stays");
+                root.need(!root.find(page, "threatFeedsDisconnected").visible, "disconnected stays");
                 root.need(root.count(page, "threatFeedsUrl") === 2, "both URLs must be listed before consent");
                 root.need(root.find(page, "threatFeedsEnable").visible, "enable must be offered");
                 root.need(!root.find(page, "threatFeedsDisable").visible, "disable shown while off");
@@ -108,6 +114,15 @@ Kirigami.ApplicationWindow {
                 root.need(root.find(page, "threatFeedsWarning").visible, "false-positive warning missing");
                 root.need(root.find(page, "threatFeedsDisable").visible, "disable missing");
                 root.need(!root.find(page, "threatFeedsEnable").visible, "enable shown while on");
+                // Disable is destructive: one click asks first and does nothing yet.
+                root.need(!page.disableDialog.visible, "confirmation open before any click");
+                root.find(page, "threatFeedsDisable").clicked();
+                root.need(page.disableDialog.visible, "disable did not ask for confirmation");
+                root.need(!threatController.busy, "disable was sent before the confirmation");
+                root.need(page.disableDialog.customFooterActions.length === 1
+                    && page.disableDialog.customFooterActions[0].text === "Disable and forget",
+                    "the confirmation must name what it does");
+                page.disableDialog.close();
                 const lines = [];
                 (function walk(item) {
                     if (item.objectName === "threatFeedsFeedLine") lines.push(item.text);
@@ -136,7 +151,7 @@ Kirigami.ApplicationWindow {
                 const joined = texts.join("\n");
                 root.need(joined.indexOf("curl connected to 203.0.113.77:443") >= 0, "summary: " + joined);
                 root.need(joined.indexOf("Feed A as 203.0.113.77") >= 0, "feed and entry: " + joined);
-                root.need(joined.indexOf("Seen 2 times") >= 0, "count: " + joined);
+                root.need(joined.indexOf("Reported 2 times") >= 0, "count: " + joined);
                 root.need(joined.indexOf("<b>c2.example</b>") >= 0, "host must stay literal text");
                 let buttons = 0;
                 (function walk(item) {

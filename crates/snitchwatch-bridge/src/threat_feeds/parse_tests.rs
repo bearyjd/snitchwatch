@@ -53,10 +53,10 @@ fn the_drop_fixture_skips_the_metadata_footer() {
 
 #[test]
 fn text_lines_accept_cidr_and_trailing_comments_of_either_kind() {
-    let body = b"10.0.0.0/8 ; SBL1\n  192.0.2.0/24 # note \n; whole line\n\n#x\n";
+    let body = b"11.0.0.0/8 ; SBL1\n  192.0.2.0/24 # note \n; whole line\n\n#x\n";
     assert_eq!(
         parse(IpText, body).unwrap(),
-        vec![cidr("10.0.0.0/8"), cidr("192.0.2.0/24")]
+        vec![cidr("11.0.0.0/8"), cidr("192.0.2.0/24")]
     );
 }
 
@@ -100,7 +100,7 @@ fn prefix_lengths_out_of_range_or_too_broad_are_rejected() {
             "{bad} must be rejected"
         );
     }
-    assert!(parse(IpText, b"0.0.0.0/8\n").is_ok());
+    assert!(parse(IpText, b"1.0.0.0/8\n").is_ok());
     assert!(parse(IpText, b"2000::/16\n").is_ok());
 }
 
@@ -247,7 +247,79 @@ proptest! {
     fn display_round_trips_v4(a in any::<u32>(), p in MIN_PREFIX_V4..=32u8) {
         let mask = if p == 0 { 0 } else { u32::MAX << (32 - p) };
         let entry = Cidr { addr: IpAddr::from((a & mask).to_be_bytes()), prefix: p };
-        let parsed = parse(IpText, format!("{entry}\n").as_bytes()).unwrap();
-        prop_assert_eq!(parsed, vec![entry]);
+        let parsed = parse(IpText, format!("{entry}\n").as_bytes());
+        // Entries in non-public ranges are refused (tested on their own).
+        prop_assume!(parsed.is_ok());
+        prop_assert_eq!(parsed.unwrap(), vec![entry]);
     }
+}
+
+/// A feed must not be able to flag LAN, loopback or other non-public
+/// traffic: such an entry fails the whole feed, whatever its prefix.
+#[test]
+fn entries_that_overlap_non_public_ranges_are_rejected() {
+    for bad in [
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "10.1.2.0/24",
+        "10.1.2.3",
+        "100.64.0.0/10",
+        "100.64.1.0/24",
+        "127.0.0.0/8",
+        "127.0.0.1",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "172.20.1.0/24",
+        "192.168.0.0/16",
+        "192.168.1.1",
+        "224.0.0.0/4",
+        "239.1.1.1",
+        "240.0.0.0/8",
+        "255.255.255.255",
+        "::1",
+        "::/16",
+        "fc00::/16",
+        "fd12:3456::/32",
+        "fe80::/16",
+        "fe80::1",
+        "ff00::/16",
+        "ff02::1",
+    ] {
+        assert_eq!(
+            parse(IpText, format!("50.16.16.211\n{bad}\n").as_bytes()),
+            Err(ParseError::BadLine { line: 2 }),
+            "{bad} must be rejected"
+        );
+    }
+    // A /8 that only touches a private block through a wider one is also out.
+    assert!(parse(IpText, b"11.0.0.0/8\n172.32.0.0/12\n100.128.0.0/10\n").is_ok());
+    // Documentation ranges are not LAN traffic; they stay usable.
+    assert!(parse(IpText, b"198.51.100.0/24\n2001:db8::/32\n").is_ok());
+}
+
+#[test]
+fn a_feed_that_covers_a_large_share_of_the_internet_is_refused() {
+    // 256 lines of /8: the first is this-network and is refused on its own.
+    let all: String = (0..=255).map(|a| format!("{a}.0.0.0/8\n")).collect();
+    assert!(parse(IpText, all.as_bytes()).is_err());
+    // Public /8s only, but far too many of them.
+    let many: String = (11..=99).map(|a| format!("{a}.0.0.0/8\n")).collect();
+    assert_eq!(parse(IpText, many.as_bytes()), Err(ParseError::TooBroad));
+    // A handful of /8s is still within the cap.
+    let few: String = (11..=13).map(|a| format!("{a}.0.0.0/8\n")).collect();
+    assert!(parse(IpText, few.as_bytes()).is_ok());
+    // Many /16s of IPv6 space.
+    let v6: String = (0x2000..0x2000 + 1100)
+        .map(|a| format!("{a:x}::/16\n"))
+        .collect();
+    assert_eq!(parse(IpText, v6.as_bytes()), Err(ParseError::TooBroad));
+    let v6_ok: String = (0x2000..0x2000 + 100)
+        .map(|a| format!("{a:x}::/16\n"))
+        .collect();
+    assert!(parse(IpText, v6_ok.as_bytes()).is_ok());
+    // Plenty of single addresses and /24s stay far below the cap.
+    let hosts: String = (0..40_000u32)
+        .map(|n| format!("{}.{}.{}.1\n", 11 + n / 65_536, (n / 256) % 256, n % 256))
+        .collect();
+    assert!(parse(IpText, hosts.as_bytes()).is_ok());
 }

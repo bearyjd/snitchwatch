@@ -86,6 +86,31 @@ fn a_result_round_trips_and_names_its_request() {
 }
 
 #[test]
+fn an_incomplete_disable_names_whether_the_saved_choice_is_off() {
+    let message = ServerMessage::ThreatFeedsResult {
+        request_id: "r1".into(),
+        outcome: ThreatFeedsOutcome::DisableIncomplete {
+            status: ThreatFeedsStatus {
+                enabled: false,
+                persistent: true,
+                consent_text_id: THREAT_FEEDS_CONSENT_TEXT_ID.into(),
+                refresh_interval_secs: 1,
+                feeds: vec![],
+            },
+            choice_saved_off: false,
+        },
+    };
+    let json = serde_json::to_value(&message).unwrap();
+    assert_eq!(json["outcome"], "disableIncomplete");
+    assert_eq!(json["choiceSavedOff"], false);
+    assert_eq!(json["status"]["enabled"], false);
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(json).unwrap(),
+        message
+    );
+}
+
+#[test]
 fn debug_output_never_prints_findings() {
     let finding = crate::threat_feeds::findings::Finding {
         id: 1,

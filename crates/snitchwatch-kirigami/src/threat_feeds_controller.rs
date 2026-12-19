@@ -30,6 +30,7 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(bool, available)]
+        #[qproperty(bool, connected)]
         #[qproperty(bool, busy)]
         #[qproperty(QString, status_json, cxx_name = "statusJson")]
         #[qproperty(QString, findings_json, cxx_name = "findingsJson")]
@@ -56,6 +57,7 @@ pub mod qobject {
 #[derive(Default)]
 pub struct ThreatFeedsControllerRust {
     available: bool,
+    connected: bool,
     busy: bool,
     status_json: QString,
     findings_json: QString,
@@ -88,7 +90,13 @@ fn interests(message: &ServerMessage) -> bool {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
     Status(String),
-    Findings { status: String, findings: String },
+    /// Off for this run, but saved files remain; says whether the saved
+    /// choice is off too.
+    StatusWithNotice(String, &'static str),
+    Findings {
+        status: String,
+        findings: String,
+    },
     Notice(&'static str),
 }
 
@@ -103,6 +111,16 @@ pub(crate) fn interpret(reply: &Value) -> Option<Update> {
                 findings: json!({"findings": reply["findings"], "cap": reply["cap"]}).to_string(),
             })
         }
+        "disableIncomplete" if reply["status"].is_object() => Some(Update::StatusWithNotice(
+            reply["status"].to_string(),
+            if reply["choiceSavedOff"].as_bool() == Some(true) {
+                "Turned off, but some saved files could not be removed. \
+                 They stay off and are not used."
+            } else {
+                "Turned off for now, but the saved choice could not be updated. \
+                 Threat feeds may turn back on when the bridge restarts."
+            },
+        )),
         "unavailable" => Some(Update::Notice(
             "This bridge doesn't support threat feeds. Update Snitchwatch.",
         )),
@@ -148,6 +166,7 @@ impl qobject::ThreatFeedsController {
         this.pending = None;
         this.after_change = false;
         self.as_mut().set_available(false);
+        self.as_mut().set_connected(false);
         self.as_mut().set_busy(false);
         self.as_mut().set_status_json(QString::default());
         self.as_mut().set_findings_json(QString::default());
@@ -158,7 +177,12 @@ impl qobject::ThreatFeedsController {
         if !self.active {
             return;
         }
-        let session = crate::bridge_runtime::handles().and_then(|h| h.threat_feeds_session());
+        let handles = crate::bridge_runtime::handles();
+        let connected = handles.as_ref().is_some_and(|h| h.is_connected());
+        if self.connected != connected {
+            self.as_mut().set_connected(connected);
+        }
+        let session = handles.and_then(|h| h.threat_feeds_session());
         if self.session != session {
             let mut this = self.as_mut().rust_mut();
             this.session = session;
@@ -264,6 +288,11 @@ impl qobject::ThreatFeedsController {
                 self.as_mut().set_status_json(QString::from(status));
                 self.set_findings_json(QString::from(findings));
             }
+            Some(Update::StatusWithNotice(status, notice)) => {
+                self.as_mut().set_status_json(QString::from(status));
+                self.as_mut().set_findings_json(QString::default());
+                self.set_notice(QString::from(notice));
+            }
             Some(Update::Notice(notice)) => self.set_notice(QString::from(notice)),
             None => {}
         }
@@ -285,6 +314,25 @@ mod tests {
         let findings: Value = serde_json::from_str(&findings).unwrap();
         assert_eq!(findings["cap"], 200);
         assert_eq!(findings["findings"][0]["id"], 1);
+    }
+
+    #[test]
+    fn an_incomplete_disable_says_what_is_and_is_not_off() {
+        for (saved_off, needle) in [(true, "stay off"), (false, "may turn back on")] {
+            let reply = json!({"outcome":"disableIncomplete","status":{"enabled":false},
+                "choiceSavedOff": saved_off});
+            let Some(Update::StatusWithNotice(status, notice)) = interpret(&reply) else {
+                panic!("expected a status with a notice");
+            };
+            assert_eq!(status, r#"{"enabled":false}"#);
+            assert!(notice.contains(needle), "{notice}");
+            assert!(!notice.contains("Nothing was changed"), "{notice}");
+        }
+        // Without a status it is still an honest failure, never a blank page.
+        assert!(matches!(
+            interpret(&json!({"outcome":"disableIncomplete"})),
+            Some(Update::Notice(_))
+        ));
     }
 
     #[test]

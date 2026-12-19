@@ -52,11 +52,20 @@ Kirigami.ScrollablePage {
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
 
+        // Only a connected bridge that lacks the capability needs updating;
+        // a dropped or restarting connection is only "not connected".
         Kirigami.InlineMessage {
             Layout.fillWidth: true
             objectName: "threatFeedsUnavailable"
-            visible: !page.controller.available
+            visible: !page.controller.available && page.controller.connected
             text: "This bridge doesn't support threat feeds. Update Snitchwatch."
+        }
+
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            objectName: "threatFeedsDisconnected"
+            visible: !page.controller.available && !page.controller.connected
+            text: "Not connected to the bridge."
         }
 
         Kirigami.InlineMessage {
@@ -79,13 +88,17 @@ Kirigami.ScrollablePage {
             visible: page.controller.available
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
+            // consent-text-begin (pinned by tests/threat_feeds_consent.rs: a change needs a new THREAT_FEEDS_CONSENT_TEXT_ID)
             text: "Threat feeds check where your connections go against public lists of "
                 + "addresses linked to malware. They are off until you turn them on. "
                 + "Turning them on makes this computer download the lists below, about every "
                 + (page.status ? Math.round(page.status.refreshIntervalSecs / 3600) : 6)
-                + " hours. Each download is a plain request that sends no identifier of yours. "
+                + " hours. Each download is a plain HTTPS request with no account or cookie, "
+                + "but the operators of the lists see your IP address, when you ask, and that "
+                + "the request comes from Snitchwatch. "
                 + "Only new connections are checked; nothing already recorded is scanned, "
                 + "and nothing is blocked."
+            // consent-text-end
         }
 
         Kirigami.Heading {
@@ -136,10 +149,10 @@ Kirigami.ScrollablePage {
 
         GuardedButton {
             objectName: "threatFeedsDisable"
-            text: "Disable and forget lists and findings"
+            text: "Disable and forget lists and findings…"
             visible: page.enabledNow
             enabled: !page.controller.busy
-            onClicked: page.controller.disable()
+            onClicked: page.disableDialog.open()
         }
 
         Kirigami.InlineMessage {
@@ -198,7 +211,7 @@ Kirigami.ScrollablePage {
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
                         opacity: 0.7
-                        text: "Seen " + modelData.count + (modelData.count === 1 ? " time" : " times")
+                        text: "Reported " + modelData.count + (modelData.count === 1 ? " time" : " times")
                             + ", first " + page.when(modelData.firstSeenMs)
                             + ", last " + page.when(modelData.lastSeenMs)
                             + (modelData.connection.action ? ". Your rules: " + modelData.connection.action : "")
@@ -206,5 +219,28 @@ Kirigami.ScrollablePage {
                 }
             }
         }
+    }
+
+    // Findings live in memory only, so this cannot be undone.
+    property alias disableDialog: disableDialog
+    Kirigami.PromptDialog {
+        id: disableDialog
+        objectName: "threatFeedsDisableDialog"
+        title: "Disable threat feeds?"
+        subtitle: "This stops the downloads and deletes the saved lists and every "
+            + "finding. Findings are kept in memory only, so they cannot be brought back."
+        standardButtons: Kirigami.Dialog.Cancel
+        customFooterActions: [
+            Kirigami.Action {
+                objectName: "threatFeedsDisableConfirm"
+                text: "Disable and forget"
+                icon.name: "edit-delete-remove"
+                enabled: page.controller.available && !page.controller.busy
+                onTriggered: {
+                    disableDialog.close();
+                    page.controller.disable();
+                }
+            }
+        ]
     }
 }

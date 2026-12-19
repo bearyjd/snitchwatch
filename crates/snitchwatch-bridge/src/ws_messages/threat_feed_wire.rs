@@ -53,6 +53,13 @@ pub enum ThreatFeedsOutcome {
         findings: Vec<Finding>,
         cap: u32,
     },
+    /// Turned off for this run, but the saved files could not all be
+    /// removed. `choice_saved_off`: the saved choice is off too, so a restart
+    /// does not turn it back on.
+    DisableIncomplete {
+        status: ThreatFeedsStatus,
+        choice_saved_off: bool,
+    },
     InvalidRequest,
     Unavailable,
     Failed,
