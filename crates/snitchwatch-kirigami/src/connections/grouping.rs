@@ -33,9 +33,13 @@
 //! `ConnectionsPage.qml`) is the signal that undecided rows are hidden
 //! beneath it. An earlier iteration force-expanded any group with a pending
 //! descendant, but on a busy system that override fired on every rebuild
-//! and made manual collapse impossible. The active filter still forces the
-//! path to a match open — a filter is an explicit user investigation mode,
-//! and a hidden match would read as "no results".
+//! and made manual collapse impossible. While a filter is active every
+//! group with a match starts open — a filter is an explicit user
+//! investigation mode, and a hidden match would read as "no results" — but
+//! a header the user collapses under the filter stays collapsed
+//! (`filter_collapsed`, separate from the unfiltered `expanded_*` state, so
+//! ending the filter restores the tree the user had). Before this, the
+//! filter forced every header open and a click changed nothing visible.
 //!
 //! Design decision — the host level: the tree always tracks hosts, and
 //! [`GroupTree::build_host_projection`] (what the shell renders) puts host rows
@@ -60,7 +64,7 @@ mod windows;
 
 pub use counts::GroupCounts;
 pub use keys::registrable_domain;
-use keys::{composite_key, host_composite_key, process_key};
+use keys::{composite_key, fc_domain, fc_host, fc_process, host_composite_key, process_key};
 pub(crate) use keys::{domain_key, host_key, is_ip};
 pub use windows::{Clock, WindowCounts, WindowFigures};
 use windows::{GroupStats, RowFacts};
@@ -159,6 +163,9 @@ pub struct GroupTree {
     expanded_processes: HashSet<String>,
     expanded_domains: HashSet<String>,
     expanded_hosts: HashSet<String>,
+    /// Headers the user collapsed while a filter was active (level-tagged
+    /// keys, see `fc_*`). Only read when the filter is active.
+    filter_collapsed: HashSet<String>,
     /// What the window figures are read against (`windows::Clock`).
     clock: Clock,
     /// Rows whose start is too far ahead to bucket, by start minute
@@ -300,6 +307,30 @@ impl GroupTree {
         self.expanded_processes.clear();
         self.expanded_domains.clear();
         self.expanded_hosts.clear();
+        self.filter_collapsed.clear();
+    }
+
+    /// Toggle a process header's state under an active filter, where every
+    /// matching group starts open and only an explicit collapse is recorded.
+    pub fn toggle_process_filtered(&mut self, key: &str) {
+        let k = fc_process(key);
+        if !self.filter_collapsed.remove(&k) {
+            self.filter_collapsed.insert(k);
+        }
+    }
+
+    pub fn toggle_domain_filtered(&mut self, process_key: &str, domain_key: &str) {
+        let k = fc_domain(process_key, domain_key);
+        if !self.filter_collapsed.remove(&k) {
+            self.filter_collapsed.insert(k);
+        }
+    }
+
+    pub fn toggle_host_filtered(&mut self, process_key: &str, domain_key: &str, host_key: &str) {
+        let k = fc_host(process_key, domain_key, host_key);
+        if !self.filter_collapsed.remove(&k) {
+            self.filter_collapsed.insert(k);
+        }
     }
 
     pub fn toggle_process(&mut self, key: &str) {
@@ -537,7 +568,11 @@ impl GroupTree {
                 continue;
             }
 
-            let process_expanded = self.expanded_processes.contains(pkey) || filter_active;
+            let process_expanded = if filter_active {
+                !self.filter_collapsed.contains(&fc_process(pkey))
+            } else {
+                self.expanded_processes.contains(pkey)
+            };
             out.push(VisibleEntry::ProcessHeader {
                 key: pkey.clone(),
                 label: pg.label.clone(),
@@ -551,7 +586,11 @@ impl GroupTree {
             for (dkey, visible_ids) in visible_domains {
                 let dg = &pg.domains[dkey];
                 let composite = composite_key(pkey, dkey);
-                let domain_expanded = self.expanded_domains.contains(&composite) || filter_active;
+                let domain_expanded = if filter_active {
+                    !self.filter_collapsed.contains(&fc_domain(pkey, dkey))
+                } else {
+                    self.expanded_domains.contains(&composite)
+                };
                 out.push(VisibleEntry::DomainHeader {
                     process_key: pkey.clone(),
                     key: dkey.clone(),
@@ -607,10 +646,12 @@ impl GroupTree {
             if filter_active && host_ids.is_empty() {
                 continue;
             }
-            let expanded = filter_active
-                || self
-                    .expanded_hosts
-                    .contains(&host_composite_key(pkey, dkey, hkey));
+            let expanded = if filter_active {
+                !self.filter_collapsed.contains(&fc_host(pkey, dkey, hkey))
+            } else {
+                self.expanded_hosts
+                    .contains(&host_composite_key(pkey, dkey, hkey))
+            };
             out.push(VisibleEntry::HostHeader {
                 process_key: pkey.to_string(),
                 domain_key: dkey.to_string(),
@@ -699,6 +740,7 @@ impl GroupTree {
                 dg.host_order.retain(|h| h != hkey);
                 self.expanded_hosts
                     .remove(&host_composite_key(pkey, dkey, hkey));
+                self.filter_collapsed.remove(&fc_host(pkey, dkey, hkey));
             }
             domain_now_empty = dg.row_order.is_empty();
         }
@@ -706,11 +748,13 @@ impl GroupTree {
             pg.domains.remove(dkey);
             pg.domain_order.retain(|d| d != dkey);
             self.expanded_domains.remove(&composite_key(pkey, dkey));
+            self.filter_collapsed.remove(&fc_domain(pkey, dkey));
         }
         if pg.domains.is_empty() {
             self.processes.remove(pkey);
             self.process_order.retain(|p| p != pkey);
             self.expanded_processes.remove(pkey);
+            self.filter_collapsed.remove(&fc_process(pkey));
         }
     }
 

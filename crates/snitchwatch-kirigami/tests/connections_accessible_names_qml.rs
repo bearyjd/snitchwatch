@@ -154,12 +154,14 @@ Window {
                         probe.row("h", "ntp.example.com", "allow", probe.rec)] });
                     probe.send({ action: "setRules", rules: [
                         { name: probe.rec, enabled: true, action: "allow", toggleable: true }] });
-                } else if (probe.phase === 1) {
-                    model.toggleProcessGroup("/usr/bin/app");
-                } else if (probe.phase === 2) {
-                    model.toggleDomainGroup("/usr/bin/app", "example.com");
-                } else if (probe.phase === 3) {
-                    model.toggleHostGroup("/usr/bin/app", "example.com", "www.example.com");
+                } else if (probe.phase >= 1 && probe.phase <= 3) {
+                    // The recommended rule above turns the attention filter
+                    // on, and a filter opens every matching group. These
+                    // phases used to toggle each level, which was a visible
+                    // no-op under a filter (the bug fixed with
+                    // filter_collapsed); a toggle now really collapses, so
+                    // the tree is left open and the gates only wait for
+                    // each header level to settle.
                 } else if (probe.phase === 4) {
                     const leaf = probe.leafOrNull("w");
                     tc.mouseClick(leaf, 2, 2);

@@ -87,3 +87,20 @@ pub(super) fn composite_key(process_key: &str, domain_key: &str) -> String {
 pub(super) fn host_composite_key(process_key: &str, domain_key: &str, host_key: &str) -> String {
     format!("{process_key}\u{1}{domain_key}\u{1}{host_key}")
 }
+
+/// Level-tagged keys for `GroupTree::filter_collapsed`, so a program key can
+/// never collide with a domain or host key in the one shared set.
+pub(super) fn fc_process(process_key: &str) -> String {
+    format!("p\u{1}{process_key}")
+}
+
+pub(super) fn fc_domain(process_key: &str, domain_key: &str) -> String {
+    format!("d\u{1}{}", composite_key(process_key, domain_key))
+}
+
+pub(super) fn fc_host(process_key: &str, domain_key: &str, host_key: &str) -> String {
+    format!(
+        "h\u{1}{}",
+        host_composite_key(process_key, domain_key, host_key)
+    )
+}

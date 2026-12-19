@@ -33,10 +33,19 @@ impl qobject::ConnectionsModel {
             return;
         }
         self.as_mut().flush_grouped_messages();
-        self.as_mut()
-            .rust_mut()
-            .grouping
-            .toggle_process(&key.to_string());
+        // Under an active filter every matching group is open and the stored
+        // expand state is not what the view shows, so toggle the filter's own
+        // collapse state or the click would change nothing visible.
+        let filtered = self.store.filter().is_active();
+        let key = key.to_string();
+        if filtered {
+            self.as_mut()
+                .rust_mut()
+                .grouping
+                .toggle_process_filtered(&key);
+        } else {
+            self.as_mut().rust_mut().grouping.toggle_process(&key);
+        }
         let projection = self.compute_grouped_projection();
         self.as_mut().apply_grouped_projection(projection);
         self.refresh_counts();
@@ -54,10 +63,16 @@ impl qobject::ConnectionsModel {
             return;
         }
         self.as_mut().flush_grouped_messages();
-        self.as_mut()
-            .rust_mut()
-            .grouping
-            .toggle_domain(&process_key.to_string(), &domain_key.to_string());
+        let filtered = self.store.filter().is_active();
+        let (pk, dk) = (process_key.to_string(), domain_key.to_string());
+        if filtered {
+            self.as_mut()
+                .rust_mut()
+                .grouping
+                .toggle_domain_filtered(&pk, &dk);
+        } else {
+            self.as_mut().rust_mut().grouping.toggle_domain(&pk, &dk);
+        }
         let projection = self.compute_grouped_projection();
         self.as_mut().apply_grouped_projection(projection);
         self.refresh_counts();
@@ -75,11 +90,20 @@ impl qobject::ConnectionsModel {
             return;
         }
         self.as_mut().flush_grouped_messages();
-        self.as_mut().rust_mut().grouping.toggle_host(
-            &process_key.to_string(),
-            &domain_key.to_string(),
-            &host_key.to_string(),
+        let filtered = self.store.filter().is_active();
+        let (pk, dk, hk) = (
+            process_key.to_string(),
+            domain_key.to_string(),
+            host_key.to_string(),
         );
+        if filtered {
+            self.as_mut()
+                .rust_mut()
+                .grouping
+                .toggle_host_filtered(&pk, &dk, &hk);
+        } else {
+            self.as_mut().rust_mut().grouping.toggle_host(&pk, &dk, &hk);
+        }
         let projection = self.compute_grouped_projection();
         self.as_mut().apply_grouped_projection(projection);
         self.refresh_counts();
