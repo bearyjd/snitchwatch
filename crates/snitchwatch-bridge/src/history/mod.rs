@@ -295,6 +295,8 @@ mod control_scoped_crash_tests;
 #[cfg(test)]
 mod control_scoped_guard_tests;
 #[cfg(test)]
+mod control_scoped_hardening_tests;
+#[cfg(test)]
 mod control_scoped_review_tests;
 #[cfg(test)]
 mod control_scoped_run_tests;

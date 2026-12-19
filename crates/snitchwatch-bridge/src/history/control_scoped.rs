@@ -62,7 +62,7 @@ impl PreviewSession {
         if from_ms >= to_ms {
             return Err(Refused::Unavailable("the range is empty".into()));
         }
-        self.preview_scoped(|_, _| Ok(TokenScope::Range { from_ms, to_ms }))
+        self.preview_scoped(|_, _| Ok((TokenScope::Range { from_ms, to_ms }, None)))
     }
 
     /// Counts the events a retention of `days` would evict: those older than
@@ -86,15 +86,17 @@ impl PreviewSession {
             if !settings::RETENTION_DAYS.contains(&days) || days > prior.retention_days {
                 return Err(not_a_reduction());
             }
-            let cutoff_ms = if days == prior.retention_days {
+            let (cutoff_ms, upto) = if days == prior.retention_days {
                 // Only as of the generation the stopped run left: any clear,
                 // delete, disable, enable or other removal since has ended it,
-                // and its cutoff must not name what is stored now.
+                // and its cutoff must not name what is stored now. The set
+                // stays the one the first preview counted: rows accepted
+                // since are above its newest id and are kept.
                 match *partial.lock().unwrap_or_else(|e| e.into_inner()) {
-                    Some((saved, cutoff, stopped_at))
+                    Some((saved, cutoff, max_id, stopped_at))
                         if saved == days && stopped_at == generation =>
                     {
-                        cutoff
+                        (cutoff, Some(max_id))
                     }
                     _ => return Err(not_a_reduction()),
                 }
@@ -102,19 +104,20 @@ impl PreviewSession {
                 // A cutoff read from a wall clock that has stepped since the
                 // bridge started would call everything old: refuse it.
                 self.gate.0.clock.check(now_ms())?;
-                now_ms().saturating_sub(i64::from(days) * DAY_MS)
+                (now_ms().saturating_sub(i64::from(days) * DAY_MS), None)
             };
-            Ok(TokenScope::Retention {
+            let scope = TokenScope::Retention {
                 cutoff_ms,
                 prior_days: prior.retention_days,
                 days,
-            })
+            };
+            Ok((scope, upto))
         })
     }
 
     fn preview_scoped(
         &self,
-        scope: impl FnOnce(&Settings, u64) -> Result<TokenScope, Refused>,
+        scope: impl FnOnce(&Settings, u64) -> Result<(TokenScope, Option<i64>), Refused>,
     ) -> Result<Preview, Refused> {
         self.check_open()?;
         let gate = &self.gate;
@@ -123,7 +126,7 @@ impl PreviewSession {
         // cutoff) is as of this generation, and so is its token.
         let generation = gate.0.generation.current();
         let prior = enabled_settings(location)?;
-        let scope = scope(&prior, generation)?;
+        let (scope, upto) = scope(&prior, generation)?;
         #[cfg(test)]
         if super::control_files::take_fault(super::control_files::Fault::AdvanceBeforeTicket) {
             let _ = gate.0.generation.advance_for_test();
@@ -137,7 +140,7 @@ impl PreviewSession {
         if gate.0.generation.current() != generation {
             return Err(Refused::Changed);
         }
-        let scan = gate.scan_file_in(&ticket, &location.db_path(), scope.filter())?;
+        let scan = gate.scan_file_in(&ticket, &location.db_path(), scope.filter(), upto)?;
         // Confirming would stop recording, advance the generation (every
         // other preview token dies) and write a gap, to remove nothing.
         if matches!(scope, TokenScope::Range { .. }) && scan.checksum.rows <= 0 {
@@ -348,7 +351,10 @@ impl ControlGate {
         let mut engine = match started {
             Ok(engine) => engine,
             // Nothing was removed: put everything back.
-            Err(refused) => return Err(self.undo(location, changed, was_recording, refused)),
+            Err(refused) => {
+                self.keep_partial_reduction(token);
+                return Err(self.undo(location, changed, was_recording, refused));
+            }
         };
         // The limit covers the chunks and the vacuum after them: the whole
         // time nothing is recorded and no reader is admitted.
@@ -362,6 +368,7 @@ impl ControlGate {
                 let refused = Refused::Unavailable(format!(
                     "the first chunk failed and nothing was removed: {reason}"
                 ));
+                self.keep_partial_reduction(token);
                 return Err(self.undo(location, changed, was_recording, refused));
             }
         }
@@ -378,7 +385,7 @@ impl ControlGate {
                 .unwrap_or_else(|e| e.into_inner()) = work
                 .stopped
                 .is_some()
-                .then(|| (days, cutoff_ms, self.0.generation.current()));
+                .then(|| (days, cutoff_ms, token.max_id, self.0.generation.current()));
         }
         // Pages not returned in time are returned by the resumed writer.
         if let Err(error) = engine.vacuum_all_until(&mut || started.elapsed() >= limit) {
@@ -401,6 +408,24 @@ impl ControlGate {
                 events,
                 reason: format!("{reason}; the work had also stopped early: {stopped}"),
             }),
+        }
+    }
+
+    /// A refusal after the store was closed removed nothing, so a reduction
+    /// that was stopped partway (as of the generation this token was issued
+    /// at) is still the stopped one: stamp it with the generation the close
+    /// left, or its next preview would be refused until restart. One that
+    /// another removal had already ended stays ended.
+    fn keep_partial_reduction(&self, token: &Token) {
+        let mut partial = self
+            .0
+            .partial_reduction
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, _, stamped)) = partial.as_mut() {
+            if *stamped == token.generation {
+                *stamped = self.0.generation.current();
+            }
         }
     }
 
@@ -440,11 +465,24 @@ impl ControlGate {
         if newest < token.max_id {
             return Err(Refused::Changed);
         }
-        if scan.checksum == token.checksum {
-            Ok(())
-        } else {
-            Err(Refused::Changed)
+        if scan.checksum != token.checksum {
+            return Err(Refused::Changed);
         }
+        // The preview refused a reduction that would leave nothing; the
+        // survivors it saw may have gone since (the writer's own expiry, a
+        // delete), and the confirm would then do what clearing is for.
+        if let TokenScope::Retention {
+            cutoff_ms, days, ..
+        } = token.scope
+        {
+            if scan.checksum.rows > 0 && !survivor_after(location, cutoff_ms)? {
+                return Err(Refused::Unavailable(format!(
+                    "{days} days would remove every stored event; \
+                     clear the history to do that"
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn engine_for(&self, location: &Location, settings: &Settings) -> Result<Engine, Refused> {

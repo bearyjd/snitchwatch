@@ -181,11 +181,11 @@ pub(super) struct Inner {
     pub(super) blocked: Option<String>,
     pub(super) tokens: super::control_preview::Tokens,
     /// A retention reduction that stopped partway in this process: the days
-    /// it saved, the cutoff frozen at its preview and the generation it left
-    /// behind (PR 10b; any later operation advances it). Only this
-    /// lets the same days be previewed again, with this cutoff, never one
-    /// read from the wall clock.
-    pub(super) partial_reduction: Mutex<Option<(u16, i64, u64)>>,
+    /// it saved, the cutoff and the newest id frozen at its preview, and the
+    /// generation it left behind (PR 10b; any later operation advances it).
+    /// Only this lets the same days be previewed again, with this cutoff and
+    /// not past this id, never a cutoff read from the wall clock.
+    pub(super) partial_reduction: Mutex<Option<(u16, i64, i64, u64)>>,
     /// The wall clock against a steady one since this gate started.
     pub(super) clock: super::control_clock::ClockAnchor,
 }

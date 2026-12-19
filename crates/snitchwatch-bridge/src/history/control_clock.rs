@@ -31,6 +31,17 @@ fn boot_ms() -> Option<i64> {
     Some((seconds * 1000.0) as i64)
 }
 
+/// The most a slewing clock is allowed to have run off by, whatever the
+/// uptime: a long-running bridge must not drift into a tolerance of tens of
+/// minutes (0.1% of 30 days is 43).
+const CLOCK_SLEW_CAP_MS: i64 = 3 * 60_000;
+
+/// What the wall clock may differ from the steady one by after `elapsed_ms`:
+/// the writer's jump threshold, plus the slew a long uptime allows.
+pub(super) fn tolerance_ms(elapsed_ms: i64) -> i64 {
+    CLOCK_JUMP_THRESHOLD_MS + (elapsed_ms / 1000).min(CLOCK_SLEW_CAP_MS)
+}
+
 impl ClockAnchor {
     pub(super) fn new() -> Self {
         Self {
@@ -51,7 +62,7 @@ impl ClockAnchor {
 
     /// Whether the wall clock `wall_ms` still agrees with the steady one.
     /// The tolerance is the writer's jump threshold, plus the 0.1% by which
-    /// a slewing clock may run off over a long uptime.
+    /// a slewing clock may run off over a long uptime, capped at a few minutes.
     pub(super) fn check(&self, wall_ms: i64) -> Result<(), Refused> {
         #[cfg(test)]
         let wall_ms = wall_ms + self.stepped_ms.load(std::sync::atomic::Ordering::SeqCst);
@@ -60,7 +71,7 @@ impl ClockAnchor {
             _ => i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX),
         };
         let drift = (wall_ms.saturating_sub(self.wall_ms)).saturating_sub(elapsed);
-        if drift.unsigned_abs() <= (CLOCK_JUMP_THRESHOLD_MS + elapsed / 1000) as u64 {
+        if drift.unsigned_abs() <= tolerance_ms(elapsed).max(0) as u64 {
             return Ok(());
         }
         Err(Refused::Unavailable(

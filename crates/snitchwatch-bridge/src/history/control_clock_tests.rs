@@ -2,7 +2,7 @@
 //! choose what a retention reduction removes.
 
 use super::control::{Limits, Refused};
-use super::control_clock::ClockAnchor;
+use super::control_clock::{tolerance_ms, ClockAnchor};
 use super::control_scoped_tests::{old_and_new, rows, saved};
 use super::control_tests::gate_rig;
 use super::control_wire::now_ms;
@@ -51,4 +51,16 @@ fn a_clock_stepped_forward_cannot_make_a_retention_preview_name_history_old() {
     // Put right, the same preview answers.
     rig.gate.0.clock.step_for_test(0);
     assert_eq!(client.preview_retention(7).unwrap().count, 40);
+}
+
+#[test]
+fn the_slew_allowance_does_not_grow_with_uptime_past_a_few_minutes() {
+    assert_eq!(tolerance_ms(0), 60_000, "the writer's jump threshold");
+    for days in [1, 30, 365] {
+        let tolerance = tolerance_ms(days * DAY_MS);
+        assert!(
+            (60_000..=5 * 60_000).contains(&tolerance),
+            "{days} days of uptime allow {tolerance} ms"
+        );
+    }
 }
