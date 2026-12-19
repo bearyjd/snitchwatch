@@ -109,6 +109,34 @@ Kirigami.ScrollablePage {
         return notes.join(" ");
     }
 
+    // The retention values the bridge accepts, never offered below the current
+    // one: shortening needs eviction, which the bridge does not do yet.
+    readonly property var retentionChoices: status
+        ? [7, 30, 90].filter(days => days >= status.retentionDays).map(days => ({
+            label: days + " days" + (days === status.retentionDays ? " (current)" : ""),
+            value: days
+        })) : []
+
+    function sizeText(bytes) {
+        if (!Number.isFinite(bytes))
+            return "an unknown size";
+        return bytes < 1048576 ? Math.max(1, Math.round(bytes / 1024)) + " KiB"
+            : (bytes / 1048576).toFixed(1) + " MiB";
+    }
+
+    function clearText(preview) {
+        if (!preview)
+            return "";
+        const count = Number(preview.count);
+        const range = Number.isFinite(preview.fromMs) && Number.isFinite(preview.toMs)
+            ? " recorded between " + when(preview.fromMs) + " and " + when(preview.toMs) : "";
+        return "This removes " + count + (count === 1 ? " event" : " events") + range
+            + ", about " + sizeText(preview.approxBytes) + " on disk. "
+            + (preview.leftover ? "The count also includes remains of an earlier removal that are still on disk. " : "")
+            + "Events recorded after this preview are kept. Recording and its settings stay as they are; "
+            + "Delete history removes the store and turns recording off.";
+    }
+
     function when(value) {
         return Number.isFinite(value) ? new Date(value).toLocaleString() : "Unknown time";
     }
@@ -121,6 +149,7 @@ Kirigami.ScrollablePage {
             resetSearch();
             consent.close();
             deleteDialog.close();
+            clearDialog.close();
         }
     }
 
@@ -131,6 +160,7 @@ Kirigami.ScrollablePage {
             if (!page.controller.available) {
                 consent.close();
                 deleteDialog.close();
+                clearDialog.close();
             }
         }
     }
@@ -157,6 +187,13 @@ Kirigami.ScrollablePage {
             objectName: "historyUnavailable"
             visible: !page.controller.available
             text: "Connection history is unavailable on this bridge."
+        }
+
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            objectName: "historyControlUnavailable"
+            visible: page.controller.available && !page.controller.controlAvailable
+            text: "Clearing history and changing its retention are unavailable: this bridge does not offer history controls."
         }
 
         Kirigami.InlineMessage {
@@ -225,10 +262,64 @@ Kirigami.ScrollablePage {
             }
 
             GuardedButton {
+                objectName: "historyClear"
+                text: "Clear history…"
+                visible: page.controller.available && page.controller.controlAvailable
+                enabled: !page.controller.busy && page.status !== null
+                onClicked: page.controller.previewClear()
+            }
+
+            GuardedButton {
                 text: "Delete history…"
                 visible: page.controller.available
                 enabled: !page.controller.busy && page.status !== null
                 onClicked: page.controller.previewDelete()
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            // Settings exist only once consent is recorded; before that (or after a
+            // delete) the bridge has nothing to adjust.
+            visible: page.controller.available && page.controller.controlAvailable
+                && Boolean(page.status && page.status.consent)
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Controls.Label {
+                    text: "Keep history for"
+                    textFormat: Text.PlainText
+                }
+
+                Controls.ComboBox {
+                    id: retention
+                    objectName: "historyRetention"
+                    Accessible.name: "Keep history for"
+                    textRole: "label"
+                    valueRole: "value"
+                    model: page.retentionChoices
+                    onModelChanged: currentIndex = 0
+                }
+
+                GuardedButton {
+                    objectName: "historyRetentionApply"
+                    text: "Apply"
+                    enabled: !page.controller.busy && page.status !== null
+                        && retention.currentIndex >= 0
+                        && retention.currentValue > page.status.retentionDays
+                    onClicked: page.controller.setRetention(retention.currentValue)
+                }
+            }
+
+            Controls.Label {
+                Layout.fillWidth: true
+                objectName: "historyRetentionReduce"
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: "Shorter retention is not available yet: removing only the oldest history "
+                    + "needs the bridge to evict it safely, which this bridge does not do. "
+                    + "Clear history removes everything now."
             }
         }
 
@@ -523,6 +614,49 @@ Kirigami.ScrollablePage {
             textFormat: Text.PlainText
             text: "Previewed rows: " + (page.deletion ? page.deletion.count : 0)
                 + ". Deleting also turns recording off."
+        }
+    }
+
+    property var clearing: controller.clearJson ? JSON.parse(controller.clearJson) : null
+    onClearingChanged: {
+        if (clearing)
+            clearDialog.open();
+        else
+            clearDialog.close();
+    }
+
+    Controls.Dialog {
+        id: clearDialog
+        objectName: "historyClearDialog"
+        title: "Clear connection history?"
+        modal: true
+        parent: Controls.Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(parent ? parent.width - 2 * Kirigami.Units.largeSpacing : 480, 520)
+        onRejected: page.controller.cancelClear()
+        footer: Controls.DialogButtonBox {
+            GuardedButton {
+                objectName: "historyClearCancel"
+                text: "Cancel"
+                onClicked: clearDialog.reject()
+            }
+            GuardedButton {
+                objectName: "historyClearConfirm"
+                text: "Clear history"
+                enabled: page.controller.available && page.controller.controlAvailable && !page.controller.busy
+                onClicked: {
+                    clearDialog.accept();
+                    page.controller.confirmClear();
+                }
+            }
+        }
+
+        Controls.Label {
+            objectName: "historyClearText"
+            width: parent.width
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: page.clearText(page.clearing)
         }
     }
 }

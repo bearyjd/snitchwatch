@@ -63,6 +63,8 @@ struct ConnectionState {
     curated_broad_opt_in: bool,
     analysis_export: bool,
     history: bool,
+    /// `bridge_capabilities::HISTORY_CONTROL_V1`: preview, clear, delete.
+    history_control: bool,
     /// `bridge_capabilities::DAEMON_POLICY_V1` and its latest `DaemonPolicy`.
     daemon_policy: daemon_policy::SessionPolicy,
     /// This session's waiting prompts, for desktop notifications.
@@ -99,6 +101,12 @@ impl BridgeHandles {
     pub fn history_session(&self) -> Option<u64> {
         let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
         (state.connected && state.history).then_some(state.connection_id)
+    }
+
+    /// The live session only when its bridge advertised history controls.
+    pub fn history_control_session(&self) -> Option<u64> {
+        let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
+        (state.connected && state.history_control).then_some(state.connection_id)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ReceivedServerMessage> {
@@ -460,6 +468,8 @@ async fn connect_and_relay(
         state.analysis_export =
             advertised(snitchwatch_bridge::bridge_capabilities::AI_CACHE_SUMMARY_EXPORT_V1);
         state.history = advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_V1);
+        state.history_control =
+            advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_CONTROL_V1);
     }
     let policy_v1 = advertised(snitchwatch_bridge::bridge_capabilities::DAEMON_POLICY_V1);
     daemon_policy::mark_advertised(connection, connection_id, policy_v1);
@@ -574,6 +584,7 @@ fn mark_connected_with(
     state.curated_broad_opt_in = false;
     state.analysis_export = false;
     state.history = false;
+    state.history_control = false;
     state.daemon_policy = Default::default();
     state.pending_rows.clear();
     link_wake::bump();
@@ -628,6 +639,7 @@ fn disconnect_and_discard(
         state.curated_broad_opt_in = false;
         state.analysis_export = false;
         state.history = false;
+        state.history_control = false;
         state.daemon_policy = Default::default();
         state.pending_rows.clear();
         link_wake::bump();
