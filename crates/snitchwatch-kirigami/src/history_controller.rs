@@ -11,6 +11,7 @@ use snitchwatch_bridge::ws_messages::{ClientMessage, ServerMessage, HISTORY_CONS
 use tokio::sync::broadcast;
 
 use crate::bridge_runtime::ReceivedServerMessage;
+use crate::history_clear::{clear_result, retention_request, Op, Previews, Purpose};
 
 const PAGE_SIZE: usize = 50;
 const NEWER_LIMIT: usize = 32;
@@ -37,6 +38,8 @@ pub mod qobject {
         #[qproperty(QString, page_json, cxx_name = "pageJson")]
         #[qproperty(QString, evidence_json, cxx_name = "evidenceJson")]
         #[qproperty(QString, delete_json, cxx_name = "deleteJson")]
+        #[qproperty(bool, control_available, cxx_name = "controlAvailable")]
+        #[qproperty(QString, clear_json, cxx_name = "clearJson")]
         #[qproperty(QString, notice)]
         type HistoryController = super::HistoryControllerRust;
 
@@ -64,6 +67,18 @@ pub mod qobject {
         #[cxx_name = "cancelDelete"]
         fn cancel_delete(self: Pin<&mut HistoryController>);
         #[qinvokable]
+        #[cxx_name = "previewClear"]
+        fn preview_clear(self: Pin<&mut HistoryController>);
+        #[qinvokable]
+        #[cxx_name = "confirmClear"]
+        fn confirm_clear(self: Pin<&mut HistoryController>);
+        #[qinvokable]
+        #[cxx_name = "cancelClear"]
+        fn cancel_clear(self: Pin<&mut HistoryController>);
+        #[qinvokable]
+        #[cxx_name = "setRetention"]
+        fn raise_retention(self: Pin<&mut HistoryController>, days: i32);
+        #[qinvokable]
         fn evidence(self: Pin<&mut HistoryController>, row: i32);
         #[qinvokable]
         fn suspend(self: Pin<&mut HistoryController>);
@@ -81,6 +96,8 @@ pub struct HistoryControllerRust {
     status_json: QString,
     page_json: QString,
     delete_json: QString,
+    control_available: bool,
+    clear_json: QString,
     evidence_json: QString,
     event_keys: Vec<Value>,
     notice: QString,
@@ -88,10 +105,14 @@ pub struct HistoryControllerRust {
     feed_started: bool,
     session: Option<u64>,
     pending: Option<(String, Instant)>,
+    pending_op: Op,
+    previews: Previews,
+    /// Shown once the status reply that follows a change has arrived: asking
+    /// for the status clears the notice.
+    held_notice: Option<String>,
     cursor: Option<Value>,
     older_cursor: Option<Value>,
     newer_cursors: Vec<Option<Value>>,
-    delete_token: Option<Value>,
     generation: Option<String>,
     refresh_needed: bool,
 }
@@ -177,7 +198,7 @@ impl qobject::HistoryController {
         this.refresh_needed = true;
         self.as_mut().set_status_json(QString::default());
         self.as_mut().clear_pages();
-        self.cancel_delete();
+        self.discard_previews();
     }
 
     fn suspend(mut self: Pin<&mut Self>) {
@@ -185,6 +206,8 @@ impl qobject::HistoryController {
         this.active = false;
         this.session = None;
         this.pending = None;
+        this.pending_op = Op::Other;
+        this.held_notice = None;
         this.generation = None;
         this.refresh_needed = false;
         self.as_mut().set_available(false);
@@ -192,26 +215,35 @@ impl qobject::HistoryController {
         self.as_mut().set_status_json(QString::default());
         self.as_mut().set_notice(QString::default());
         self.as_mut().clear_pages();
-        self.cancel_delete();
+        self.as_mut().set_control_available(false);
+        self.discard_previews();
     }
 
     fn poll(mut self: Pin<&mut Self>) {
         if !self.active {
             return;
         }
-        let session = crate::bridge_runtime::handles().and_then(|h| h.history_session());
+        let handles = crate::bridge_runtime::handles();
+        let session = handles.as_ref().and_then(|h| h.history_session());
         if self.session != session {
             let mut this = self.as_mut().rust_mut();
             this.session = session;
             this.pending = None;
+            this.pending_op = Op::Other;
+            this.held_notice = None;
             this.generation = None;
             this.refresh_needed = false;
             self.as_mut().set_busy(false);
             self.as_mut().set_available(session.is_some());
+            // Capabilities belong to the session: Clear and retention need
+            // the bridge to have advertised `historyControlV1` on this one.
+            let control = session.is_some()
+                && handles.as_ref().and_then(|h| h.history_control_session()) == session;
+            self.as_mut().set_control_available(control);
             self.as_mut().set_status_json(QString::default());
             self.as_mut().set_notice(QString::default());
             self.as_mut().clear_pages();
-            self.as_mut().cancel_delete();
+            self.as_mut().discard_previews();
             if session.is_some() {
                 self.as_mut().refresh();
             }
@@ -220,7 +252,10 @@ impl qobject::HistoryController {
             .as_ref()
             .is_some_and(|(_, time)| time.elapsed() > Duration::from_secs(15))
         {
-            self.as_mut().rust_mut().pending = None;
+            let mut this = self.as_mut().rust_mut();
+            this.pending = None;
+            this.pending_op = Op::Other;
+            this.held_notice = None;
             self.as_mut().set_busy(false);
             self.as_mut().set_notice(QString::from(
                 "The bridge did not confirm the request. Refresh to check its current state.",
@@ -231,7 +266,11 @@ impl qobject::HistoryController {
         }
     }
 
-    fn send(mut self: Pin<&mut Self>, mut wire: Value) -> bool {
+    fn send(self: Pin<&mut Self>, wire: Value) -> bool {
+        self.send_op(wire, Op::Other)
+    }
+
+    fn send_op(mut self: Pin<&mut Self>, mut wire: Value, op: Op) -> bool {
         if !self.active || self.busy {
             return false;
         }
@@ -249,7 +288,9 @@ impl qobject::HistoryController {
         let sent = serde_json::from_value::<ClientMessage>(wire)
             .is_ok_and(|msg| handles.try_send_for_session(session, msg).is_ok());
         if sent {
-            self.as_mut().rust_mut().pending = Some((id, Instant::now()));
+            let mut this = self.as_mut().rust_mut();
+            this.pending = Some((id, Instant::now()));
+            this.pending_op = op;
             self.as_mut().set_notice(QString::default());
             self.set_busy(true);
         } else {
@@ -260,12 +301,18 @@ impl qobject::HistoryController {
         sent
     }
 
-    fn refresh(mut self: Pin<&mut Self>) {
-        if self.as_mut().send(json!({"action": "historyStatus"})) {
+    fn refresh(self: Pin<&mut Self>) {
+        self.request_status();
+    }
+
+    fn request_status(mut self: Pin<&mut Self>) -> bool {
+        let sent = self.as_mut().send(json!({"action": "historyStatus"}));
+        if sent {
             self.as_mut().rust_mut().refresh_needed = false;
             self.as_mut().clear_pages();
-            self.cancel_delete();
+            self.discard_previews();
         }
+        sent
     }
 
     fn query(mut self: Pin<&mut Self>, cursor: Option<Value>) -> bool {
@@ -318,12 +365,15 @@ impl qobject::HistoryController {
     }
 
     fn preview_delete(mut self: Pin<&mut Self>) {
-        self.as_mut().cancel_delete();
-        self.as_mut().send(json!({"action": "historyPreview"}));
+        self.as_mut().discard_previews();
+        self.as_mut().send_op(
+            json!({"action": "historyPreview"}),
+            Op::Preview(Purpose::Delete),
+        );
     }
 
     fn confirm_delete(mut self: Pin<&mut Self>) {
-        let token = self.as_mut().rust_mut().delete_token.take();
+        let token = self.as_mut().rust_mut().previews.take(Purpose::Delete);
         self.as_mut().set_delete_json(QString::default());
         if let Some(token) = token {
             self.as_mut()
@@ -332,8 +382,72 @@ impl qobject::HistoryController {
     }
 
     fn cancel_delete(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().delete_token = None;
+        self.as_mut()
+            .rust_mut()
+            .previews
+            .discard_for(Purpose::Delete);
         self.set_delete_json(QString::default());
+    }
+
+    fn discard_previews(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().previews.discard();
+        self.as_mut().set_delete_json(QString::default());
+        self.set_clear_json(QString::default());
+    }
+
+    fn preview_clear(mut self: Pin<&mut Self>) {
+        self.as_mut().discard_previews();
+        if !self.control_available {
+            self.set_notice(QString::from(
+                "This bridge does not offer history controls. Nothing was cleared.",
+            ));
+            return;
+        }
+        self.send_op(
+            json!({"action": "historyPreview"}),
+            Op::Preview(Purpose::Clear),
+        );
+    }
+
+    /// Sends `historyClear` only for the token of a live Clear preview, once.
+    fn confirm_clear(mut self: Pin<&mut Self>) {
+        let token = self.as_mut().rust_mut().previews.take(Purpose::Clear);
+        self.as_mut().set_clear_json(QString::default());
+        let sent = token.is_some_and(|token| {
+            self.as_mut()
+                .send_op(json!({"action": "historyClear", "token": token}), Op::Clear)
+        });
+        if !sent {
+            self.set_notice(QString::from(
+                "Nothing was cleared: there was no live preview to confirm, or the request could not be sent. Preview again.",
+            ));
+        }
+    }
+
+    fn cancel_clear(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .previews
+            .discard_for(Purpose::Clear);
+        self.set_clear_json(QString::default());
+    }
+
+    fn raise_retention(self: Pin<&mut Self>, days: i32) {
+        let status =
+            serde_json::from_str::<Value>(&self.status_json.to_string()).unwrap_or(Value::Null);
+        if !self.control_available {
+            self.set_notice(QString::from(
+                "This bridge does not offer history controls. Retention was not changed.",
+            ));
+            return;
+        }
+        match retention_request(&status, days) {
+            Ok(wire) => {
+                let days = days as u16;
+                self.send_op(wire, Op::Retention(days));
+            }
+            Err(why) => self.set_notice(QString::from(why)),
+        }
     }
 
     fn evidence(mut self: Pin<&mut Self>, row: i32) {
@@ -368,8 +482,22 @@ impl qobject::HistoryController {
         {
             return;
         }
+        let op = std::mem::take(&mut self.as_mut().rust_mut().pending_op);
         self.as_mut().rust_mut().pending = None;
         self.as_mut().set_busy(false);
+        if op == Op::Clear {
+            let result = clear_result(&reply);
+            if result.refresh && self.as_mut().request_status() {
+                self.as_mut().rust_mut().held_notice = Some(result.notice);
+            } else {
+                self.set_notice(QString::from(result.notice));
+            }
+            return;
+        }
+        if let (Op::Retention(days), Some("updated")) = (op, reply["outcome"].as_str()) {
+            self.as_mut().rust_mut().held_notice =
+                Some(format!("History retention raised to {days} days."));
+        }
         match reply["outcome"].as_str() {
             Some("status" | "updated") if reply["status"].is_object() => {
                 let status = &reply["status"];
@@ -380,7 +508,11 @@ impl qobject::HistoryController {
                 self.as_mut()
                     .set_status_json(QString::from(status.to_string()));
                 if status["enabled"] == true {
-                    self.query(None);
+                    self.as_mut().query(None);
+                }
+                let held = self.as_mut().rust_mut().held_notice.take();
+                if let Some(held) = held {
+                    self.set_notice(QString::from(held));
                 }
             }
             Some("page")
@@ -407,24 +539,59 @@ impl qobject::HistoryController {
             {
                 self.set_evidence_json(QString::from(reply["evidence"].to_string()))
             }
-            Some("previewed") if self.generation.is_some() && reply["token"].is_string() => {
-                self.as_mut().rust_mut().delete_token = Some(reply["token"].clone());
-                self.set_delete_json(QString::from(reply.to_string()));
+            Some("previewed")
+                if self.generation.is_some()
+                    && reply["token"].is_string()
+                    && matches!(op, Op::Preview(_)) =>
+            {
+                let token = reply["token"].clone();
+                match op {
+                    Op::Preview(Purpose::Delete) => {
+                        self.as_mut()
+                            .rust_mut()
+                            .previews
+                            .hold(Purpose::Delete, token);
+                        self.set_delete_json(QString::from(reply.to_string()));
+                    }
+                    _ => {
+                        self.as_mut()
+                            .rust_mut()
+                            .previews
+                            .hold(Purpose::Clear, token);
+                        // The token stays in Rust; the page gets what it shows.
+                        let shown = json!({
+                            "count": reply["count"], "fromMs": reply["fromMs"],
+                            "toMs": reply["toMs"], "approxBytes": reply["approxBytes"],
+                            "leftover": reply["leftover"],
+                        });
+                        self.set_clear_json(QString::from(shown.to_string()));
+                    }
+                }
             }
             Some("deleted") => {
                 self.refresh();
             }
             outcome => {
                 self.as_mut().clear_pages();
+                let held = self.as_mut().rust_mut().held_notice.take();
                 let notice = match outcome {
+                    Some("retentionNeedsEviction") => "Shortening retention needs the bridge to evict old history safely, which it cannot do yet. Retention was not changed.",
                     Some("busy") => "The history service is busy. Refresh to try again.",
                     Some("staleGeneration" | "page" | "staleToken" | "changed") => "History changed. Refresh before continuing.",
                     Some("outcomeUnknown" | "incomplete" | "dataLeft" | "rollbackFailed") => "The bridge could not confirm complete removal. Refresh to inspect the current state.",
                     Some("off") => "History recording is off.",
                     _ => "The bridge could not complete the history request.",
                 };
-                self.set_notice(QString::from(notice));
+                // A failed status check must not hide what the change did.
+                self.set_notice(QString::from(match held {
+                    Some(held) => format!("{held} {notice}"),
+                    None => notice.to_owned(),
+                }));
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "history_controller/tests.rs"]
+mod tests;

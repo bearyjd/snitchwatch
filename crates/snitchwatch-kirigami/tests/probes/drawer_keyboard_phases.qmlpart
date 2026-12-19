@@ -176,8 +176,16 @@
                              "the review page has rows; its first control is no longer the length ComboBox");
             // On the page's expected first control once it is available.
             if (entry.loadingFocus && probe.label(f) === entry.loadingFocus) {
-                probe.waitFor(() => !page.controller.busy, "Live firewall load to finish");
-                probe.tabUntil(item => probe.label(item) === entry.first, 8);
+                // With no firewalld the page refreshes itself again ~300 ms after
+                // it opens (the watcher's first failure queues one) and every few
+                // seconds after. Each refresh briefly disables the scope buttons,
+                // and a Tab that runs then passes over 'Live'. Wait for the page
+                // to be idle and retry on the observable outcome: focus on the
+                // expected control. Bounded; the expectation below still decides.
+                for (let attempt = 0; attempt < 5 && probe.label(probe.focused()) !== entry.first; ++attempt) {
+                    probe.waitFor(() => !page.controller.busy, "Live firewall load to finish");
+                    probe.tabUntil(item => probe.label(item) === entry.first, 8);
+                }
             }
             const firstControl = probe.label(probe.focused());
             probe.expect(firstControl === entry.first,
