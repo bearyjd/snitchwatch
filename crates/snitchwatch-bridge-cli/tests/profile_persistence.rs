@@ -37,6 +37,7 @@ fn options(storage: Storage) -> RunOptions {
     RunOptions {
         storage,
         blocklist_fetcher: None,
+        threat_feed_fetcher: None,
         mode: BridgeMode::User,
     }
 }

@@ -76,6 +76,8 @@ pub struct RunningBridge {
     /// the gRPC service and the watchdog do not carry the lock.
     #[allow(dead_code)]
     pub(crate) history_gate: Option<snitchwatch_bridge::history::control::ControlGate>,
+    /// The threat feed refresh loop (opt-in; idle until the owner enables it).
+    pub(crate) threat_feed_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl RunningBridge {
@@ -115,6 +117,9 @@ impl RunningBridge {
         self.pause_clear_handle.abort();
         self.blocklist_tasks.abort();
         self.curated_handle.abort();
+        if let Some(task) = &self.threat_feed_task {
+            task.abort();
+        }
         self.curated.save_now();
         for task in &self.profile_tasks {
             task.abort();

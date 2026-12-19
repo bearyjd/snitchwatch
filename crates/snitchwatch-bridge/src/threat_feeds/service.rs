@@ -92,6 +92,10 @@ fn reason_for(error: &ParseError) -> &'static str {
     }
 }
 
+/// The choice or the saved lists could not be written or removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateError;
+
 impl ThreatFeeds {
     pub fn new(fetcher: Arc<dyn ThreatFeedFetch>, store: Option<Store>) -> Arc<Self> {
         Self::with_clock(fetcher, store, system_clock())
@@ -191,7 +195,7 @@ impl ThreatFeeds {
         });
     }
 
-    pub async fn enable(&self) -> Result<(), ()> {
+    pub async fn enable(&self) -> Result<(), StateError> {
         if self.is_enabled() {
             return Ok(());
         }
@@ -204,7 +208,7 @@ impl ThreatFeeds {
             let saved = tokio::task::spawn_blocking(move || store.save_consent(&consent)).await;
             if !matches!(saved, Ok(Ok(()))) {
                 warn!("threat feeds: could not save the choice; staying off");
-                return Err(());
+                return Err(StateError);
             }
         }
         {
@@ -219,7 +223,7 @@ impl ThreatFeeds {
 
     /// Off, in memory first: lists, matcher and findings are dropped. `Err`
     /// when the saved files could not all be removed.
-    pub async fn disable(&self) -> Result<(), ()> {
+    pub async fn disable(&self) -> Result<(), StateError> {
         {
             let mut inner = self.lock();
             inner.enabled = false;
@@ -236,7 +240,7 @@ impl ThreatFeeds {
             Ok(Ok(())) => Ok(()),
             _ => {
                 warn!("threat feeds: could not remove the saved files");
-                Err(())
+                Err(StateError)
             }
         }
     }
@@ -344,7 +348,7 @@ impl ThreatFeeds {
                     Ok(()) => ThreatFeedsOutcome::Status {
                         status: self.status(),
                     },
-                    Err(()) => ThreatFeedsOutcome::Failed,
+                    Err(StateError) => ThreatFeedsOutcome::Failed,
                 },
             ),
             ClientMessage::ThreatFeedsDisable { request_id } => (
@@ -353,7 +357,7 @@ impl ThreatFeeds {
                     Ok(()) => ThreatFeedsOutcome::Status {
                         status: self.status(),
                     },
-                    Err(()) => ThreatFeedsOutcome::Failed,
+                    Err(StateError) => ThreatFeedsOutcome::Failed,
                 },
             ),
             ClientMessage::ThreatFeedsFindings { request_id } => (

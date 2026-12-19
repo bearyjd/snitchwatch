@@ -122,6 +122,9 @@ pub struct RunOptions {
     /// Tests only. `None` means the production https fetcher; `main.rs`
     /// never sets this.
     pub blocklist_fetcher: Option<Arc<dyn BlocklistFetch>>,
+    /// Tests only, like `blocklist_fetcher`: `None` means the production
+    /// https fetcher for the threat feeds. Tests never reach the network.
+    pub threat_feed_fetcher: Option<Arc<dyn snitchwatch_bridge::threat_feeds::fetch::ThreatFeedFetch>>,
     /// Which bridge this is. Only [`BridgeMode::System`] installs
     /// blocklist rules; only `run_system` (and tests) pass it.
     pub mode: BridgeMode,
@@ -134,6 +137,7 @@ impl RunOptions {
         Self {
             storage: Storage::Ephemeral(EphemeralReason::InProcess),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::User,
         }
     }

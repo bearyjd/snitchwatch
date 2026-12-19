@@ -39,6 +39,7 @@ async fn start_on(state: &Path, mode: BridgeMode) -> Bridge {
         RunOptions {
             storage: Storage::Persistent(state.canonicalize().unwrap()),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode,
         },
     )

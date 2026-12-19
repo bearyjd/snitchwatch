@@ -191,6 +191,7 @@ pub async fn run_system(listeners: activation::ActivatedListeners) -> Result<Run
         RunOptions {
             storage: resolve_storage(BridgeMode::System),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::System,
         },
         ANSWER_TIMEOUT,
@@ -226,13 +227,31 @@ fn history_gate(options: &RunOptions) -> Option<snitchwatch_bridge::history::con
     ))
 }
 
+/// The opt-in threat feed service. Only with a state folder, where the
+/// owner's choice and the downloaded lists are kept: without one it would
+/// forget the choice on every start, so the bridge doesn't offer it (and
+/// doesn't advertise `threatFeedsV1`).
+fn threat_feeds(
+    options: &mut RunOptions,
+) -> Option<Arc<snitchwatch_bridge::threat_feeds::service::ThreatFeeds>> {
+    use snitchwatch_bridge::threat_feeds::{fetch::HttpsFeedFetcher, service::ThreatFeeds, store::Store};
+    let Storage::Persistent(dir) = &options.storage else {
+        return None;
+    };
+    let fetcher = options
+        .threat_feed_fetcher
+        .take()
+        .unwrap_or_else(|| Arc::new(HttpsFeedFetcher::new()));
+    Some(ThreatFeeds::new(fetcher, Some(Store::new(dir))))
+}
+
 async fn run_with_incoming<I, IO>(
     config: BridgeConfig,
     grpc_endpoint: GrpcEndpoint,
     incoming: I,
     activated_ws: Option<UnixListener>,
     system_token_path: Option<PathBuf>,
-    options: RunOptions,
+    mut options: RunOptions,
     answer_timeout: std::time::Duration,
 ) -> Result<RunningBridge>
 where
@@ -295,6 +314,11 @@ where
     let recorder = gate.as_ref().map(|gate| gate.slot());
     let ui_service_inner = match recorder.clone() {
         Some(slot) => ui_service_inner.with_history_slot(slot),
+        None => ui_service_inner,
+    };
+    let threat_feeds = threat_feeds(&mut options);
+    let ui_service_inner = match threat_feeds.clone() {
+        Some(service) => ui_service_inner.with_threat_feeds(service),
         None => ui_service_inner,
     };
     // Taken before the gRPC server starts, so no rules snapshot is missed.
@@ -388,7 +412,8 @@ where
     };
     let ws_server = WsServer::new(config.ws_socket_path.clone(), token.clone(), ws_handles)
         .with_history_control(gate.clone())
-        .with_history_rules(ui_service_inner.rules_handle());
+        .with_history_rules(ui_service_inner.rules_handle())
+        .with_threat_feeds(threat_feeds.clone());
     let ws_listener = match activated_ws {
         Some(listener) => listener,
         None => ws_server
@@ -405,6 +430,9 @@ where
         Some(rules_synced),
     );
     let curated_handle = curated.spawn(curated_synced);
+    // After the last fallible step, like the blocklist tasks: idle until the
+    // owner enables it, then a jittered refresh about every six hours.
+    let threat_feed_task = threat_feeds.map(|service| tokio::spawn(service.run()));
     let (ws_shutdown_tx, ws_shutdown_rx) = oneshot::channel::<()>();
 
     tokio::spawn(async move {
@@ -754,6 +782,7 @@ where
         rule_hits_ticker,
         curated_handle,
         curated,
+        threat_feed_task,
         history_gate: gate,
     })
 }

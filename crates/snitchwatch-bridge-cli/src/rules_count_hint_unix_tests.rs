@@ -48,6 +48,7 @@ async fn start(dir: &std::path::Path, names: &[&str]) -> (RunningBridge, Pinger)
         RunOptions {
             storage: Storage::Ephemeral(EphemeralReason::NotConfigured),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::System,
         },
         ANSWER_TIMEOUT,

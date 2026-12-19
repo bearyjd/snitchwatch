@@ -16,10 +16,12 @@ pub const FEODO_BODY: &str = "# Feodo\n50.16.16.211\n198.51.100.7\n";
 pub const DROP4_BODY: &str = "{\"cidr\":\"1.10.16.0/20\",\"sblid\":\"SBL1\",\"rir\":\"apnic\"}\n{\"type\":\"metadata\",\"records\":1}\n";
 pub const DROP6_BODY: &str = "{\"cidr\":\"2001:db8::/32\",\"sblid\":\"SBL2\",\"rir\":\"ripencc\"}\n";
 
+type Reply = Result<Vec<u8>, String>;
+
 #[derive(Default)]
 pub struct FakeFetcher {
-    script: Mutex<HashMap<String, VecDeque<Result<Vec<u8>, String>>>>,
-    last: Mutex<HashMap<String, Result<Vec<u8>, String>>>,
+    script: Mutex<HashMap<String, VecDeque<Reply>>>,
+    last: Mutex<HashMap<String, Reply>>,
     calls: Mutex<Vec<String>>,
 }
 

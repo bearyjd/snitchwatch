@@ -101,6 +101,7 @@ async fn the_system_socket_peers_share_one_key() {
         RunOptions {
             storage: Storage::Ephemeral(EphemeralReason::NotConfigured),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::System,
         },
         ANSWER_TIMEOUT,

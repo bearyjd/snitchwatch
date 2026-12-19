@@ -374,6 +374,7 @@ async fn resend_daemon_policy(
 }
 
 /// [`pump_with_threat_feeds`] for a bridge without the threat feed service.
+#[cfg(test)]
 async fn pump_authenticated<S, R>(
     sender: S,
     receiver: R,

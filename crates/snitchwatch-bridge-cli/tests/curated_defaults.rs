@@ -257,6 +257,7 @@ async fn unreadable_choices_leave_the_firewall_as_it_is() {
         RunOptions {
             storage: Storage::Persistent(state.clone()),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::System,
         },
     )

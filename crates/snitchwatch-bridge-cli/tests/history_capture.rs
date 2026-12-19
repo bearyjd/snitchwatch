@@ -89,6 +89,7 @@ async fn boot_enabled() -> Boot {
         RunOptions {
             storage: Storage::Persistent(root),
             blocklist_fetcher: None,
+            threat_feed_fetcher: None,
             mode: BridgeMode::User,
         },
     )

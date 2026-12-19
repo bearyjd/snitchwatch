@@ -88,7 +88,7 @@ impl Ring {
     /// Most recently seen first.
     pub fn snapshot(&self) -> Vec<Finding> {
         let mut all: Vec<Finding> = self.items.iter().cloned().collect();
-        all.sort_by(|a, b| (b.last_seen_ms, b.id).cmp(&(a.last_seen_ms, a.id)));
+        all.sort_by_key(|f| std::cmp::Reverse((f.last_seen_ms, f.id)));
         all
     }
 
