@@ -27,6 +27,7 @@ use std::path::{Component, Path, PathBuf};
 use snitchwatch_proto::protocol::{Action, Notification, Rule};
 
 use super::{DaemonCommands, Delivery, PendingReply, SendError};
+use crate::corr::Corr;
 use crate::blocklists::list_dir::{IdComponent, ListDir, LISTS_DIR_NAME};
 use crate::blocklists::materializer::{list_rule_name, materialize_list_rule, ListKind};
 use crate::rule_name::{
@@ -166,9 +167,13 @@ impl DaemonCommands {
     /// Send a blocklist rule command. The only path a `lists` operator or a
     /// blocklist rule name may take to the daemon; see the module doc.
     /// No install is sent before [`pin_blocklist_root`](Self::pin_blocklist_root).
-    pub fn send_blocklist(&self, command: BlocklistCommand) -> Result<PendingReply, SendError> {
+    pub fn send_blocklist(
+        &self,
+        command: BlocklistCommand,
+        corr: &Corr,
+    ) -> Result<PendingReply, SendError> {
         command.check(self.blocklist_root.get().map(PathBuf::as_path))?;
-        self.dispatch(command.notification)
+        self.dispatch(command.notification, corr)
     }
 
     /// Send the delete of a blocklist rule that was read from the daemon's
@@ -180,12 +185,13 @@ impl DaemonCommands {
     pub fn send_leftover_delete(
         &self,
         command: BlocklistCommand,
+        corr: &Corr,
     ) -> Result<PendingReply, SendError> {
         command.check(None)?;
         if command.notification.r#type != Action::DeleteRule as i32 {
             return Err(SendError::RefusedOperator);
         }
-        self.dispatch_via(command.notification, Delivery::CommittedStream)
+        self.dispatch_via(command.notification, Delivery::CommittedStream, corr)
     }
 }
 
@@ -334,7 +340,7 @@ mod tests {
         let (stream, _rx) = commands.open_stream(None);
         commands.on_reply(stream.id(), &hello());
         assert!(matches!(
-            commands.send_leftover_delete(the_delete()),
+            commands.send_leftover_delete(the_delete(), &Corr::internal("test")),
             Err(SendError::NotOnThisTransport)
         ));
     }
@@ -351,12 +357,12 @@ mod tests {
         rules.stage(None, Vec::new());
         let (first, mut first_rx) = commands.open_stream(None);
         commands.on_reply(first.id(), &hello());
-        assert!(commands.send_leftover_delete(the_delete()).is_ok());
+        assert!(commands.send_leftover_delete(the_delete(), &Corr::internal("test")).is_ok());
         assert!(first_rx.try_recv().is_ok(), "the committed stream got it");
 
         let (second, mut second_rx) = commands.open_stream(None);
         commands.on_reply(second.id(), &hello());
-        assert!(commands.send_leftover_delete(the_delete()).is_ok());
+        assert!(commands.send_leftover_delete(the_delete(), &Corr::internal("test")).is_ok());
         assert!(second_rx.try_recv().is_ok(), "the stream that holds it now");
         assert!(first_rx.try_recv().is_err());
 
@@ -364,14 +370,14 @@ mod tests {
         // same snapshot, holds the list (N1); when that one closes too, the
         // list is withdrawn and nothing is sent at all.
         drop(second);
-        assert!(commands.send_leftover_delete(the_delete()).is_ok());
+        assert!(commands.send_leftover_delete(the_delete(), &Corr::internal("test")).is_ok());
         assert!(
             first_rx.try_recv().is_ok(),
             "the stream that holds it again"
         );
         drop(first);
         assert!(matches!(
-            commands.send_leftover_delete(the_delete()),
+            commands.send_leftover_delete(the_delete(), &Corr::internal("test")),
             Err(SendError::NoDaemon)
         ));
     }
@@ -393,7 +399,7 @@ mod tests {
         let (stream, mut stream_rx) = commands.open_stream(None);
         commands.on_reply(stream.id(), &hello());
         assert!(matches!(
-            commands.send_leftover_delete(the_delete()),
+            commands.send_leftover_delete(the_delete(), &Corr::internal("test")),
             Err(SendError::NoDaemon)
         ));
         assert!(stream_rx.try_recv().is_err());
@@ -417,7 +423,7 @@ mod tests {
 
         assert!(!rules.has_list(), "the list is withdrawn");
         assert!(matches!(
-            commands.send_leftover_delete(the_delete()),
+            commands.send_leftover_delete(the_delete(), &Corr::internal("test")),
             Err(SendError::NoDaemon)
         ));
         assert!(first_rx.try_recv().is_err() && second_rx.try_recv().is_err());
@@ -427,6 +433,6 @@ mod tests {
     async fn only_a_delete_can_be_sent_that_way() {
         let (_state, _dir, install) = installed();
         let commands = commands(DaemonTransport::Unix);
-        assert!(commands.send_leftover_delete(install).is_err());
+        assert!(commands.send_leftover_delete(install, &Corr::internal("test")).is_err());
     }
 }

@@ -10,15 +10,15 @@ async fn cancel_timeout_holds_permits_until_actual_worker_exit() {
     let mut a = Peer::new();
     let b = Peer::new();
     let mut c = Peer::new();
-    service.try_route(a.request("a"));
-    service.try_route(b.request("b"));
+    service.try_route(a.request("a"), &snitchwatch_bridge::Corr::internal("test"));
+    service.try_route(b.request("b"), &snitchwatch_bridge::Corr::internal("test"));
     hooks.wait_entered(2).await;
-    service.try_route(a.request("duplicate"));
+    service.try_route(a.request("duplicate"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(a.reason(), Some(ExportError::Busy));
-    service.try_route(c.request("third"));
+    service.try_route(c.request("third"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(c.reason(), Some(ExportError::Busy));
-    service.try_route(a.cancel("a"));
-    service.try_route(c.request("after-cancel"));
+    service.try_route(a.cancel("a"), &snitchwatch_bridge::Corr::internal("test"));
+    service.try_route(c.request("after-cancel"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(c.reason(), Some(ExportError::Busy));
     hooks.deadline_gate.fire();
     let refusal = tokio::time::timeout(Duration::from_secs(1), a.replies.recv())
@@ -33,7 +33,7 @@ async fn cancel_timeout_holds_permits_until_actual_worker_exit() {
         }
     ));
     for _ in 0..100 {
-        service.try_route(c.request("flood"));
+        service.try_route(c.request("flood"), &snitchwatch_bridge::Corr::internal("test"));
         assert_eq!(c.reason(), Some(ExportError::Busy));
     }
     assert_eq!(service.inner.state.lock().unwrap().jobs.len(), 2);
@@ -50,7 +50,7 @@ async fn cancel_timeout_holds_permits_until_actual_worker_exit() {
         .is_ok());
     assert!(a.replies.try_recv().is_err(), "timeout refused twice");
     hooks.force_deadline.store(false, Ordering::Release);
-    service.try_route(c.request("after-exit"));
+    service.try_route(c.request("after-exit"), &snitchwatch_bridge::Corr::internal("test"));
     finish(&service).await;
     assert!(c.session.next_reply().await.is_some());
 }
@@ -63,10 +63,10 @@ async fn lock_wait_counts_toward_deadline_without_blocking_the_pump() {
     let mut peer = Peer::new();
     hooks.force_deadline.store(true, Ordering::Release);
     let before = std::time::Instant::now();
-    service.try_route(peer.request("locked"));
+    service.try_route(peer.request("locked"), &snitchwatch_bridge::Corr::internal("test"));
     let after = std::time::Instant::now();
     hooks.wait_entered(1).await;
-    assert!(service.try_route(ClientMessage::Undo).is_some());
+    assert!(service.try_route(ClientMessage::Undo, &snitchwatch_bridge::Corr::internal("test")).is_some());
     hooks.deadline_gate.fire();
     let refusal = tokio::time::timeout(Duration::from_secs(1), peer.replies.recv())
         .await
@@ -94,7 +94,7 @@ async fn disconnect_and_stop_invalidate_workers_and_pending_artifacts() {
     let _release = Release(hooks.clone());
     let service = AnalysisExports::with_hooks(cache(), hooks.clone());
     let peer = Peer::new();
-    service.try_route(peer.request("disconnect"));
+    service.try_route(peer.request("disconnect"), &snitchwatch_bridge::Corr::internal("test"));
     hooks.wait_entered(1).await;
     drop(peer.session.drop_guard());
     assert!(peer.session.is_closed());
@@ -102,19 +102,19 @@ async fn disconnect_and_stop_invalidate_workers_and_pending_artifacts() {
     finish(&service).await;
     assert!(peer.session.next_reply().await.is_none());
     let mut pending = Peer::new();
-    service.try_route(pending.request("pending"));
+    service.try_route(pending.request("pending"), &snitchwatch_bridge::Corr::internal("test"));
     finish(&service).await;
     let artifact = tokio::time::timeout(Duration::from_secs(1), pending.session.next_reply())
         .await
         .unwrap()
         .unwrap();
-    service.try_route(pending.request("pending-duplicate"));
+    service.try_route(pending.request("pending-duplicate"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(pending.reason(), Some(ExportError::Busy));
     service.stop();
     assert!(!artifact.is_current());
     assert!(pending.session.next_reply().await.is_none());
     let mut later = Peer::new();
-    service.try_route(later.request("stopped"));
+    service.try_route(later.request("stopped"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(later.reason(), Some(ExportError::Unavailable));
 }
 #[tokio::test]
@@ -125,15 +125,15 @@ async fn shutdown_signals_active_jobs_without_releasing_their_admission() {
     let service = AnalysisExports::with_hooks(cache(), hooks.clone());
     let a = Peer::new();
     let b = Peer::new();
-    service.try_route(a.request("a"));
-    service.try_route(b.request("b"));
+    service.try_route(a.request("a"), &snitchwatch_bridge::Corr::internal("test"));
+    service.try_route(b.request("b"), &snitchwatch_bridge::Corr::internal("test"));
     hooks.wait_entered(2).await;
     service.stop();
     assert!(a.session.is_closed() && b.session.is_closed());
     assert_eq!(service.inner.permits.available_permits(), 0);
     assert_eq!(service.inner.state.lock().unwrap().jobs.len(), 2);
     let mut later = Peer::new();
-    service.try_route(later.request("later"));
+    service.try_route(later.request("later"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(later.reason(), Some(ExportError::Unavailable));
     hooks.release();
     finish(&service).await;
@@ -149,9 +149,9 @@ async fn cancellation_interrupts_cache_wait_and_fast_flood_never_accumulates_sup
     let hooks = Arc::new(Hooks::default());
     let service = AnalysisExports::with_hooks(cache.clone(), hooks.clone());
     let mut peer = Peer::new();
-    service.try_route(peer.request("lock-cancel"));
+    service.try_route(peer.request("lock-cancel"), &snitchwatch_bridge::Corr::internal("test"));
     hooks.wait_entered(1).await;
-    service.try_route(peer.cancel("lock-cancel"));
+    service.try_route(peer.cancel("lock-cancel"), &snitchwatch_bridge::Corr::internal("test"));
     assert!(
         tokio::time::timeout(Duration::from_secs(1), finish(&service))
             .await
@@ -162,7 +162,7 @@ async fn cancellation_interrupts_cache_wait_and_fast_flood_never_accumulates_sup
     let mut peers = Vec::new();
     for n in 0..200 {
         let peer = Peer::new();
-        service.try_route(peer.request(&format!("flood-{n}")));
+        service.try_route(peer.request(&format!("flood-{n}")), &snitchwatch_bridge::Corr::internal("test"));
         assert!(service.inner.state.lock().unwrap().jobs.len() <= 2);
         peers.push(peer);
         tokio::task::yield_now().await;
@@ -181,7 +181,7 @@ async fn deadline_invalidates_an_already_published_slot_before_refusing() {
     let _release = Release(hooks.clone());
     let service = AnalysisExports::with_hooks(cache(), hooks.clone());
     let mut peer = Peer::new();
-    service.try_route(peer.request("publication-race"));
+    service.try_route(peer.request("publication-race"), &snitchwatch_bridge::Corr::internal("test"));
     let artifact = tokio::time::timeout(Duration::from_secs(1), peer.session.next_reply())
         .await
         .unwrap()
@@ -229,7 +229,7 @@ async fn same_id_cannot_replace_an_exited_worker_before_its_supervisor_is_reaped
     let _release = Release(hooks.clone());
     let service = AnalysisExports::with_hooks(cache(), hooks.clone());
     let mut peer = Peer::new();
-    service.try_route(peer.request("reused-id"));
+    service.try_route(peer.request("reused-id"), &snitchwatch_bridge::Corr::internal("test"));
     let old = tokio::time::timeout(Duration::from_secs(1), peer.session.next_reply())
         .await
         .unwrap()
@@ -252,11 +252,11 @@ async fn same_id_cannot_replace_an_exited_worker_before_its_supervisor_is_reaped
         0,
         "actual blocking worker must have exited"
     );
-    service.try_route(peer.request("reused-id"));
+    service.try_route(peer.request("reused-id"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(peer.reason(), Some(ExportError::Busy));
     // A different service registry cannot bypass the core session guard either.
     let other_service = AnalysisExports::new(cache());
-    other_service.try_route(peer.request("reused-id"));
+    other_service.try_route(peer.request("reused-id"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(peer.reason(), Some(ExportError::Busy));
     hooks.deadline_gate.fire();
     let refusal = tokio::time::timeout(Duration::from_secs(1), peer.replies.recv())
@@ -274,7 +274,7 @@ async fn same_id_cannot_replace_an_exited_worker_before_its_supervisor_is_reaped
     finish(&service).await;
     hooks.hold_reap.store(false, Ordering::Release);
     hooks.force_deadline.store(false, Ordering::Release);
-    other_service.try_route(peer.request("reused-id"));
+    other_service.try_route(peer.request("reused-id"), &snitchwatch_bridge::Corr::internal("test"));
     finish(&other_service).await;
     let replacement = tokio::time::timeout(Duration::from_secs(1), peer.session.next_reply())
         .await

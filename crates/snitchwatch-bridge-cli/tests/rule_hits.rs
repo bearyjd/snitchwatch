@@ -61,7 +61,7 @@ async fn snapshot(bridge: &RunningBridge, rx: &mut broadcast::Receiver<ServerMes
     while rx.try_recv().is_ok() {}
     bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .unwrap();
     tokio::time::timeout(WAIT, async {

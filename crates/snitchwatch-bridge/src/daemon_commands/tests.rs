@@ -1,3 +1,4 @@
+use crate::corr::Corr;
 use super::*;
 use crate::ws_messages::ServerMessage;
 use snitchwatch_proto::protocol::{Action, Operator, Rule};
@@ -107,8 +108,8 @@ fn next_set_rules(rx: &mut broadcast::Receiver<ServerMessage>) -> Option<Vec<Str
 async fn ids_start_at_one_and_increase() {
     let commands = commands(DaemonTransport::Tcp);
     let (_s1, mut rx1) = commands.open_stream(addr(1));
-    let first = commands.send(command()).unwrap();
-    let second = commands.send(command()).unwrap();
+    let first = commands.send(command(), &Corr::internal("test")).unwrap();
+    let second = commands.send(command(), &Corr::internal("test")).unwrap();
     assert_eq!(first.id(), 1, "id 0 is the daemon's HELLO");
     assert_eq!(second.id(), 2);
     assert_eq!(rx1.recv().await.unwrap().id, 1);
@@ -120,8 +121,8 @@ async fn ok_reply_resolves_only_its_own_id() {
     let commands = commands(DaemonTransport::Tcp);
     let (s1, _rx1) = commands.open_stream(addr(1));
     commands.on_reply(s1.id(), &hello());
-    let first = commands.send(command()).unwrap();
-    let second = commands.send(command()).unwrap();
+    let first = commands.send(command(), &Corr::internal("test")).unwrap();
+    let second = commands.send(command(), &Corr::internal("test")).unwrap();
 
     commands.on_reply(s1.id(), &ok(second.id()));
 
@@ -134,7 +135,7 @@ async fn error_reply_surfaces_the_daemon_text() {
     let commands = commands(DaemonTransport::Tcp);
     let (s1, _rx1) = commands.open_stream(addr(1));
     commands.on_reply(s1.id(), &hello());
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
 
     commands.on_reply(
         s1.id(),
@@ -153,12 +154,12 @@ async fn hello_makes_its_stream_current_and_bumps_stream_ready() {
     let ready = commands.stream_ready();
     assert_eq!(*ready.borrow(), 0);
     let (s1, _rx1) = commands.open_stream(None);
-    assert!(matches!(commands.send(command()), Err(SendError::NoDaemon)));
+    assert!(matches!(commands.send(command(), &Corr::internal("test")), Err(SendError::NoDaemon)));
 
     assert!(commands.on_reply(s1.id(), &hello()));
 
     assert_eq!(*ready.borrow(), 1);
-    assert!(commands.send(command()).is_ok(), "the stream is current");
+    assert!(commands.send(command(), &Corr::internal("test")).is_ok(), "the stream is current");
     assert!(!commands.on_reply(s1.id(), &ok(42)));
 }
 
@@ -170,7 +171,7 @@ async fn reply_from_a_stream_that_is_no_longer_current_is_ignored() {
     let (s2, _rx2) = commands.open_stream(addr(2));
     commands.on_reply(s1.id(), &hello());
     commands.on_reply(s2.id(), &hello());
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
 
     // S2 (current) stays silent; S1's OK must not resolve the command.
     commands.on_reply(s1.id(), &ok(pending.id()));
@@ -185,7 +186,7 @@ async fn unix_reply_must_come_from_the_stream_the_command_went_to() {
     let commands = commands(DaemonTransport::Unix);
     let (s1, _rx1) = commands.open_stream(None);
     commands.on_reply(s1.id(), &hello());
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
     let (s2, _rx2) = commands.open_stream(None);
     commands.on_reply(s2.id(), &hello());
 
@@ -204,7 +205,7 @@ async fn tcp_fans_a_command_out_to_every_open_stream() {
     commands.on_reply(s1.id(), &hello());
     commands.on_reply(s2.id(), &hello());
 
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
 
     assert_eq!(rx1.try_recv().unwrap().id, pending.id());
     assert_eq!(rx2.try_recv().unwrap().id, pending.id());
@@ -220,7 +221,7 @@ async fn user_unix_fans_a_command_out_to_every_open_stream() {
     commands.on_reply(s1.id(), &hello());
     commands.on_reply(s2.id(), &hello());
 
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
 
     assert_eq!(rx1.try_recv().unwrap().id, pending.id());
     assert_eq!(rx2.try_recv().unwrap().id, pending.id());
@@ -231,7 +232,7 @@ async fn user_unix_refuses_a_leftover_delete_like_tcp() {
     let commands = commands(DaemonTransport::UnixUser);
     assert!(matches!(
         commands.send_leftover_delete(
-            crate::daemon_commands::BlocklistCommand::delete("z00-blocklist:ads:domains").unwrap()
+            crate::daemon_commands::BlocklistCommand::delete("z00-blocklist:ads:domains").unwrap(), &Corr::internal("test")
         ),
         Err(SendError::NotOnThisTransport)
     ));
@@ -245,7 +246,7 @@ async fn unix_sends_a_command_only_to_the_current_stream() {
     commands.on_reply(s1.id(), &hello());
     commands.on_reply(s2.id(), &hello());
 
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
 
     assert_eq!(rx2.try_recv().unwrap().id, pending.id());
     assert!(
@@ -265,7 +266,7 @@ async fn tcp_fallback_new_command_reaches_the_older_stream_and_its_reply_resolve
     commands.on_reply(s2.id(), &hello());
     drop(s2);
 
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
     assert_eq!(rx1.try_recv().unwrap().id, pending.id());
     commands.on_reply(s1.id(), &ok(pending.id()));
 
@@ -284,11 +285,11 @@ async fn fallback_after_the_current_stream_closes_is_the_newest_remaining_hello(
     }
     drop(s3);
 
-    let from_oldest = commands.send(command()).unwrap();
+    let from_oldest = commands.send(command(), &Corr::internal("test")).unwrap();
     commands.on_reply(s1.id(), &ok(from_oldest.id()));
     assert_eq!(from_oldest.wait(SHORT).await, Err(CommandError::Timeout));
 
-    let from_newest = commands.send(command()).unwrap();
+    let from_newest = commands.send(command(), &Corr::internal("test")).unwrap();
     commands.on_reply(s2.id(), &ok(from_newest.id()));
     assert_eq!(from_newest.wait(LONG).await, Ok(()));
 }
@@ -300,7 +301,7 @@ async fn tcp_fallback_in_flight_command_resolves_from_the_older_stream() {
     let (s2, _rx2) = commands.open_stream(addr(2));
     commands.on_reply(s1.id(), &hello());
     commands.on_reply(s2.id(), &hello());
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
     assert_eq!(rx1.try_recv().unwrap().id, pending.id());
 
     drop(s2);
@@ -315,13 +316,13 @@ async fn tcp_last_stream_closing_fails_waiters_then_send_reports_no_daemon() {
     let (s1, _rx1) = commands.open_stream(addr(1));
     let (s2, _rx2) = commands.open_stream(addr(2));
     commands.on_reply(s1.id(), &hello());
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
 
     drop(s1);
     drop(s2);
 
     assert_eq!(pending.wait(LONG).await, Err(CommandError::StreamClosed));
-    assert!(matches!(commands.send(command()), Err(SendError::NoDaemon)));
+    assert!(matches!(commands.send(command(), &Corr::internal("test")), Err(SendError::NoDaemon)));
 }
 
 #[tokio::test]
@@ -330,7 +331,7 @@ async fn tcp_waiters_stay_pending_while_any_stream_is_open() {
     let (s1, _rx1) = commands.open_stream(addr(1));
     let (s2, _rx2) = commands.open_stream(addr(2));
     commands.on_reply(s1.id(), &hello());
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
 
     drop(s1);
 
@@ -344,7 +345,7 @@ async fn tcp_stream_without_hello_still_receives_commands() {
     let (_s1, mut rx1) = commands.open_stream(addr(1));
 
     let pending = commands
-        .send(command())
+        .send(command(), &Corr::internal("test"))
         .expect("an open stream is a daemon");
 
     assert_eq!(rx1.try_recv().unwrap().id, pending.id());
@@ -355,12 +356,12 @@ async fn unix_closing_the_current_stream_fails_its_waiters_and_send_reports_no_d
     let commands = commands(DaemonTransport::Unix);
     let (s1, _rx1) = commands.open_stream(None);
     commands.on_reply(s1.id(), &hello());
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
 
     drop(s1);
 
     assert_eq!(pending.wait(LONG).await, Err(CommandError::StreamClosed));
-    assert!(matches!(commands.send(command()), Err(SendError::NoDaemon)));
+    assert!(matches!(commands.send(command(), &Corr::internal("test")), Err(SendError::NoDaemon)));
 }
 
 #[tokio::test]
@@ -371,7 +372,7 @@ async fn a_stream_that_never_reads_does_not_block_the_others() {
     commands.on_reply(s2.id(), &hello());
 
     for _ in 0..STREAM_QUEUE_CAPACITY + 1 {
-        let id = commands.send(command()).unwrap().id();
+        let id = commands.send(command(), &Corr::internal("test")).unwrap().id();
         assert_eq!(rx2.try_recv().unwrap().id, id);
     }
 }
@@ -398,7 +399,7 @@ async fn only_rule_commands_ever_leave_the_bridge() {
             ..command()
         };
         assert!(
-            matches!(commands.send(notification), Err(SendError::NotAllowed)),
+            matches!(commands.send(notification, &Corr::internal("test")), Err(SendError::NotAllowed)),
             "{action:?} was sent"
         );
     }
@@ -406,7 +407,7 @@ async fn only_rule_commands_ever_leave_the_bridge() {
     assert_eq!(waiter_count(&commands), 0);
 
     for allowed in [command(), toggle_off("a")] {
-        assert!(commands.send(allowed).is_ok());
+        assert!(commands.send(allowed, &Corr::internal("test")).is_ok());
     }
 }
 
@@ -431,7 +432,7 @@ async fn every_other_action_value_is_refused_exhaustively() {
             data: r#"{"Server":{"Address":"127.0.0.1:1"}}"#.into(),
             ..command()
         };
-        let sent = commands.send(notification);
+        let sent = commands.send(notification, &Corr::internal("test"));
         if allowed {
             assert!(sent.is_ok(), "{value} was refused");
         } else {
@@ -457,7 +458,7 @@ async fn a_rule_command_with_an_unsafe_name_never_leaves_the_bridge() {
         for mut notification in [command(), toggle_off("x")] {
             notification.rules[0].name = name.to_string();
             assert!(
-                matches!(commands.send(notification), Err(SendError::InvalidRuleName)),
+                matches!(commands.send(notification, &Corr::internal("test")), Err(SendError::InvalidRuleName)),
                 "{name:?} was sent"
             );
         }
@@ -471,11 +472,11 @@ async fn a_command_no_stream_could_queue_is_an_error_without_a_waiter() {
     let commands = commands(DaemonTransport::Tcp);
     let (_stalled, _never_read) = commands.open_stream(addr(1));
     for _ in 0..STREAM_QUEUE_CAPACITY {
-        drop(commands.send(command()).unwrap());
+        drop(commands.send(command(), &Corr::internal("test")).unwrap());
     }
 
     assert!(matches!(
-        commands.send(command()),
+        commands.send(command(), &Corr::internal("test")),
         Err(SendError::NotQueued)
     ));
     assert_eq!(waiter_count(&commands), 0);
@@ -486,11 +487,11 @@ async fn timed_out_and_dropped_waiters_are_forgotten() {
     let commands = commands(DaemonTransport::Tcp);
     let (_s1, _rx1) = commands.open_stream(addr(1));
 
-    let timed_out = commands.send(command()).unwrap();
+    let timed_out = commands.send(command(), &Corr::internal("test")).unwrap();
     assert_eq!(timed_out.wait(SHORT).await, Err(CommandError::Timeout));
     assert_eq!(waiter_count(&commands), 0);
 
-    let dropped = commands.send(command()).unwrap();
+    let dropped = commands.send(command(), &Corr::internal("test")).unwrap();
     assert_eq!(waiter_count(&commands), 1);
     drop(dropped);
     assert_eq!(waiter_count(&commands), 0);
@@ -527,7 +528,7 @@ async fn a_hello_commits_its_connections_snapshot_and_confirmed_changes_follow()
     commands.on_reply(s1.id(), &hello());
     assert_eq!(next_set_rules(&mut broadcasts).unwrap(), vec!["a", "b"]);
 
-    let pending = commands.send(toggle_off("a")).unwrap();
+    let pending = commands.send(toggle_off("a"), &Corr::internal("test")).unwrap();
     commands.on_reply(s1.id(), &ok(pending.id()));
     assert_eq!(next_set_rules(&mut broadcasts).unwrap(), vec!["a", "b"]);
     assert!(
@@ -564,7 +565,7 @@ async fn the_list_is_withdrawn_when_the_stream_that_committed_it_closes() {
         Vec::<String>::new()
     );
     // A confirmed command no longer resurrects any list.
-    let pending = commands.send(toggle_off("forged")).unwrap();
+    let pending = commands.send(toggle_off("forged"), &Corr::internal("test")).unwrap();
     commands.on_reply(real.id(), &ok(pending.id()));
     assert_eq!(pending.wait(LONG).await, Ok(()));
     assert_eq!(cached_names(&rules), None);
@@ -623,10 +624,10 @@ async fn confirmed_changes_apply_in_reply_order() {
     rules.stage(addr(1), vec![rule("a", true)]);
     let (s1, _rx1) = commands.open_stream(addr(1));
     commands.on_reply(s1.id(), &hello());
-    let off = commands.send(toggle_off("a")).unwrap();
+    let off = commands.send(toggle_off("a"), &Corr::internal("test")).unwrap();
     let mut on = toggle_off("a");
     on.rules[0].enabled = true;
-    let on = commands.send(on).unwrap();
+    let on = commands.send(on, &Corr::internal("test")).unwrap();
 
     // The daemon answers the later command first.
     commands.on_reply(s1.id(), &ok(on.id()));
@@ -648,12 +649,12 @@ async fn a_late_ok_within_the_grace_period_still_reaches_the_cache() {
     let (s1, _rx1) = commands.open_stream(addr(1));
     commands.on_reply(s1.id(), &hello());
 
-    let late = commands.send(toggle_off("a")).unwrap();
+    let late = commands.send(toggle_off("a"), &Corr::internal("test")).unwrap();
     let late_id = late.id();
     assert_eq!(late.wait(SHORT).await, Err(CommandError::Timeout));
     commands.on_reply(s1.id(), &ok(late_id));
 
-    let too_late = commands.send(toggle_off("b")).unwrap();
+    let too_late = commands.send(toggle_off("b"), &Corr::internal("test")).unwrap();
     let too_late_id = too_late.id();
     assert_eq!(too_late.wait(SHORT).await, Err(CommandError::Timeout));
     tokio::time::advance(LATE_REPLY_GRACE + Duration::from_secs(1)).await;

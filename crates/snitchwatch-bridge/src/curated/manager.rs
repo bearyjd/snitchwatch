@@ -35,6 +35,7 @@ use super::canonical::{is_legacy, is_unedited};
 use super::reconcile::{inert_statuses, plan, CuratedAction, DaemonRules, EntryStatus};
 use super::store;
 use super::{entries, groups};
+use crate::corr::Corr;
 use crate::cache::rules::SharedRulesCache;
 use crate::daemon_commands::{CuratedCommand, DaemonCommands};
 use crate::rule_name::CURATED_DEFAULT_RULE_NAME_PREFIX;
@@ -192,7 +193,10 @@ impl CuratedDefaults {
     }
 
     /// Route curated requests before generic rule translation.
-    pub fn try_route(&self, msg: ClientMessage) -> Option<ClientMessage> {
+    ///
+    /// `_corr`: the pass that sends the daemon commands is woken by state,
+    /// not by this message, so its commands carry `Corr::internal("curated")`.
+    pub fn try_route(&self, msg: ClientMessage, _corr: &Corr) -> Option<ClientMessage> {
         self.route_intent(msg)
     }
 
@@ -513,11 +517,16 @@ impl CuratedDefaults {
                         CuratedCommand::install_as(entry, account_uid)
                     };
                     let sent = if entry.broad() {
+                        self.inner.commands.send_curated_guarded(
+                            command,
+                            generation,
+                            false,
+                            &Corr::internal("curated"),
+                        )
+                    } else {
                         self.inner
                             .commands
-                            .send_curated_guarded(command, generation, false)
-                    } else {
-                        self.inner.commands.send_curated(command)
+                            .send_curated(command, &Corr::internal("curated"))
                     };
                     (sent, account_uid)
                 };
@@ -685,7 +694,13 @@ impl CuratedDefaults {
     }
 
     async fn send(&self, command: CuratedCommand, refusal: Refusal) -> Result<(), Problem> {
-        Self::wait_sent(self.inner.commands.send_curated(command), refusal).await
+        // Run by the pass, which a state change wakes: no client message
+        // reaches here, so the tag is the bridge's own.
+        let sent = self
+            .inner
+            .commands
+            .send_curated(command, &Corr::internal("curated"));
+        Self::wait_sent(sent, refusal).await
     }
 
     async fn wait_sent(

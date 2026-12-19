@@ -17,7 +17,7 @@ async fn running_bridge_routes_export_privately_and_keeps_mock_ping_responsive()
     let peer = Peer::new();
     bridge
         .inbound_tx
-        .send(peer.request("real-service"))
+        .send(peer.request("real-service").into())
         .await
         .unwrap();
     let result = tokio::time::timeout(Duration::from_secs(1), peer.session.next_reply()).await;
@@ -92,7 +92,7 @@ async fn source_selector_and_artifact_canaries_never_enter_application_logs() {
                 value: "/home/selector-canary".into(),
             });
         }
-        service.try_route(request);
+        service.try_route(request, &snitchwatch_bridge::Corr::internal("test"));
         finish(&service).await;
         let pending = tokio::time::timeout(Duration::from_secs(1), peer.session.next_reply())
             .await

@@ -1,4 +1,5 @@
 //! The consent boundary through real manager/storage/daemon doubles.
+use crate::corr::Corr;
 use super::tests::{entry_state, turn, Daemon, Harness, FLATPAK};
 use super::*;
 use crate::curated::intent::IntentContext;
@@ -23,7 +24,7 @@ pub(super) fn prepare(
         purpose,
         context: Some(context.clone()),
         reply: Some(ReplyTo::new(tx)),
-    });
+    }, &Corr::internal("test"));
     let ServerMessage::CuratedBroadOptInPrepared { ticket, .. } = rx.try_recv().unwrap() else {
         panic!("no ticket")
     };
@@ -57,7 +58,7 @@ pub(super) fn submit(
             reply,
         }
     };
-    assert!(manager.try_route(message).is_none());
+    assert!(manager.try_route(message, &Corr::internal("test")).is_none());
 }
 
 #[tokio::test]
@@ -70,7 +71,7 @@ async fn legacy_singleton_and_mixed_are_private_ordered_partial_and_preserve_bro
         on: true,
         request_id: Some("legacy".into()),
         reply: Some(ReplyTo::new(tx)),
-    });
+    }, &Corr::internal("test"));
     assert!(!lock(&manager.inner.state).choices.enabled.contains(DNS));
     manager.reconcile().await;
     let ServerMessage::CuratedDefaultsRequestResult {
@@ -158,7 +159,7 @@ async fn unserverstamped_dead_cancelled_and_other_client_off_intents_refuse() {
         id: DNS.into(),
         context: Some(context.clone()),
         reply: None,
-    });
+    }, &Corr::internal("test"));
     submit(
         &manager,
         Some(context.clone()),
@@ -195,7 +196,7 @@ async fn disabled_keep_is_adoption_only_and_explicit_reenable_is_separate() {
     assert_eq!(
         harness
             .commands
-            .send_curated_toggle(&disabled.name, true)
+            .send_curated_toggle(&disabled.name, true, &Corr::internal("test"))
             .err(),
         Some(crate::daemon_commands::SendError::ReservedName)
     );
@@ -220,7 +221,7 @@ async fn rules_page_off_revokes_saved_authority_and_invalidates_pending_intent()
         .has_broad_authority(DNS));
     let ticket = prepare(&manager, &context, Purpose::Enable);
     manager
-        .send_managed_toggle(&dns().rule_name(), false)
+        .send_managed_toggle(&dns().rule_name(), false, &Corr::internal("test"))
         .unwrap()
         .wait(COMMAND_TIMEOUT)
         .await
@@ -321,7 +322,7 @@ async fn full_private_result_queue_refuses_before_any_new_choice() {
             on: true,
             request_id: Some("queued".into()),
             reply: Some(ReplyTo::new(tx)),
-        });
+        }, &Corr::internal("test"));
     }
     let before = lock(&manager.inner.state).choices.clone();
     let (tx, mut rx) = mpsc::channel(4);
@@ -330,7 +331,7 @@ async fn full_private_result_queue_refuses_before_any_new_choice() {
         on: false,
         request_id: Some("overflow".into()),
         reply: Some(ReplyTo::new(tx.clone())),
-    });
+    }, &Corr::internal("test"));
     assert_eq!(lock(&manager.inner.state).choices, before);
     let ServerMessage::CuratedDefaultsRequestResult { results, .. } = rx.try_recv().unwrap() else {
         panic!()
@@ -462,7 +463,7 @@ async fn failed_durable_off_blocks_session_and_never_claims_persisted_revocation
         on: false,
         request_id: Some("off-save-failure".into()),
         reply: Some(ReplyTo::new(tx)),
-    });
+    }, &Corr::internal("test"));
     manager.reconcile().await;
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
     let ServerMessage::CuratedDefaultsRequestResult { results, .. } = rx.recv().await.unwrap()
@@ -497,7 +498,7 @@ async fn different_valid_request_id_consumes_ticket_without_mutation_or_install(
         purpose: Purpose::Enable,
         context: Some(context.clone()),
         reply: Some(ReplyTo::new(tx)),
-    });
+    }, &Corr::internal("test"));
     let ServerMessage::CuratedDefaultsRequestResult {
         request_id,
         results,

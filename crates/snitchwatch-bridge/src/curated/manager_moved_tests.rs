@@ -2,6 +2,7 @@
 //! r13: `systemd-resolve` and `chrony` are allocated per image build): the
 //! owner's answer A, re-pinned in place (2026-10-14).
 
+use crate::corr::Corr;
 use super::intent_tests::{prepare, submit};
 use super::tests::*;
 use super::*;
@@ -147,12 +148,12 @@ async fn a_moved_copy_is_never_turned_on() {
     let harness = Harness::new().connect(Daemon::Accept, vec![at(CHRONY, 993, false)]);
     let curated = harness.curated();
     curated.reconcile().await;
-    assert!(curated.send_managed_toggle(CHRONY_RULE, true).is_err());
+    assert!(curated.send_managed_toggle(CHRONY_RULE, true, &Corr::internal("test")).is_err());
 
     let harness = Harness::new().connect(Daemon::Accept, vec![at(CHRONY, 993, true)]);
     let curated = harness.curated();
     curated.reconcile().await;
-    assert!(curated.send_managed_toggle(CHRONY_RULE, false).is_ok());
+    assert!(curated.send_managed_toggle(CHRONY_RULE, false, &Corr::internal("test")).is_ok());
 
     // DNS, off on the Rules page at the old uid: a re-enable intent is
     // dropped; only the rewrite (still off) is sent.
@@ -300,7 +301,7 @@ async fn the_rewrites_backstops_hold() {
     let generation = *harness.commands.stream_ready().borrow();
     assert!(harness
         .commands
-        .send_curated_guarded_replace(command, generation)
+        .send_curated_guarded_replace(command, generation, &Corr::internal("test"))
         .is_err());
     // Nor is a copy at the account's uid a move.
     assert!(
@@ -324,7 +325,7 @@ async fn a_guarded_replace_never_turns_on_a_copy_that_is_off() {
     .unwrap();
     assert!(harness
         .commands
-        .send_curated_guarded_replace(on, generation)
+        .send_curated_guarded_replace(on, generation, &Corr::internal("test"))
         .is_err());
     let off = crate::daemon_commands::CuratedCommand::authorized_upgrade(
         entry,
@@ -334,7 +335,7 @@ async fn a_guarded_replace_never_turns_on_a_copy_that_is_off() {
     .unwrap();
     assert!(harness
         .commands
-        .send_curated_guarded_replace(off, generation)
+        .send_curated_guarded_replace(off, generation, &Corr::internal("test"))
         .is_ok());
 }
 
@@ -347,12 +348,12 @@ async fn a_withheld_entry_is_not_turned_on_from_the_rules_page() {
     let curated = harness.curated();
     curated.set_uid_lookup(Arc::new(|_| None));
     curated.reconcile().await;
-    assert!(curated.send_managed_toggle(CHRONY_RULE, true).is_err());
+    assert!(curated.send_managed_toggle(CHRONY_RULE, true, &Corr::internal("test")).is_err());
     let harness = Harness::new().connect(Daemon::Accept, vec![at(CHRONY, 994, true)]);
     let curated = harness.curated();
     curated.set_uid_lookup(Arc::new(|_| None));
     curated.reconcile().await;
-    assert!(curated.send_managed_toggle(CHRONY_RULE, false).is_ok());
+    assert!(curated.send_managed_toggle(CHRONY_RULE, false, &Corr::internal("test")).is_ok());
 }
 
 /// #120 item 22 on the rewrite path: the refused rewrite's record of what may

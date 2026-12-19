@@ -15,6 +15,7 @@ use super::Replier;
 use crate::busy::{BusyGuard, BusyNames};
 use crate::replier::display_reason;
 use snitchwatch_bridge::cache::rules::SharedRulesCache;
+use snitchwatch_bridge::corr::Corr;
 use snitchwatch_bridge::daemon_commands::{CommandError, DaemonCommands, SendError};
 use snitchwatch_bridge::rule_io::{check_rule_for_apply_in, same_rule, ImportOutcome};
 use snitchwatch_bridge::ws_messages::ServerMessage;
@@ -59,6 +60,9 @@ pub(crate) struct Applier {
     /// Names a rule command is changing; each rule's name is held here
     /// while its own command is in flight.
     busy: BusyNames,
+    /// The apply request's tag, on every command it sends (O04-1). A clone,
+    /// not the request's span: the apply runs on a task of its own.
+    corr: Corr,
 }
 
 impl Applier {
@@ -70,6 +74,7 @@ impl Applier {
         reply_timeout: Duration,
         retry_delay: Duration,
         busy: BusyNames,
+        corr: Corr,
     ) -> Self {
         let streams = commands.stream_ready();
         let started_on = *streams.borrow();
@@ -83,6 +88,7 @@ impl Applier {
             reply_timeout,
             retry_delay,
             busy,
+            corr,
         }
     }
 
@@ -261,7 +267,9 @@ impl Run<'_> {
     ) {
         let mut retries = 0;
         loop {
-            match self.applier.commands.send(notification.clone()) {
+            match self.applier
+                .commands
+                .send(notification.clone(), &self.applier.corr) {
                 Ok(pending) => {
                     let timeout = self.applier.reply_timeout;
                     let waiter_name = name.clone();

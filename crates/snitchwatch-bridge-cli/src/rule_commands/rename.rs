@@ -19,6 +19,7 @@
 
 use super::steps::{delete, step, Step};
 use crate::replier::display_reason;
+use snitchwatch_bridge::corr::Corr;
 use snitchwatch_bridge::daemon_commands::{CommandError, DaemonCommands};
 use snitchwatch_bridge::ws_messages::RuleCommandOutcome;
 use snitchwatch_proto::protocol::{Notification, Rule};
@@ -75,9 +76,10 @@ pub(super) async fn run(
     timeout: Duration,
     change: Notification,
     old: &Rule,
+    corr: &Corr,
 ) -> RuleCommandOutcome {
     let hold = commands.hold_rule_publishes();
-    let outcome = run_steps(commands, timeout, change, old).await;
+    let outcome = run_steps(commands, timeout, change, old, corr).await;
     drop(hold);
     outcome
 }
@@ -87,9 +89,10 @@ async fn run_steps(
     timeout: Duration,
     change: Notification,
     old: &Rule,
+    corr: &Corr,
 ) -> RuleCommandOutcome {
     let new = change.rules[0].clone();
-    match step(commands, change, timeout).await {
+    match step(commands, change, timeout, corr).await {
         Step::Ok => {}
         Step::Rejected(text) => {
             return super::wait_outcome(Err(CommandError::Rejected(text)));
@@ -101,7 +104,7 @@ async fn run_steps(
         }
         Step::NotSent(outcome) => return outcome,
     }
-    match step(commands, delete(&old.name), timeout).await {
+    match step(commands, delete(&old.name), timeout, corr).await {
         Step::Ok => RuleCommandOutcome::Ok,
         // The daemon dropped the old rule before failing on its file.
         Step::Rejected(text) => RuleCommandOutcome::OkWithNote {

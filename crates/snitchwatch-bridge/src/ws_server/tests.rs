@@ -23,20 +23,20 @@ pub(super) fn default_handles() -> WsHandles {
 }
 
 /// A version receiver for the pump tests: no daemon, never a change.
-fn no_version() -> watch::Receiver<Option<crate::daemon_config::DaemonVersion>> {
+pub(super) fn no_version() -> watch::Receiver<Option<crate::daemon_config::DaemonVersion>> {
     crate::daemon_config::SharedDaemonVersion::default().subscribe()
 }
 
 /// Spawn a `WsServer` bound to a fresh Unix socket in `dir`, returning
 /// the socket path plus the broadcast sender / inbound receiver so tests
 /// can drive and observe it.
-async fn spawn_server_with_inbound(
+pub(super) async fn spawn_server_with_inbound(
     dir: &tempfile::TempDir,
     token: Token,
 ) -> (
     PathBuf,
     broadcast::Sender<ServerMessage>,
-    mpsc::Receiver<ClientMessage>,
+    mpsc::Receiver<Inbound>,
     tokio::task::JoinHandle<()>,
 ) {
     let (broadcast_tx, _) = broadcast::channel(16);
@@ -151,6 +151,7 @@ async fn outbound_failure_releases_presence_with_stalled_inbound() {
         None,
         None,
         None,
+        1,
     ));
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         while presence.admit().is_none() {
@@ -213,7 +214,7 @@ async fn pause_requests_carry_the_sender_session_generation() {
     use std::os::unix::fs::MetadataExt;
     let own_uid = fs::metadata(dir.path()).unwrap().uid();
     assert_eq!(
-        received,
+        received.message,
         ClientMessage::SetFilteringPaused {
             paused: true,
             duration_secs: Some(1800),
@@ -370,7 +371,7 @@ async fn connection_with_correct_token_round_trips() {
         .await
         .expect("should receive a ClientMessage")
         .expect("channel should not be closed");
-    match received {
+    match received.message {
         ClientMessage::SetVerdict { row_id, .. } => assert_eq!(row_id, "ask-1"),
         other => panic!("expected SetVerdict, got {other:?}"),
     }
@@ -535,6 +536,7 @@ async fn pump_drops_an_oversized_frame_before_parsing_it() {
         None,
         None,
         None,
+        1,
     ));
 
     let first = tokio::time::timeout(std::time::Duration::from_secs(2), inbound_rx.recv())
@@ -542,7 +544,7 @@ async fn pump_drops_an_oversized_frame_before_parsing_it() {
         .expect("the session ended")
         .unwrap();
     assert!(
-        matches!(first, ClientMessage::Undo),
+        matches!(first.message, ClientMessage::Undo),
         "the oversized frame was parsed"
     );
     pump.abort();
@@ -580,6 +582,7 @@ async fn import_requests_carry_a_reply_channel_to_their_connection() {
         None,
         None,
         None,
+        1,
     ));
 
     let request = tokio::time::timeout(std::time::Duration::from_secs(2), inbound_rx.recv())
@@ -589,7 +592,7 @@ async fn import_requests_carry_a_reply_channel_to_their_connection() {
     let ClientMessage::ExportRules {
         request_id,
         reply: Some(reply),
-    } = request
+    } = request.message
     else {
         panic!("no reply channel: {request:?}");
     };
@@ -648,13 +651,14 @@ async fn modern_context_dies_on_both_pump_directions_and_task_cancellation() {
             Some(1000),
             None,
             None,
+        1,
         ));
         frame_tx.send(Ok(Message::Text(r#"{"action":"prepareCuratedBroadOptIn","requestId":"prepare-1","id":"dns-resolved","purpose":"enable"}"#.into()))).await.unwrap();
         let ClientMessage::PrepareCuratedBroadOptIn {
             context: Some(context),
             reply: Some(_),
             ..
-        } = inbound_rx.recv().await.unwrap()
+        } = inbound_rx.recv().await.unwrap().message
         else {
             panic!("missing server stamp")
         };
@@ -703,7 +707,7 @@ async fn malformed_modern_result_is_private_and_invalidates_only_sender_ticket()
         let ClientMessage::PrepareCuratedBroadOptIn {
             context: Some(context),
             ..
-        } = inbound.recv().await.unwrap()
+        } = inbound.recv().await.unwrap().message
         else {
             panic!()
         };
@@ -870,7 +874,7 @@ async fn analysis_export_private_real_websocket_and_refusals() {
         );
     }
     requester.send(TMessage::Text(r#"{"action":"requestCacheSummaryExport","requestId":"private-1","schemaVersion":1,"filters":{}}"#.into())).await.unwrap();
-    let message = inbound.recv().await.unwrap();
+    let message = inbound.recv().await.unwrap().message;
     let ClientMessage::RequestCacheSummaryExport {
         reply: Some(_),
         session: Some(session),
@@ -885,7 +889,7 @@ async fn analysis_export_private_real_websocket_and_refusals() {
         session: Some(observer_session),
         request_id: observer_id,
         ..
-    } = inbound.recv().await.unwrap()
+    } = inbound.recv().await.unwrap().message
     else {
         panic!("observer context missing")
     };
@@ -901,7 +905,7 @@ async fn analysis_export_private_real_websocket_and_refusals() {
     let ClientMessage::CancelCacheSummaryExport {
         session: Some(observer_cancel),
         ..
-    } = inbound.recv().await.unwrap()
+    } = inbound.recv().await.unwrap().message
     else {
         panic!("observer cancel context missing")
     };
@@ -978,7 +982,7 @@ async fn analysis_export_private_real_websocket_and_refusals() {
         session: Some(cancel_session),
         reply: Some(_),
         ..
-    } = inbound.recv().await.unwrap()
+    } = inbound.recv().await.unwrap().message
     else {
         panic!("cancel context missing")
     };
@@ -1146,11 +1150,12 @@ async fn analysis_export_outbound_failure_cancels_retained_worker() {
         None,
         None,
         None,
+        1,
     ));
     let ClientMessage::RequestCacheSummaryExport {
         session: Some(session),
         ..
-    } = inbound_rx.recv().await.unwrap()
+    } = inbound_rx.recv().await.unwrap().message
     else {
         panic!("session missing")
     };

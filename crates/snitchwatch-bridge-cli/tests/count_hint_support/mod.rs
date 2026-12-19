@@ -195,7 +195,7 @@ pub async fn snapshot(
     drain(rx);
     bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .unwrap();
     tokio::time::timeout(WAIT, async {

@@ -82,7 +82,7 @@ async fn a_change_the_bridge_made_never_raises_the_hint_even_with_old_readings()
     for (i, name) in ["100-a", "100-b", "100-c"].into_iter().enumerate() {
         bridge
             .inbound_tx
-            .send(delete_rule(name, &format!("del-{i}")))
+            .send(delete_rule(name, &format!("del-{i}")).into())
             .await
             .unwrap();
         assert_eq!(command_result(&mut rx).await, RuleCommandOutcome::Ok);
@@ -131,7 +131,7 @@ async fn a_command_still_waiting_for_its_reply_never_raises_the_hint() {
 
     bridge
         .inbound_tx
-        .send(delete_rule("100-b", "slow"))
+        .send(delete_rule("100-b", "slow").into())
         .await
         .unwrap();
     let command = tokio::time::timeout(WAIT, inbound.recv())

@@ -86,7 +86,7 @@ async fn answer_prompt(
             scope: VerdictScope::ThisHost,
             duration: Some(duration),
             remember: None,
-        })
+        }.into())
         .await
         .unwrap();
     let rule = tokio::time::timeout(WAIT, ask)
@@ -113,7 +113,7 @@ async fn listed(
     drain(rx);
     bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .unwrap();
     tokio::time::timeout(WAIT, async {
@@ -141,7 +141,7 @@ async fn turn_off(bridge: &RunningBridge, rx: &mut broadcast::Receiver<ServerMes
             rule: wire,
             request_id: Some("off".into()),
             reply: None,
-        })
+        }.into())
         .await
         .unwrap();
     assert_eq!(command_result(rx).await, RuleCommandOutcome::Ok);
@@ -281,7 +281,7 @@ async fn turn_on(bridge: &RunningBridge, rx: &mut broadcast::Receiver<ServerMess
             reply: None,
             ids: vec![FLATPAK.into()],
             on: true,
-        })
+        }.into())
         .await
         .unwrap();
     tokio::time::timeout(WAIT, async {

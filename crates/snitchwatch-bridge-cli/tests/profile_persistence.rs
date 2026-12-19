@@ -55,7 +55,7 @@ async fn snapshot(
 ) {
     bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .unwrap();
     tokio::time::timeout(WAIT, async {
@@ -106,7 +106,7 @@ async fn create_profile(bridge: &RunningBridge, id: &str, name: &str) {
             network_matchers: vec![],
             request_id: None,
             reply: None,
-        })
+        }.into())
         .await
         .unwrap();
 }
@@ -138,10 +138,13 @@ async fn profiles_and_the_active_profile_persist_across_a_restart() {
     create_profile(&bridge, "office", "Office").await;
     bridge
         .inbound_tx
-        .send(ClientMessage::ActivateProfile {
-            id: "home".into(),
-            sender_uid: None,
-        })
+        .send(
+            ClientMessage::ActivateProfile {
+                id: "home".into(),
+                sender_uid: None,
+            }
+            .into(),
+        )
         .await
         .unwrap();
     let (_, storage) = snapshot_until(&bridge, &mut rx, "the activation", |p| {

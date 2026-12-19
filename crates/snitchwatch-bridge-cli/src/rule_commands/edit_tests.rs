@@ -48,7 +48,7 @@ async fn a_refused_always_to_timed_edit_saves_the_rule_again() {
     let seen = run_model(&mut daemon, model.clone());
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-x", broken_timed_edit(&old), Some("e1")));
+    commands.try_route(update("100-x", broken_timed_edit(&old), Some("e1")), &snitchwatch_bridge::Corr::internal("test"));
     let reason = reason(result(&mut rx).await);
     assert!(reason.contains("saved the rule again"), "{reason}");
     assert_eq!(
@@ -76,7 +76,7 @@ async fn a_restore_that_fails_says_the_rule_may_have_stopped_applying() {
     run_model(&mut daemon, model.clone());
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-x", broken_timed_edit(&old), Some("e1")));
+    commands.try_route(update("100-x", broken_timed_edit(&old), Some("e1")), &snitchwatch_bridge::Corr::internal("test"));
     let reason = reason(result(&mut rx).await);
     assert!(reason.contains("may have stopped applying"), "{reason}");
     assert!(applying(&model).is_empty(), "the daemon dropped it");
@@ -99,7 +99,7 @@ async fn an_unanswered_always_to_timed_edit_leaves_the_list() {
     let seen = run_model(&mut daemon, model.clone());
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-x", broken_timed_edit(&old), Some("e1")));
+    commands.try_route(update("100-x", broken_timed_edit(&old), Some("e1")), &snitchwatch_bridge::Corr::internal("test"));
     match result(&mut rx).await {
         RuleCommandOutcome::Unsure { reason } => {
             assert!(reason.contains("may have stopped applying"), "{reason}")
@@ -127,7 +127,7 @@ async fn a_refused_edit_that_keeps_its_file_is_not_resent() {
     let mut rx = daemon.broadcast.subscribe();
     let mut edited = broken_timed_edit(&old);
     edited["duration"] = json!("always");
-    commands.try_route(update("100-x", edited, Some("e1")));
+    commands.try_route(update("100-x", edited, Some("e1")), &snitchwatch_bridge::Corr::internal("test"));
     // An enabled `always` edit may or may not have applied (#120 item 7).
     match result(&mut rx).await {
         RuleCommandOutcome::Unsure { reason } => {

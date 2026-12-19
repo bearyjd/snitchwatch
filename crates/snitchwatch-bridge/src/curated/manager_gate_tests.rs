@@ -1,6 +1,7 @@
 //! PR #105 re-review 2: every request gets a pass, a reconnect ends a
 //! stale pass, a refused removal keeps its status, and the smaller guards.
 
+use crate::corr::Corr;
 use super::state::{save_in_order, send_problem, SaveJob};
 use super::tests::*;
 use super::*;
@@ -31,7 +32,7 @@ async fn eventually(what: &str, done: impl Fn() -> bool) {
 }
 
 fn remove(curated: &CuratedDefaults, id: &str) {
-    curated.try_route(ClientMessage::RemoveCuratedDefault { id: id.into() });
+    curated.try_route(ClientMessage::RemoveCuratedDefault { id: id.into() }, &Corr::internal("test"));
 }
 
 /// HIGH: a second Remove asked while a first, refused one is in flight is
@@ -97,7 +98,7 @@ async fn a_reconnect_mid_pass_doesnt_delete_a_copy_edited_meanwhile() {
         reply: None,
         ids: vec![FLATPAK.into(), B.into()],
         on: false,
-    });
+    }, &Corr::internal("test"));
     let worker = curated.spawn(harness.rules.synced());
     eventually("the first delete", || harness.seen().len() == 1).await;
     let first = harness.seen()[0].1.clone();
@@ -310,10 +311,10 @@ async fn a_busy_removal_is_sent_once_the_queue_drains() {
             ..Default::default()
         }
     };
-    harness.commands.send(filler(0)).unwrap();
+    harness.commands.send(filler(0), &Corr::internal("test")).unwrap();
     eventually("the daemon to hold the first", || harness.seen().len() == 1).await;
     let mut queued = 1;
-    while harness.commands.send(filler(queued)).is_ok() {
+    while harness.commands.send(filler(queued), &Corr::internal("test")).is_ok() {
         queued += 1;
     }
     remove(&curated, FLATPAK);

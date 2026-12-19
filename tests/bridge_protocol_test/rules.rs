@@ -87,7 +87,7 @@ async fn rule_update_and_delete_reach_the_daemon_as_notifications() {
             rule: toggled,
             request_id: None,
             reply: None,
-        })
+        }.into())
         .await
         .expect("inbound channel closed");
 
@@ -123,7 +123,7 @@ async fn rule_update_and_delete_reach_the_daemon_as_notifications() {
             rule_id: "899-firefox-allow-out".to_string(),
             request_id: None,
             reply: None,
-        })
+        }.into())
         .await
         .expect("inbound channel closed");
 
@@ -294,7 +294,7 @@ async fn daemon_rules_reach_the_gui_and_follow_confirmed_commands() {
             rule: toggled,
             request_id: None,
             reply: None,
-        })
+        }.into())
         .await
         .unwrap();
     let change = tokio::time::timeout(Duration::from_secs(5), notifications.recv())
@@ -328,7 +328,7 @@ async fn daemon_rules_reach_the_gui_and_follow_confirmed_commands() {
             rule_id: "b-curl".into(),
             request_id: None,
             reply: None,
-        })
+        }.into())
         .await
         .unwrap();
     let delete = tokio::time::timeout(Duration::from_secs(5), notifications.recv())
@@ -358,7 +358,7 @@ async fn daemon_rules_reach_the_gui_and_follow_confirmed_commands() {
             rule: json!({ "name": "b-curl", "enabled": false }),
             request_id: None,
             reply: None,
-        })
+        }.into())
         .await
         .unwrap();
     assert_eq!(
@@ -378,7 +378,7 @@ async fn daemon_rules_reach_the_gui_and_follow_confirmed_commands() {
             rule_id: r"c-stock\ui".into(),
             request_id: None,
             reply: None,
-        })
+        }.into())
         .await
         .unwrap();
     assert_eq!(next_set_rules(&mut ws).await.len(), 2);

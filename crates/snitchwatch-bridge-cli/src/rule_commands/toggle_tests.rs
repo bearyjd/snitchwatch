@@ -64,7 +64,7 @@ async fn turning_on_a_rule_that_matches_everything_is_refused() {
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
     for rule in &matching_all {
-        commands.try_route(update(&rule.name, switched(rule, true), Some("t")));
+        commands.try_route(update(&rule.name, switched(rule, true), Some("t")), &snitchwatch_bridge::Corr::internal("test"));
         let reasons = refused(&result(&mut rx).await);
         assert!(
             reasons.iter().any(|r| r.contains("can't be turned on")),
@@ -87,9 +87,9 @@ async fn turning_off_is_never_refused_and_an_ordinary_rule_turns_on() {
     let seen = respond(&mut daemon, |_| Some((true, String::new()))).0;
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-true", switched(&on, false), Some("a")));
+    commands.try_route(update("100-true", switched(&on, false), Some("a")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
-    commands.try_route(update("200-ok", switched(&off, true), Some("b")));
+    commands.try_route(update("200-ok", switched(&off, true), Some("b")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(names(&seen), vec!["100-true", "200-ok"]);
 }
@@ -109,12 +109,12 @@ async fn only_an_enabled_timed_rule_gets_an_expiry_stamp() {
         duration: "5m".into(),
         ..bound("100-x", "deny")
     });
-    commands.try_route(add(disabled.clone(), Some("a")));
+    commands.try_route(add(disabled.clone(), Some("a")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(daemon.cache.lock().unwrap().expiry_of("100-x"), None);
 
     disabled["enabled"] = json!(true);
-    commands.try_route(update("100-x", disabled.clone(), Some("b")));
+    commands.try_route(update("100-x", disabled.clone(), Some("b")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     let expiry = daemon.cache.lock().unwrap().expiry_of("100-x").unwrap();
     assert!((now() + 300 - expiry).abs() < 5, "turned on: {expiry}");
@@ -138,7 +138,7 @@ async fn turning_a_timed_rule_on_stamps_it_now_even_after_a_resync() {
     let seen = respond(&mut daemon, |_| Some((true, String::new()))).0;
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-x", switched(&rule, true), Some("a")));
+    commands.try_route(update("100-x", switched(&rule, true), Some("a")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(seen.lock().unwrap().len(), 1);
     let mut cache = daemon.cache.lock().unwrap();
@@ -160,8 +160,8 @@ async fn an_edit_keeps_its_rule_busy_until_it_ends() {
     let mut rx = daemon.broadcast.subscribe();
     let mut edited = export_rule(&rule);
     edited["action"] = json!("reject");
-    commands.try_route(update("100-x", edited, Some("e1")));
-    commands.try_route(update("100-x", switched(&rule, false), Some("t1")));
+    commands.try_route(update("100-x", edited, Some("e1")), &snitchwatch_bridge::Corr::internal("test"));
+    commands.try_route(update("100-x", switched(&rule, false), Some("t1")), &snitchwatch_bridge::Corr::internal("test"));
     let (id, outcome) = result_within(&mut rx, Duration::from_secs(5))
         .await
         .unwrap();
@@ -178,8 +178,8 @@ async fn an_add_being_saved_keeps_its_name() {
     let mut daemon = daemon(vec![bound("300-other", "deny")]);
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(add(export_rule(&bound("100-x", "deny")), Some("a1")));
-    commands.try_route(add(export_rule(&bound("100-x", "allow")), Some("a2")));
+    commands.try_route(add(export_rule(&bound("100-x", "deny")), Some("a1")), &snitchwatch_bridge::Corr::internal("test"));
+    commands.try_route(add(export_rule(&bound("100-x", "allow")), Some("a2")), &snitchwatch_bridge::Corr::internal("test"));
     let (id, outcome) = result_within(&mut rx, Duration::from_secs(5))
         .await
         .unwrap();
@@ -189,7 +189,7 @@ async fn an_add_being_saved_keeps_its_name() {
         "300-other",
         export_rule(&bound("100-x", "deny")),
         Some("r1"),
-    ));
+    ), &snitchwatch_bridge::Corr::internal("test"));
     let (id, outcome) = result_within(&mut rx, Duration::from_secs(5))
         .await
         .unwrap();
@@ -211,7 +211,7 @@ async fn a_toggle_refused_with_no_list_resets_the_switch() {
     assert!(daemon.cache.lock().unwrap().is_unknown());
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-a", switched(&rule, true), None));
+    commands.try_route(update("100-a", switched(&rule, true), None), &snitchwatch_bridge::Corr::internal("test"));
     let reset = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let ServerMessage::SetRules { rules } = rx.recv().await.unwrap() {
@@ -239,7 +239,7 @@ async fn a_refused_turn_off_of_a_saved_rule_says_it_may_come_back_on() {
     });
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-a", switched(&saved, false), Some("t")));
+    commands.try_route(update("100-a", switched(&saved, false), Some("t")), &snitchwatch_bridge::Corr::internal("test"));
     match result(&mut rx).await {
         RuleCommandOutcome::OkWithNote { note } => {
             assert!(note.contains("may come back on"), "{note}");
@@ -269,7 +269,7 @@ async fn a_refused_turn_on_of_a_temporary_rule_is_still_rejected() {
     });
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-a", switched(&saved, true), Some("t")));
+    commands.try_route(update("100-a", switched(&saved, true), Some("t")), &snitchwatch_bridge::Corr::internal("test"));
     assert!(matches!(
         result(&mut rx).await,
         RuleCommandOutcome::Rejected { .. }

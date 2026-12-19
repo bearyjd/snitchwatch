@@ -1,6 +1,7 @@
 //! The curated defaults' worker against a real `DaemonCommands` and rules
 //! cache, with a scripted daemon stream answering each command.
 
+use crate::corr::Corr;
 use super::*;
 use crate::cache::rules::RulesSync;
 use crate::curated::check_curated_rule;
@@ -161,7 +162,7 @@ pub(super) fn turn(curated: &CuratedDefaults, id: &str, on: bool) {
         reply: None,
         ids: vec![id.into()],
         on,
-    });
+    }, &Corr::internal("test"));
     assert!(routed.is_none(), "the worker takes its own message");
 }
 

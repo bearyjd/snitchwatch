@@ -125,7 +125,7 @@ async fn subscribe(bridge: &RunningBridge) {
         .inbound_tx
         .send(ClientMessage::SubscribeBlocklist {
             url: LIST_URL.into(),
-        })
+        }.into())
         .await
         .unwrap();
 }
@@ -189,7 +189,7 @@ async fn a_subscription_installs_its_lists_rules_and_reports_them_installed() {
     let name = domains.rules[0].name.clone();
     bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .unwrap();
     let rules = tokio::time::timeout(WAIT, async {
@@ -212,7 +212,7 @@ async fn a_subscription_installs_its_lists_rules_and_reports_them_installed() {
             rule_id: name,
             request_id: None,
             reply: None,
-        })
+        }.into())
         .await
         .unwrap();
     assert!(
@@ -262,7 +262,7 @@ async fn unsubscribing_deletes_the_rules_and_a_quick_resubscribe_finds_the_files
         .inbound_tx
         .send(ClientMessage::UnsubscribeBlocklist {
             id: list.id.clone(),
-        })
+        }.into())
         .await
         .unwrap();
     let mut deleted = Vec::new();

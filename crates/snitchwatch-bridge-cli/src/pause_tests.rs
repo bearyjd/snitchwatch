@@ -13,7 +13,7 @@ async fn pause_request_without_an_authenticated_gui_is_ignored() {
 
     bridge
         .inbound_tx
-        .send(set_filtering_paused(true, Some(1800)))
+        .send(set_filtering_paused(true, Some(1800)).into())
         .await
         .expect("inbound channel closed");
     // The pump always publishes a tray state for a pause request, so
@@ -95,7 +95,7 @@ async fn set_filtering_paused_toggles_tray_state() {
     let before = unix_ms_now();
     bridge
         .inbound_tx
-        .send(set_filtering_paused(true, Some(1800)))
+        .send(set_filtering_paused(true, Some(1800)).into())
         .await
         .expect("inbound channel closed");
     bridge.tray_rx.changed().await.unwrap();
@@ -115,7 +115,7 @@ async fn set_filtering_paused_toggles_tray_state() {
 
     bridge
         .inbound_tx
-        .send(set_filtering_paused(false, None))
+        .send(set_filtering_paused(false, None).into())
         .await
         .expect("inbound channel closed");
     bridge.tray_rx.changed().await.unwrap();
@@ -142,7 +142,7 @@ async fn a_snapshot_mid_pause_reports_the_pause_and_its_end() {
     let _gui = bridge.client_presence.authenticated_session();
     bridge
         .inbound_tx
-        .send(set_filtering_paused(true, Some(1800)))
+        .send(set_filtering_paused(true, Some(1800)).into())
         .await
         .expect("inbound channel closed");
     let (_, announced_end) = tokio::time::timeout(
@@ -155,7 +155,7 @@ async fn a_snapshot_mid_pause_reports_the_pause_and_its_end() {
 
     bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .expect("inbound channel closed");
     let (paused, snapshot_end) = tokio::time::timeout(
@@ -191,7 +191,7 @@ async fn legacy_pause_without_a_duration_expires_after_five_minutes() {
     let start = tokio::time::Instant::now();
     bridge
         .inbound_tx
-        .send(set_filtering_paused(true, None))
+        .send(set_filtering_paused(true, None).into())
         .await
         .expect("inbound channel closed");
     let (paused, _) = tokio::time::timeout(
@@ -242,7 +242,7 @@ async fn losing_the_last_gui_clears_the_pause_without_an_expiry_notice() {
 
     bridge
         .inbound_tx
-        .send(set_filtering_paused(true, Some(3600)))
+        .send(set_filtering_paused(true, Some(3600)).into())
         .await
         .expect("inbound channel closed");
     let (paused, _) = tokio::time::timeout(

@@ -63,16 +63,23 @@ fn raw_log() -> String {
     String::from_utf8(buffer().0.lock().unwrap().clone()).unwrap()
 }
 
-/// The parsed log lines so far.
-fn lines() -> Vec<Value> {
-    raw_log()
+/// Tests that read the log by notification id take this first: another
+/// bridge in this process numbers its commands from 1 too.
+fn serial() -> &'static tokio::sync::Mutex<()> {
+    static SERIAL: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    SERIAL.get_or_init(Default::default)
+}
+
+/// The parsed log lines written since byte `mark` of the log.
+fn lines_since(mark: usize) -> Vec<Value> {
+    raw_log()[mark..]
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect()
 }
 
 fn lines_with(message: &str, corr: &str) -> Vec<Value> {
-    lines()
+    lines_since(0)
         .into_iter()
         .filter(|line| {
             line["fields"]["message"] == message && line["fields"]["corr"].as_str() == Some(corr)
@@ -211,6 +218,7 @@ async fn wait_for_lines(message: &str, corr: &str) -> Vec<Value> {
 #[tokio::test]
 async fn a_rule_change_is_followed_from_its_request_id_to_the_daemons_notification_id() {
     buffer();
+    let _serial = serial().lock().await;
     let (_sockets, _state, bridge) = start_system().await;
     let (_mock, mut seen) = daemon(&bridge, &[CANARY_RULE]).await;
     let mut ws = client(&bridge).await;
@@ -237,6 +245,8 @@ async fn a_rule_change_is_followed_from_its_request_id_to_the_daemons_notificati
 #[tokio::test]
 async fn an_invalid_request_id_gets_an_assigned_corr_and_its_text_is_never_logged() {
     buffer();
+    let _serial = serial().lock().await;
+    let mark = raw_log().len();
     let (_sockets, _state, bridge) = start_system().await;
     let names: Vec<String> = (0..3).map(|n| format!("{CANARY_RULE}-{n}")).collect();
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -259,7 +269,7 @@ async fn an_invalid_request_id_gets_an_assigned_corr_and_its_text_is_never_logge
         let received = next_command(&mut seen).await;
         let sent = timeout(WAIT, async {
             loop {
-                let found: Vec<_> = lines()
+                let found: Vec<_> = lines_since(mark)
                     .into_iter()
                     .filter(|l| {
                         l["fields"]["message"] == "daemon command sent"
@@ -287,6 +297,8 @@ async fn an_invalid_request_id_gets_an_assigned_corr_and_its_text_is_never_logge
 #[tokio::test]
 async fn two_connections_get_different_conn_values_for_server_assigned_corrs() {
     buffer();
+    let _serial = serial().lock().await;
+    let mark = raw_log().len();
     let (_sockets, _state, bridge) = start_system().await;
     let (_mock, mut seen) = daemon(&bridge, &["canary-rule-a", "canary-rule-b"]).await;
     let mut a = client(&bridge).await;
@@ -299,7 +311,7 @@ async fn two_connections_get_different_conn_values_for_server_assigned_corrs() {
         let received = next_command(&mut seen).await;
         let line = timeout(WAIT, async {
             loop {
-                if let Some(line) = lines().into_iter().find(|l| {
+                if let Some(line) = lines_since(mark).into_iter().find(|l| {
                     l["fields"]["message"] == "daemon command sent"
                         && l["fields"]["notif"] == received.id
                 }) {
@@ -319,6 +331,7 @@ async fn two_connections_get_different_conn_values_for_server_assigned_corrs() {
 #[tokio::test]
 async fn the_command_lines_carry_no_host_path_or_rule_name() {
     buffer();
+    let _serial = serial().lock().await;
     let (_sockets, _state, bridge) = start_system().await;
     let (_mock, mut seen) = daemon(&bridge, &[CANARY_RULE]).await;
     let mut ws = client(&bridge).await;
@@ -336,4 +349,71 @@ async fn the_command_lines_carry_no_host_path_or_rule_name() {
             }
         }
     }
+}
+
+/// Wait for the "daemon command sent" line of the command the mock received.
+async fn command_line(mark: usize, received: &Notification) -> Value {
+    timeout(WAIT, async {
+        loop {
+            if let Some(line) = lines_since(mark).into_iter().find(|l| {
+                l["fields"]["message"] == "daemon command sent"
+                    && l["fields"]["notif"] == received.id
+            }) {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("no command line")
+}
+
+#[tokio::test]
+async fn a_profile_activation_without_a_request_id_gets_a_b_corr_and_its_enforcement_an_i_tag() {
+    buffer();
+    let _serial = serial().lock().await;
+    let mark = raw_log().len();
+    let (_sockets, _state, bridge) = start_system().await;
+    let (_mock, mut seen) = daemon(&bridge, &[]).await;
+    let mut ws = client(&bridge).await;
+
+    let profile = json!({"action": "createProfile", "id": "home", "name": "Home",
+        "networkMatchers": [], "requestId": "t-prof-1"});
+    assert_eq!(rule_result(&mut ws, profile, "t-prof-1").await["outcome"]["status"], "ok");
+    let rule = json!({"action": "addProfileRule", "profileId": "home", "requestId": "t-prof-2",
+        "rule": {"id": "r1", "action": "deny", "operator": {"type": "list", "operand": "list",
+            "operands": [
+                {"type": "simple", "operand": "process.path", "data": CANARY_PATH, "sensitive": true},
+                {"type": "simple", "operand": "dest.host", "data": CANARY_HOST},
+            ]}}});
+    assert_eq!(rule_result(&mut ws, rule, "t-prof-2").await["outcome"]["status"], "ok");
+    ws.send(Message::Text(
+        json!({"action": "activateProfile", "id": "home"}).to_string(),
+    ))
+    .await
+    .unwrap();
+
+    // The rule reaches the daemon from the bridge's enforcer, not from the
+    // client message: it carries the enforcer's own tag.
+    let received = next_command(&mut seen).await;
+    let sent = command_line(mark, &received).await;
+    let corr = sent["fields"]["corr"].as_str().unwrap();
+    assert!(corr.starts_with("i-enforce-"), "{corr}");
+    assert_eq!(sent["fields"]["conn"], 0);
+
+    // The activation itself had no `requestId`: the bridge gave it a `b-`
+    // corr on this connection, and the profile request line names it.
+    let request = lines_since(mark)
+        .into_iter()
+        .find(|l| {
+            l["fields"]["message"] == "profile request"
+                && l["fields"]["action"] == "activateProfile"
+        })
+        .expect("no profile request line for the activation");
+    let conn = request["fields"]["conn"].as_u64().unwrap();
+    assert!(conn >= 1);
+    assert!(
+        request["fields"]["corr"].as_str().unwrap().starts_with(&format!("b-{conn}-")),
+        "{request}"
+    );
 }

@@ -396,3 +396,88 @@ async fn a_large_import_paces_itself() {
     assert!((2..=8).contains(&max), "max in flight {max}");
     s.bridge.shutdown();
 }
+
+/// Captures this thread's log as JSON lines, with explicit fields only (no
+/// span fields). Every task of a `current_thread` test runs on the test's
+/// thread, the apply task included.
+struct Captured {
+    bytes: Arc<std::sync::Mutex<Vec<u8>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+    _keep_interest_global: tracing::Dispatch,
+}
+
+impl Captured {
+    fn install() -> Self {
+        #[derive(Clone)]
+        struct Buffer(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let bytes = Arc::default();
+        let writer = Buffer(Arc::clone(&bytes));
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        // With one subscriber alive tracing caches the first thread's answer
+        // for every thread (see `storage_tests::captured_logs`).
+        let keep = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        Self {
+            bytes,
+            _guard: tracing::subscriber::set_default(subscriber),
+            _keep_interest_global: keep,
+        }
+    }
+
+    fn lines(&self) -> Vec<Value> {
+        let bytes = self.bytes.lock().unwrap().clone();
+        String::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+}
+
+/// An import's commands are sent by a task of their own, long after the
+/// request's routing span closed: each still carries the apply request's
+/// client corr (O04-1), as an explicit field.
+#[tokio::test]
+async fn an_apply_keeps_its_clients_corr_on_every_command_from_its_own_task() {
+    let log = Captured::install();
+    let mut s = setup(vec![]).await;
+    let (id, _) = preview(&mut s.ws, vec![file_rule("b-ok"), file_rule("d-ok")]).await;
+    let apply = json!({ "action": "applyRulesImport", "requestId": "imp-apply-1",
+                        "previewId": id, "include": ["b-ok", "d-ok"] });
+    send(&mut s.ws, apply).await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let n = tokio::time::timeout(Duration::from_secs(5), s.notifications.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        ids.push(n.id);
+        s.replies.send(reply(n.id, true, "")).await.unwrap();
+    }
+    next_action(&mut s.ws, "rulesImportResult").await;
+    let sent: Vec<Value> = log
+        .lines()
+        .into_iter()
+        .filter(|l| l["fields"]["message"] == "daemon command sent")
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for (line, id) in sent.iter().zip(&ids) {
+        assert_eq!(line["fields"]["corr"], "imp-apply-1");
+        assert_eq!(line["fields"]["notif"], *id);
+        assert!(line["fields"]["conn"].as_u64().unwrap() >= 1);
+    }
+    s.bridge.shutdown();
+}

@@ -6,6 +6,7 @@
 //! through queue admission, as for an install. The Rules page keeps refusing
 //! every command under the prefix; this is the only way to remove one.
 use super::*;
+use crate::corr::Corr;
 use crate::curated::orphans::{is_orphan, orphans};
 use crate::curated::valid_id;
 use crate::curated::wire::CuratedOrphanSummary;
@@ -161,9 +162,11 @@ impl CuratedDefaults {
             let Some(command) = CuratedCommand::delete(&name) else {
                 return;
             };
-            self.inner
-                .commands
-                .send_curated_guarded_delete(command, generation)
+            self.inner.commands.send_curated_guarded_delete(
+                command,
+                generation,
+                &Corr::internal("orphan"),
+            )
         };
         if sent.is_err() && self.generation() != generation {
             // A HELLO came in: the follow-up pass re-checks it on the new list.

@@ -1,3 +1,4 @@
+use crate::corr::Corr;
 use super::*;
 
 #[tokio::test]
@@ -20,7 +21,7 @@ async fn subscribe_then_hello_commits_one_name_sorted_set_rules() {
 
     assert_eq!(set_rules_names(rx.try_recv().unwrap()), vec!["a", "b", "c"]);
     assert!(
-        commands.send(delete("a")).is_ok(),
+        commands.send(delete("a"), &Corr::internal("test")).is_ok(),
         "a client that saw SetRules can send rule commands"
     );
     assert!(matches!(
@@ -311,7 +312,7 @@ async fn hello_without_a_staged_snapshot_only_makes_its_stream_current() {
 
     svc.daemon_commands().on_reply(stream.id(), &hello());
 
-    assert!(commands.send(delete("kept")).is_ok(), "stream is current");
+    assert!(commands.send(delete("kept"), &Corr::internal("test")).is_ok(), "stream is current");
     assert!(rx.try_recv().is_err());
     assert_eq!(*synced.borrow(), 0);
     assert_eq!(cached(&svc).snapshot_wire().unwrap().len(), 1);

@@ -4,6 +4,7 @@
 //! pruned while the daemon's monotonic timer was still running. In each, a
 //! count above the list's, up to the allowance, is agreement.
 
+use crate::corr::Corr;
 use super::*;
 use crate::cache::rules::{lock, now_secs};
 use crate::daemon_commands::{DaemonCommands, DaemonTransport};
@@ -636,7 +637,7 @@ async fn each_adoption_on_the_unix_socket_is_a_new_baseline_for_the_hint() {
     hint_messages(&mut rx);
 
     // A command confirmed on the first stream: the daemon has c, so has the list.
-    let pending = commands.send(change(rule("c", "always", true))).unwrap();
+    let pending = commands.send(change(rule("c", "always", true)), &Corr::internal("test")).unwrap();
     commands.on_reply(first.id(), &ok(pending.id()));
     for _ in 0..usize::from(QUIET_PINGS) + 20 {
         ping(3);

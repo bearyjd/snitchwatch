@@ -168,7 +168,7 @@ async fn rule_hits(run: &mut Run) -> (bool, Option<i64>, Option<u64>) {
     while run.rx.try_recv().is_ok() {}
     run.bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .unwrap();
     tokio::time::timeout(WAIT, async {

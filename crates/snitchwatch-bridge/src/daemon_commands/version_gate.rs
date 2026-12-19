@@ -86,6 +86,7 @@ impl DaemonCommands {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corr::Corr;
     use crate::cache::rules::RulesSync;
     use crate::daemon_commands::{DaemonTransport, SendError};
     use snitchwatch_proto::protocol::{Operator, Rule};
@@ -121,7 +122,7 @@ mod tests {
         .with_daemon_version(version.clone());
         // No stream is open: a command that passes the checks finds no
         // daemon, one that fails them is refused first.
-        let sent = |operand: &str| commands.send(change(operand, true)).err();
+        let sent = |operand: &str| commands.send(change(operand, true), &Corr::internal("test")).err();
         assert_eq!(sent("source.network"), Some(SendError::NoDaemon));
         version.set(DaemonVersion::parse("1.8.0"));
         assert_eq!(sent("source.network"), Some(SendError::NoDaemon));
@@ -148,7 +149,7 @@ mod tests {
         assert!(!commands.refuses_conditions(&change("source.network", false)));
         assert!(commands.refuses_conditions(&change("source.network", true)));
         assert_eq!(
-            commands.send(change("source.network", true)).err(),
+            commands.send(change("source.network", true), &Corr::internal("test")).err(),
             Some(SendError::RefusedOperator)
         );
     }

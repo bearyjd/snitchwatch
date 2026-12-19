@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use snitchwatch_bridge::corr::Corr;
 use snitchwatch_bridge::profiles::{ProfilesError, ProfilesManager};
 use snitchwatch_bridge::rule_policy::RuleProblem;
 use snitchwatch_bridge::translator::upstream::handle_profile_action;
@@ -16,7 +17,7 @@ use snitchwatch_bridge::ws_messages::{
     valid_request_id, ClientMessage, RuleCommandOutcome, ServerMessage,
 };
 use tokio::sync::broadcast;
-use tracing::error;
+use tracing::{error, info};
 
 use crate::replier::Replier;
 
@@ -28,7 +29,12 @@ pub(crate) async fn handle(
     mgr: Arc<ProfilesManager>,
     msg: ClientMessage,
     broadcast: &broadcast::Sender<ServerMessage>,
+    corr: &Corr,
 ) {
+    // The one line that ties a profile request to its client: the profile
+    // store changes follow, and enforcement tags its own commands
+    // `i-enforce-<n>`. No profile name, id or rule (O04-1).
+    info!(corr = %corr, conn = corr.conn(), action = msg.action(), "profile request");
     let (asked, not_saved) = match &msg {
         ClientMessage::AddProfileRule {
             request_id, reply, ..
@@ -117,16 +123,16 @@ mod tests {
         )));
         mgr.create_profile("home", "Home", vec![]).await.unwrap();
         let (tx, mut rx) = broadcast::channel(16);
-        handle(mgr.clone(), add("x.example", Some("p1")), &tx).await;
+        handle(mgr.clone(), add("x.example", Some("p1")), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
         assert_eq!(result(&mut rx), Some(RuleCommandOutcome::Ok));
-        handle(mgr.clone(), add("", Some("p2")), &tx).await;
+        handle(mgr.clone(), add("", Some("p2")), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
         match result(&mut rx) {
             Some(RuleCommandOutcome::Refused { problems }) => {
                 assert!(problems.iter().any(|p| p.reason.contains("blank host")))
             }
             other => panic!("{other:?}"),
         }
-        handle(mgr.clone(), add("y.example", None), &tx).await;
+        handle(mgr.clone(), add("y.example", None), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
         assert_eq!(result(&mut rx), None, "no id, no result");
         let rules = mgr.store().get_profile("home").unwrap().unwrap().rules;
         assert_eq!(rules.len(), 1);
@@ -168,18 +174,18 @@ mod tests {
             ProfileStore::open_in_memory().unwrap(),
         )));
         let (tx, mut rx) = broadcast::channel(16);
-        handle(mgr.clone(), create("home", Some("c1")), &tx).await;
+        handle(mgr.clone(), create("home", Some("c1")), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
         assert_eq!(result(&mut rx), Some(RuleCommandOutcome::Ok));
-        handle(mgr.clone(), create("home", Some("c2")), &tx).await;
+        handle(mgr.clone(), create("home", Some("c2")), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
         assert!(refused_reasons(result(&mut rx))[0].contains("already exists"));
-        handle(mgr.clone(), create("bad id!", Some("c3")), &tx).await;
+        handle(mgr.clone(), create("bad id!", Some("c3")), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
         assert!(refused_reasons(result(&mut rx))[0].contains("1 to 64"));
-        handle(mgr.clone(), update("home", Some("u1")), &tx).await;
+        handle(mgr.clone(), update("home", Some("u1")), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
         assert_eq!(result(&mut rx), Some(RuleCommandOutcome::Ok));
-        handle(mgr.clone(), update("gone", Some("u2")), &tx).await;
+        handle(mgr.clone(), update("gone", Some("u2")), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
         assert_eq!(refused_reasons(result(&mut rx)), [GONE]);
-        handle(mgr.clone(), create("work", None), &tx).await;
-        handle(mgr.clone(), update("gone", Some("bad id")), &tx).await;
+        handle(mgr.clone(), create("work", None), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
+        handle(mgr.clone(), update("gone", Some("bad id")), &tx, &snitchwatch_bridge::Corr::internal("test")).await;
         assert_eq!(result(&mut rx), None, "no valid id, no result");
     }
 }

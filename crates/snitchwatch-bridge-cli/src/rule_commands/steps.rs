@@ -2,6 +2,7 @@
 //! its restore), and what came of it.
 
 use super::send_error_outcome;
+use snitchwatch_bridge::corr::Corr;
 use snitchwatch_bridge::daemon_commands::{CommandError, DaemonCommands};
 use snitchwatch_bridge::ws_messages::RuleCommandOutcome;
 use snitchwatch_proto::protocol::{Action, Notification, Rule};
@@ -21,8 +22,9 @@ pub(super) async fn step(
     commands: &DaemonCommands,
     notification: Notification,
     timeout: Duration,
+    corr: &Corr,
 ) -> Step {
-    match commands.send(notification) {
+    match commands.send(notification, corr) {
         Err(error) => Step::NotSent(send_error_outcome(error)),
         Ok(pending) => match pending.wait(timeout).await {
             Ok(()) => Step::Ok,

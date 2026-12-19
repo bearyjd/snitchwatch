@@ -55,6 +55,7 @@ use snitchwatch_bridge::auth::{self, Token};
 use snitchwatch_bridge::blocklists::worker::{BlocklistTasks, DEFAULT_REFRESH_TICK};
 use snitchwatch_bridge::cache::connections::ConnectionCache;
 use snitchwatch_bridge::cache::rules::{prune_expired_rules_every, publish_rules};
+use snitchwatch_bridge::corr::Inbound;
 use snitchwatch_bridge::curated::manager::CuratedDefaults;
 use snitchwatch_bridge::daemon_commands::DaemonTransport;
 use snitchwatch_bridge::deferred_answers::ANSWER_TIMEOUT;
@@ -75,7 +76,7 @@ use std::time::Duration;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 use tonic::transport::Server;
-use tracing::{error, info, warn};
+use tracing::{error, info, info_span, warn};
 
 /// How long a rule command waits for the daemon's reply before the GUI's
 /// optimistic change is rolled back (#48).
@@ -270,7 +271,7 @@ where
 
     // Channels between the WS server and the orchestrator.
     let (broadcast_tx, _) = broadcast::channel::<ServerMessage>(256);
-    let (inbound_tx, mut inbound_rx) = mpsc::channel::<ClientMessage>(256);
+    let (inbound_tx, mut inbound_rx) = mpsc::channel::<Inbound>(256);
 
     // Tray-state publisher, constructed up front so the cache can wire its
     // pending-count transitions into it (see `with_tray_publisher` below) —
@@ -589,22 +590,25 @@ where
     let blocklist_worker = blocklist_tasks.worker.clone();
     let curated_for_pump = curated.clone();
     tokio::spawn(async move {
-        while let Some(msg) = inbound_rx.recv().await {
-            let Some(msg) = exports_for_pump.try_route(msg) else {
-                continue;
-            };
-            // Blocklist messages go to the single blocklist worker; queueing
-            // never waits on a fetch (issue #45).
-            let Some(msg) = blocklist_worker.try_route(msg) else {
-                continue;
-            };
-            let Some(msg) = rules_import.try_route(msg) else {
-                continue;
-            };
-            let Some(msg) = rule_commands.try_route(msg) else {
-                continue;
-            };
-            let Some(msg) = curated_for_pump.try_route(msg) else {
+        while let Some(Inbound { corr, message }) = inbound_rx.recv().await {
+            // The span covers the synchronous routing only (O04-1): a task a
+            // router spawns gets a clone of `corr` and logs it as a field.
+            let span = info_span!(
+                "ws_request",
+                corr = %corr,
+                conn = corr.conn(),
+                action = message.action()
+            );
+            let routed = span.in_scope(|| {
+                let msg = exports_for_pump.try_route(message, &corr)?;
+                // Blocklist messages go to the single blocklist worker;
+                // queueing never waits on a fetch (issue #45).
+                let msg = blocklist_worker.try_route(msg, &corr)?;
+                let msg = rules_import.try_route(msg, &corr)?;
+                let msg = rule_commands.try_route(msg, &corr)?;
+                curated_for_pump.try_route(msg, &corr)
+            });
+            let Some(msg) = routed else {
                 continue;
             };
             // Special-cased before is_profile_message/upstream::apply — this
@@ -671,7 +675,8 @@ where
                 continue;
             }
             if is_profile_message(&msg) {
-                profile_actions::handle(profiles_for_upstream.clone(), msg, &snapshot_tx).await;
+                profile_actions::handle(profiles_for_upstream.clone(), msg, &snapshot_tx, &corr)
+                    .await;
                 continue;
             }
             let effect = {
@@ -747,10 +752,18 @@ where
                     } else {
                         error!(%row_id, "verdict applied but resolved row is absent from cache");
                     }
-                    info!(%row_id, "applied verdict and broadcast row update");
+                    // The answer to the prompt `row_id`: its row and the
+                    // verdict's corr, nothing of the connection's content.
+                    info!(row = %row_id, corr = %corr, conn = corr.conn(), "applied verdict and broadcast row update");
                 }
                 Ok(effect) => {
-                    rule_effect::send(&effect, &commands_for_pump, &rules_for_pump, &snapshot_tx);
+                    rule_effect::send(
+                        &effect,
+                        &commands_for_pump,
+                        &rules_for_pump,
+                        &snapshot_tx,
+                        &corr,
+                    );
                 }
                 Err(e) => error!(error = %e, "upstream apply failed"),
             }

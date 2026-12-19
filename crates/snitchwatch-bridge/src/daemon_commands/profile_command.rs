@@ -22,6 +22,7 @@
 use snitchwatch_proto::protocol::{Action, Notification, Rule};
 
 use super::{DaemonCommands, PendingReply, SendError};
+use crate::corr::Corr;
 use crate::profiles::materializer::made_by_bridge;
 use crate::rule_name::{is_reserved_profile_name, validate_rule_name};
 use crate::rule_policy::{validate_user_rule_in, PolicyContext, PolicyProfile};
@@ -101,9 +102,13 @@ impl ProfileCommand {
 impl DaemonCommands {
     /// Send a profile rule command: the only path a rule under the profile
     /// prefix may take to the daemon; see the module doc.
-    pub fn send_profile(&self, command: ProfileCommand) -> Result<PendingReply, SendError> {
+    pub fn send_profile(
+        &self,
+        command: ProfileCommand,
+        corr: &Corr,
+    ) -> Result<PendingReply, SendError> {
         command.check_in(self.policy_context())?;
-        self.dispatch(command.notification)
+        self.dispatch(command.notification, corr)
     }
 }
 

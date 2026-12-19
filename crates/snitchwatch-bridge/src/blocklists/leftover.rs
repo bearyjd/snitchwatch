@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use tracing::warn;
 
+use crate::corr::Corr;
 use crate::blocklists::daemon_sink::{made_by_bridge, BLOCKLIST_COMMAND_TIMEOUT};
 use crate::blocklists::NotInstalled;
 use crate::cache::rules::SharedRulesCache;
@@ -126,7 +127,7 @@ impl LeftoverRules {
     async fn delete_one(&self, command: BlocklistCommand) -> Result<(), DeleteStop> {
         let pending = self
             .commands
-            .send_leftover_delete(command)
+            .send_leftover_delete(command, &Corr::internal("leftover"))
             .map_err(|e| match e {
                 SendError::NoDaemon | SendError::NotQueued => DeleteStop::Unreachable(
                     NotInstalled::daemon_unavailable("The firewall service isn't connected"),

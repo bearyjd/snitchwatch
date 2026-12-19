@@ -1,6 +1,7 @@
 //! #113 "No longer recommended": the worker lists orphans and deletes one
 //! only when asked, and only if it is still an orphan when sent.
 
+use crate::corr::Corr;
 use super::super::tests::{entry_state, Daemon, Harness, FLATPAK};
 use super::*;
 use crate::curated::wire::CuratedOrphanSummary;
@@ -38,7 +39,7 @@ fn listed(id: &str, enabled: bool) -> CuratedOrphanSummary {
 }
 
 fn ask(curated: &CuratedDefaults, id: &str) {
-    curated.try_route(ClientMessage::RemoveCuratedOrphan { id: id.into() });
+    curated.try_route(ClientMessage::RemoveCuratedOrphan { id: id.into() }, &Corr::internal("test"));
 }
 
 async fn eventually(what: &str, done: impl Fn() -> bool) {

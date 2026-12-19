@@ -95,7 +95,7 @@ async fn snapshot(
 ) -> (Vec<BlocklistSummary>, Option<StorageStatus>) {
     bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .unwrap();
     tokio::time::timeout(WAIT, async {
@@ -152,7 +152,7 @@ async fn subscriptions_persist_across_a_restart() {
         .inbound_tx
         .send(ClientMessage::SubscribeBlocklist {
             url: LIST_URL.into(),
-        })
+        }.into())
         .await
         .unwrap();
     let (_, storage) = snapshot_until(&bridge, &mut rx, "the first download", |l| {
@@ -365,7 +365,7 @@ async fn a_slow_fetch_never_stalls_a_verdict() {
         .inbound_tx
         .send(ClientMessage::SubscribeBlocklist {
             url: LIST_URL.into(),
-        })
+        }.into())
         .await
         .unwrap();
     tokio::time::timeout(WAIT, fetcher.started.notified())
@@ -407,7 +407,7 @@ async fn a_slow_fetch_never_stalls_a_verdict() {
             scope: VerdictScope::ThisHost,
             duration: Some(VerdictDuration::Once),
             remember: None,
-        })
+        }.into())
         .await
         .unwrap();
     // The fetch stays gated until released below, so a verdict that waited

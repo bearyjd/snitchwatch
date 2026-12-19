@@ -28,6 +28,7 @@ use chrono::Utc;
 use snitchwatch_proto::protocol::{Operator, Rule};
 use tracing::warn;
 
+use crate::corr::Corr;
 use crate::blocklists::Enforcement;
 use crate::cache::rules::{RulesCache, SharedRulesCache};
 use crate::daemon_commands::{CommandError, DaemonCommands, ProfileCommand, SendError};
@@ -162,7 +163,10 @@ impl DaemonProfileSink {
     }
 
     async fn send(&self, command: ProfileCommand) -> Result<(), Failure> {
-        let pending = self.commands.send_profile(command).map_err(send_failure)?;
+        let pending = self
+            .commands
+            .send_profile(command, &Corr::internal("enforce"))
+            .map_err(send_failure)?;
         pending.wait(self.timeout).await.map_err(command_failure)
     }
 

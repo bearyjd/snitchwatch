@@ -1,3 +1,4 @@
+use crate::corr::Corr;
 use super::*;
 
 async fn ask_and_resolve(
@@ -131,7 +132,7 @@ async fn a_redial_adopts_the_new_connections_snapshot_and_correlates_its_replies
         .unwrap();
 
     // TCP keeps fan-out; the old connection's reply is ignored.
-    let first = commands.send(delete("new-a")).unwrap();
+    let first = commands.send(delete("new-a"), &Corr::internal("test")).unwrap();
     assert_eq!(next_command(&mut old_commands).await.id, first.id());
     assert_eq!(next_command(&mut new_commands).await.id, first.id());
     old_replies
@@ -143,7 +144,7 @@ async fn a_redial_adopts_the_new_connections_snapshot_and_correlates_its_replies
         Err(CommandError::Timeout)
     );
 
-    let second = commands.send(delete("new-a")).unwrap();
+    let second = commands.send(delete("new-a"), &Corr::internal("test")).unwrap();
     assert_eq!(next_command(&mut new_commands).await.id, second.id());
     new_replies
         .send(daemon_reply(

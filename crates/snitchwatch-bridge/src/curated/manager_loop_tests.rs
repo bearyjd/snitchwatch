@@ -1,6 +1,7 @@
 //! PR #105 re-review: no command is re-sent in a loop, a first run leaves
 //! the firewall alone, and each inert guard holds on its own (LOW-2).
 
+use crate::corr::Corr;
 use super::tests::*;
 use super::*;
 use snitchwatch_proto::protocol::{Action, Rule};
@@ -203,7 +204,7 @@ async fn a_failed_save_after_a_removal_skips_the_next_removal() {
     let curated = harness.curated();
     curated.reconcile().await;
     for id in [FLATPAK, "chronyc-local"] {
-        curated.try_route(ClientMessage::RemoveCuratedDefault { id: id.into() });
+        curated.try_route(ClientMessage::RemoveCuratedDefault { id: id.into() }, &Corr::internal("test"));
     }
     let gate = Arc::new(tokio::sync::Notify::new());
     *harness.hold.lock().unwrap() = Some(gate.clone());
@@ -227,7 +228,7 @@ async fn an_inert_bridge_queues_no_removal() {
     let harness = Harness::new().connect(Daemon::Accept, vec![edited(FLATPAK)]);
     std::fs::write(&harness.file, "not json").unwrap();
     let curated = harness.curated();
-    curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() });
+    curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() }, &Corr::internal("test"));
     let queued = !lock(&curated.inner.state).removals.is_empty();
     assert!(!queued, "a removal was queued while inert");
     assert_eq!(
@@ -246,7 +247,7 @@ async fn a_withdrawn_list_drops_queued_removals() {
     let mut harness = Harness::new().connect(Daemon::Accept, vec![edited(FLATPAK)]);
     let curated = harness.curated();
     curated.reconcile().await;
-    curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() });
+    curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() }, &Corr::internal("test"));
     drop(harness.stream.take());
     curated.reconcile().await;
     assert!(lock(&curated.inner.state).removals.is_empty());

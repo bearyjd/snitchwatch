@@ -1,6 +1,7 @@
 //! [`DaemonCommands::in_flight`]: the commands whose answer may still change
 //! the rules cache (the rules-count hint pauses while any exist).
 
+use crate::corr::Corr;
 use super::*;
 use crate::ws_messages::ServerMessage;
 use snitchwatch_proto::protocol::{Operator, Rule};
@@ -44,8 +45,8 @@ async fn a_command_is_in_flight_until_it_is_answered() {
     assert_eq!(commands.in_flight(), 0);
     let (stream, _rx) = commands.open_stream(None);
     commands.on_reply(stream.id(), &reply(0));
-    let first = commands.send(command()).unwrap();
-    let second = commands.send(command()).unwrap();
+    let first = commands.send(command(), &Corr::internal("test")).unwrap();
+    let second = commands.send(command(), &Corr::internal("test")).unwrap();
     assert_eq!(commands.in_flight(), 2);
     commands.on_reply(stream.id(), &reply(first.id()));
     assert_eq!(commands.in_flight(), 1);
@@ -63,7 +64,7 @@ async fn a_command_that_timed_out_stays_in_flight_for_the_late_reply_grace() {
     let commands = commands();
     let (stream, _rx) = commands.open_stream(None);
     commands.on_reply(stream.id(), &reply(0));
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
     let id = pending.id();
     assert_eq!(
         pending.wait(Duration::from_secs(5)).await,
@@ -76,7 +77,7 @@ async fn a_command_that_timed_out_stays_in_flight_for_the_late_reply_grace() {
     assert_eq!(commands.in_flight(), 0, "the grace is over");
 
     // Answered late, within the grace: no longer in flight.
-    let pending = commands.send(command()).unwrap();
+    let pending = commands.send(command(), &Corr::internal("test")).unwrap();
     let id2 = pending.id();
     assert_ne!(id, id2);
     assert_eq!(
@@ -107,7 +108,7 @@ async fn a_cancelled_wait_forgets_the_command() {
         r#type: Action::ChangeRule as i32,
         ..command()
     };
-    let pending = commands.send(change).unwrap();
+    let pending = commands.send(change, &Corr::internal("test")).unwrap();
     let id = pending.id();
     let cancelled =
         tokio::time::timeout(Duration::from_secs(1), pending.wait(Duration::from_secs(5))).await;
