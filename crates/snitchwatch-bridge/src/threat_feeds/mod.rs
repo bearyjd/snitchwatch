@@ -10,9 +10,15 @@
 //! deny, no notification, no auto-block.
 
 pub mod feeds;
+pub mod fetch;
 pub mod findings;
 pub mod matcher;
 pub mod parse;
+pub mod service;
+pub mod store;
+
+#[cfg(test)]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 mod findings_tests;
@@ -20,3 +26,5 @@ mod findings_tests;
 mod matcher_tests;
 #[cfg(test)]
 mod parse_tests;
+#[cfg(test)]
+mod service_tests;
