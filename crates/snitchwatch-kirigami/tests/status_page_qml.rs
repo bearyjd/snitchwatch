@@ -197,20 +197,32 @@ fn run_probe() -> Value {
         }
     });
     drop(guard);
-    assert!(root_ok.load(Ordering::SeqCst), "probe failed to load: {captured}");
+    assert!(
+        root_ok.load(Ordering::SeqCst),
+        "probe failed to load: {captured}"
+    );
     assert!(!captured.contains("STATUS_PAGE_ERROR"), "{captured}");
     assert!(!captured.contains("Error:"), "QML error: {captured}");
     let line = captured
         .lines()
-        .find_map(|l| l.split_once(MARKER).map(|(_, rest)| rest.trim().to_string()))
+        .find_map(|l| {
+            l.split_once(MARKER)
+                .map(|(_, rest)| rest.trim().to_string())
+        })
         .unwrap_or_else(|| panic!("probe never reported: {captured}"));
     serde_json::from_str(&line).expect("probe JSON")
 }
 
 fn row<'a>(v: &'a Value, scenario: &str, key: &str) -> (&'a str, &'a str) {
-    let r = if key.is_empty() { &v[scenario] } else { &v[scenario][key] };
+    let r = if key.is_empty() {
+        &v[scenario]
+    } else {
+        &v[scenario][key]
+    };
     (
-        r["state"].as_str().unwrap_or_else(|| panic!("{scenario}/{key}: {v}")),
+        r["state"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{scenario}/{key}: {v}")),
         r["detail"].as_str().unwrap_or_default(),
     )
 }
@@ -225,9 +237,20 @@ fn the_page_says_what_each_signal_is_never_guesses_and_links_by_name() {
     let v = run_probe();
 
     // Nothing is claimed before the bridge is up.
-    assert_eq!(row(&v, "initial", "transport"), ("Unknown", "Connecting to the Snitchwatch background service."), "{v}");
+    assert_eq!(
+        row(&v, "initial", "transport"),
+        (
+            "Unknown",
+            "Connecting to the Snitchwatch background service."
+        ),
+        "{v}"
+    );
     assert_eq!(row(&v, "initial", "daemon"), ("Unknown", DOWN), "{v}");
-    assert_eq!(row(&v, "initial", "monitor"), ("Unknown", NOT_REPORTED), "{v}");
+    assert_eq!(
+        row(&v, "initial", "monitor"),
+        ("Unknown", NOT_REPORTED),
+        "{v}"
+    );
     assert_eq!(row(&v, "initial", "blocklists"), ("Unknown", DOWN), "{v}");
     assert_eq!(row(&v, "initial", "history").0, "Unknown", "{v}");
 
@@ -245,40 +268,97 @@ fn the_page_says_what_each_signal_is_never_guesses_and_links_by_name() {
 
     // opensnitchd: waiting, healthy, stale-while-down, problem.
     assert_eq!(row(&v, "waiting", "daemon"), ("Unknown", WAITING), "{v}");
-    assert_eq!(row(&v, "waiting", "blocklists"), ("Unknown", "No blocklist subscriptions reported."), "{v}");
-    assert_eq!(row(&v, "healthy", "daemon"), ("Healthy", "Daemon reachable; firewall checks passed"), "{v}");
-    assert_eq!(v["healthy"]["daemonNote"], "No statistics received from opensnitchd yet.", "{v}");
-    assert_eq!(v["healthyStats"]["daemonNote"], "Receiving statistics from opensnitchd 1.8.0.", "{v}");
-    assert_eq!(row(&v, "healthyBridgeDown", "daemon"), ("Unknown", DOWN), "{v}");
     assert_eq!(
-        row(&v, "problem", "daemon"),
-        ("Problem", "Daemon or firewall issue reported \u{2014} see Daemon Health for details"),
+        row(&v, "waiting", "blocklists"),
+        ("Unknown", "No blocklist subscriptions reported."),
         "{v}"
     );
-    assert_eq!(v["problem"]["daemonNote"], "(0 items)", "no stats note beside a problem: {v}");
+    assert_eq!(
+        row(&v, "healthy", "daemon"),
+        ("Healthy", "Daemon reachable; firewall checks passed"),
+        "{v}"
+    );
+    assert_eq!(
+        v["healthy"]["daemonNote"], "No statistics received from opensnitchd yet.",
+        "{v}"
+    );
+    assert_eq!(
+        v["healthyStats"]["daemonNote"], "Receiving statistics from opensnitchd 1.8.0.",
+        "{v}"
+    );
+    assert_eq!(
+        row(&v, "healthyBridgeDown", "daemon"),
+        ("Unknown", DOWN),
+        "{v}"
+    );
+    assert_eq!(
+        row(&v, "problem", "daemon"),
+        (
+            "Problem",
+            "Daemon or firewall issue reported \u{2014} see Daemon Health for details"
+        ),
+        "{v}"
+    );
+    assert_eq!(
+        v["problem"]["daemonNote"], "(0 items)",
+        "no stats note beside a problem: {v}"
+    );
     assert_eq!(v["problem"]["daemon"]["link"], 1, "{v}");
 
     // Process monitor: the model's own line, never a named mode.
-    assert_eq!(row(&v, "healthy", "monitor"), ("Unknown", NOT_REPORTED), "{v}");
+    assert_eq!(
+        row(&v, "healthy", "monitor"),
+        ("Unknown", NOT_REPORTED),
+        "{v}"
+    );
     let (state, detail) = row(&v, "fallback", "monitor");
     assert_eq!(state, "Warning", "{v}");
     assert_eq!(detail, v["fallbackModelLine"].as_str().unwrap(), "{v}");
-    assert!(detail.starts_with("Process monitor: eBPF did not start"), "{v}");
+    assert!(
+        detail.starts_with("Process monitor: eBPF did not start"),
+        "{v}"
+    );
 
     // Blocklists.
-    assert_eq!(row(&v, "listsOk", ""), ("Healthy", "1 blocklist subscribed; no problems reported."), "{v}");
+    assert_eq!(
+        row(&v, "listsOk", ""),
+        ("Healthy", "1 blocklist subscribed; no problems reported."),
+        "{v}"
+    );
     for (scenario, needle) in [
-        ("listsOverLimit", "Some blocklists are over the size limit and are not applied."),
-        ("listsNotEnforced", "Some blocklists are not confirmed to be blocking."),
-        ("listsMemory", "Subscriptions are kept in memory only and are not applied to the firewall."),
-        ("listsUnreadable", "Saved blocklist subscriptions could not be read."),
-        ("listsLeftover", "2 leftover blocklist rules in the firewall are not managed by this service."),
+        (
+            "listsOverLimit",
+            "Some blocklists are over the size limit and are not applied.",
+        ),
+        (
+            "listsNotEnforced",
+            "Some blocklists are not confirmed to be blocking.",
+        ),
+        (
+            "listsMemory",
+            "Subscriptions are kept in memory only and are not applied to the firewall.",
+        ),
+        (
+            "listsUnreadable",
+            "Saved blocklist subscriptions could not be read.",
+        ),
+        (
+            "listsLeftover",
+            "2 leftover blocklist rules in the firewall are not managed by this service.",
+        ),
     ] {
         let (state, detail) = row(&v, scenario, "");
         assert_eq!(state, "Warning", "{scenario}: {v}");
-        assert!(detail.contains(needle), "{scenario}: {detail:?} lacks {needle:?}");
+        assert!(
+            detail.contains(needle),
+            "{scenario}: {detail:?} lacks {needle:?}"
+        );
     }
-    assert_eq!(row(&v, "listsNone", ""), ("Unknown", "No blocklist subscriptions reported."), "{v}");
+    assert_eq!(
+        row(&v, "listsNone", ""),
+        ("Unknown", "No blocklist subscriptions reported."),
+        "{v}"
+    );
 
     // History: fixed text, a link, never a state it could not know.
     let (state, detail) = row(&v, "healthy", "history");
@@ -292,7 +372,10 @@ fn the_page_says_what_each_signal_is_never_guesses_and_links_by_name() {
 
     // Every link is named, tabbable and opens its own page.
     let buttons = v["buttons"].as_array().expect("buttons");
-    let names: Vec<&str> = buttons.iter().map(|b| b["name"].as_str().unwrap()).collect();
+    let names: Vec<&str> = buttons
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
     assert_eq!(
         names,
         [
