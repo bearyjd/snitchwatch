@@ -14,6 +14,7 @@
         { name: "Make rules from what I saw", title: "Make rules from what I saw", first: "ComboBox 'For how long: 24 hours (default)'" },
         { name: "Security Scan", title: "Security Scan", first: "GuardedButton 'Run Deep Scan'" },
         { name: "Settings & Diagnostics", title: "Settings & Diagnostics", first: "RoundedButton 'Download optional DB-IP City Lite…'" },
+        { name: "Status", title: "Status", first: "GuardedButton 'Open Daemon Health'" },
         { name: "Daemon Health", title: "Daemon Health", first: "RoundedButton 'Recheck'" },
         { name: "About", title: "About", first: "Button 'Copy version info'" }
     ]

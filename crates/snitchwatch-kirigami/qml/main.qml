@@ -660,6 +660,16 @@ Kirigami.ApplicationWindow {
         }
     }
     Component {
+        id: statusPageComponent
+        StatusPage {
+            bridge: bridgeFeed
+            daemonHealth: daemonHealthModel
+            traffic: trafficModel
+            blocklists: blocklistsModel
+            onOpenPage: key => root.globalDrawer.openPage(key)
+        }
+    }
+    Component {
         id: aboutPageComponent
         AboutPage { daemonConnected: bridgeFeed.ok && !daemonHealthModel.daemonDown && trafficModel.statsReceived; daemonVersion: trafficModel.daemonVersion }
     }
@@ -773,6 +783,7 @@ Kirigami.ApplicationWindow {
             learningReview: learningReviewPageComponent,
             scanner: scannerPageComponent,
             diagnostics: diagnosticsPageComponent,
+            status: statusPageComponent,
             daemonHealth: daemonHealthPageComponent,
             about: aboutPageComponent
         })

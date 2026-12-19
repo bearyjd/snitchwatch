@@ -433,6 +433,8 @@ pub const ALL_QML: &[(&str, &str)] = &[
     ),
     ("ScannerPage.qml", include_str!("../../qml/ScannerPage.qml")),
     ("SizedOverlaySheet.qml", SIZED_SHEET),
+    ("StatusPage.qml", include_str!("../../qml/StatusPage.qml")),
+    ("StatusRow.qml", include_str!("../../qml/StatusRow.qml")),
     ("TrafficPage.qml", include_str!("../../qml/TrafficPage.qml")),
     ("Theme.qml", include_str!("../../qml/Theme.qml")),
     ("TextTrace.qml", include_str!("../../qml/TextTrace.qml")),
