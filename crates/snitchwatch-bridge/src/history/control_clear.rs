@@ -25,7 +25,7 @@ use super::budget::Budget;
 use super::control::{persist_off, restore_settings, spawn_capture, ControlGate, Refused};
 use super::control_files::{FileId, FilesError, Replaced, Step, StoreDir, STAGED};
 use super::control_preview::{
-    recheck_tombstone, scan_events, Checksum, PreviewSession, ScanError, Token, TokenId,
+    recheck_tombstone, scan_events, Checksum, PreviewSession, ScanError, Token, TokenId, TokenScope,
 };
 use super::{schema, settings, Location, Settings, DB_FILE};
 
@@ -120,6 +120,10 @@ impl PreviewSession {
         let _op = gate.begin()?;
         let location = gate.owned_location()?;
         let token = self.take_token(id)?;
+        // A scoped token (PR 10b) is authority for its own operation only.
+        if token.scope != TokenScope::All {
+            return Err(Refused::StaleToken);
+        }
         let guard = gate.quiesce()?;
         gate.check_owner()?;
         // What an earlier removal left (a tombstone that could not be
@@ -290,7 +294,11 @@ impl ControlGate {
 
     /// Records on the replaced store, with one retry: the clear cannot be
     /// undone, so a passing failure is worth a second try.
-    fn record_again(&self, location: &Location, settings: &Settings) -> Result<(), String> {
+    pub(super) fn record_again(
+        &self,
+        location: &Location,
+        settings: &Settings,
+    ) -> Result<(), String> {
         let first = || {
             #[cfg(test)]
             if super::control_files::take_fault(super::control_files::Fault::FirstResume) {
@@ -308,7 +316,7 @@ impl ControlGate {
 
     /// A refusal after the writer stopped: restart recording and say so if
     /// that failed too, instead of claiming that nothing changed.
-    fn undo(
+    pub(super) fn undo(
         &self,
         location: &Location,
         changed: Option<Settings>,
@@ -327,7 +335,7 @@ impl ControlGate {
 
     /// Put the settings back and record again on whatever store is there (a
     /// missing one is created empty).
-    fn rollback(
+    pub(super) fn rollback(
         &self,
         location: &Location,
         changed: Option<Settings>,

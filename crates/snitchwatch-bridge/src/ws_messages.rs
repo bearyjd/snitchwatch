@@ -18,13 +18,13 @@ mod status_wire;
 mod verdict_wire;
 pub use crate::curated::intent::IntentContext;
 pub use blocklist_wire::{
-    BLOCKLIST_ENTRIES_PAGE_MAX, BlocklistEntry, BlocklistSummary, ENFORCEMENT_NOT_ENFORCED,
+    BlocklistEntry, BlocklistSummary, BLOCKLIST_ENTRIES_PAGE_MAX, ENFORCEMENT_NOT_ENFORCED,
     ENFORCEMENT_PENDING, ENFORCEMENT_RULE_INSTALLED, LEFTOVER_CAUSE_NO_STATE_DIR,
     LEFTOVER_CAUSE_STORE_UNREADABLE,
 };
 pub use curated_wire::{
-    CuratedIntentPurpose, CuratedRequestOutcome, CuratedRequestResult, IntentDecodeError,
-    decode_client_message,
+    decode_client_message, CuratedIntentPurpose, CuratedRequestOutcome, CuratedRequestResult,
+    IntentDecodeError,
 };
 
 pub use diagnostic_wire::{
@@ -32,16 +32,16 @@ pub use diagnostic_wire::{
 };
 pub use history_control_wire::{HistoryControlOutcome, HistoryControlToken};
 pub use history_wire::{
-    HISTORY_CONSENT_TEXT_ID, HistoryConsent, HistoryCursor, HistoryHealth, HistoryOutcome,
-    HistoryStatus,
+    HistoryConsent, HistoryCursor, HistoryHealth, HistoryOutcome, HistoryStatus,
+    HISTORY_CONSENT_TEXT_ID,
 };
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
 pub use rule_wire::{RuleCommandOutcome, RuleHitWire};
 pub use status_wire::{AboutInfo, ConnectionsStatus, DaemonPolicy, StorageStatus, TrafficEvent};
 pub use verdict_wire::{
-    AutoAnswer, ConnectionRow, VerdictAction, VerdictDuration, VerdictScope,
-    effective_verdict_duration,
+    effective_verdict_duration, AutoAnswer, ConnectionRow, VerdictAction, VerdictDuration,
+    VerdictScope,
 };
 
 use crate::notice::Notice;
@@ -506,6 +506,23 @@ client_message! {
         request_id: String,
         token: HistoryControlToken,
     },
+    HistoryRangePreview {
+        request_id: String,
+        from_ms: i64,
+        to_ms: i64,
+    },
+    HistoryRangeDelete {
+        request_id: String,
+        token: HistoryControlToken,
+    },
+    HistoryRetentionPreview {
+        request_id: String,
+        retention_days: u16,
+    },
+    HistoryRetentionReduce {
+        request_id: String,
+        token: HistoryControlToken,
+    },
     RequestCacheSummaryExport {
         request_id: String,
         schema_version: u64,
@@ -798,7 +815,11 @@ impl std::fmt::Debug for ClientMessage {
             | Self::HistoryRetention { .. } => f.write_str("ClientMessage(History)"),
             Self::HistoryPreview { .. }
             | Self::HistoryClear { .. }
-            | Self::HistoryDelete { .. } => f.write_str("ClientMessage(HistoryControl)"),
+            | Self::HistoryDelete { .. }
+            | Self::HistoryRangePreview { .. }
+            | Self::HistoryRangeDelete { .. }
+            | Self::HistoryRetentionPreview { .. }
+            | Self::HistoryRetentionReduce { .. } => f.write_str("ClientMessage(HistoryControl)"),
             Self::RequestCacheSummaryExport { .. } => {
                 f.write_str("ClientMessage(RequestCacheSummaryExport)")
             }

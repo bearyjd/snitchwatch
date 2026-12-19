@@ -19,11 +19,12 @@ pub mod caps;
 pub mod capture;
 mod capture_stats;
 pub mod control;
-pub(crate) mod control_wire;
 mod control_clear;
 mod control_files;
 mod control_lock;
 pub mod control_preview;
+mod control_scoped;
+pub(crate) mod control_wire;
 mod correlation;
 pub mod durable;
 mod expiry_budget;
@@ -286,6 +287,10 @@ mod control_reader_tests;
 mod control_recheck_tests;
 #[cfg(test)]
 mod control_refusal_tests;
+#[cfg(test)]
+mod control_scoped_crash_tests;
+#[cfg(test)]
+mod control_scoped_tests;
 #[cfg(test)]
 mod control_staged_file_tests;
 #[cfg(test)]

@@ -103,6 +103,7 @@ fn the_recheck_is_not_cut_by_the_previews_statement_budget() {
         .gate
         .preview_client()
         .issue_token(Token {
+            scope: super::control_preview::TokenScope::All,
             generation: rig.gate.generation().current(),
             max_id: scan.max_id,
             checksum: scan.checksum,

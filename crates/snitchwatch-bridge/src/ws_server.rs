@@ -24,11 +24,11 @@ use crate::profiles::ProfilesManager;
 use crate::ws_messages::{ClientMessage, DaemonPolicy, ServerMessage};
 use anyhow::Context;
 use axum::{
-    Extension, Router,
-    extract::State,
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::State,
     response::IntoResponse,
     routing::get,
+    Extension, Router,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -276,6 +276,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
     if history_client.is_some() {
         capabilities.push(crate::bridge_capabilities::HISTORY_CONTROL_V1.to_owned());
         capabilities.push(crate::bridge_capabilities::HISTORY_V1.to_owned());
+        capabilities.push(crate::bridge_capabilities::HISTORY_SCOPED_DELETE_V1.to_owned());
     }
     let authenticated = ServerMessage::Authenticated { capabilities };
     if !send_frame(

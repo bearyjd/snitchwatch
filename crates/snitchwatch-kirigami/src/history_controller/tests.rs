@@ -62,6 +62,11 @@ fn every_kind() -> Vec<(Outcome, bool)> {
         Outcome::TooManyCarried,
         Outcome::InvalidRequest,
         Outcome::Deleted,
+        // Replies to the scoped removals (PR 10b), which this GUI does not
+        // send yet: unrecognised here.
+        Outcome::Removed { events: 2 },
+        Outcome::PartiallyRemoved { events: 2 },
+        Outcome::RemovedNotResumed { events: 2 },
         serde_json::from_value(json!({"outcome": "previewed", "token": "0123456789abcdef",
             "count": 1, "fromMs": null, "toMs": null, "approxBytes": 1, "leftover": false}))
         .unwrap(),
@@ -80,6 +85,9 @@ fn every_kind() -> Vec<(Outcome, bool)> {
                 | Outcome::Failed
                 // Not a reply to a clear: treated as unrecognised.
                 | Outcome::Deleted
+                | Outcome::Removed { .. }
+                | Outcome::PartiallyRemoved { .. }
+                | Outcome::RemovedNotResumed { .. }
                 | Outcome::Previewed { .. } => true,
                 Outcome::Busy
                 | Outcome::Unavailable
@@ -112,26 +120,26 @@ fn every_clear_outcome_kind_has_its_own_accurate_text() {
         let result = clear_result(&reply(&outcome));
         assert!(!result.notice.is_empty(), "{}", label(&outcome));
         assert_eq!(result.refresh, refreshes, "{}", label(&outcome));
-        if matches!(outcome, Outcome::Deleted | Outcome::Previewed { .. }) {
+        let foreign = matches!(
+            outcome,
+            Outcome::Deleted
+                | Outcome::Previewed { .. }
+                | Outcome::Removed { .. }
+                | Outcome::PartiallyRemoved { .. }
+                | Outcome::RemovedNotResumed { .. }
+        );
+        if foreign {
             assert!(
                 result.notice.contains("does not recognise"),
                 "{}",
                 label(&outcome)
             );
         } else {
-            if matches!(outcome, Outcome::Deleted | Outcome::Previewed { .. }) {
-                assert!(
-                    result.notice.contains("does not recognise"),
-                    "{}",
-                    label(&outcome)
-                );
-            } else {
-                assert!(
-                    seen.insert(result.notice.clone()),
-                    "shared text: {}",
-                    result.notice
-                );
-            }
+            assert!(
+                seen.insert(result.notice.clone()),
+                "shared text: {}",
+                result.notice
+            );
         }
     }
 }

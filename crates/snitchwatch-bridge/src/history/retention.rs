@@ -34,6 +34,15 @@ pub(super) enum Victims<'a> {
     Process(&'a str),
     /// Events older than the cutoff (tier 1).
     Before(i64),
+    /// A confirmed range delete (PR 10b): events with `from <= ts_ms < to`
+    /// and `id <= max_id`, the rows the preview counted. Spends no expiry
+    /// budget: the user approved exactly this set.
+    Window { from: i64, to: i64, max_id: i64 },
+    /// A confirmed retention reduction (PR 10b): events older than the
+    /// cutoff frozen at the preview, `id <= max_id`. Like `Before`, but the
+    /// user approved the set, so neither the expiry budget nor a pass cap
+    /// applies.
+    Aged { cutoff: i64, max_id: i64 },
 }
 
 /// A row picked for deletion.
@@ -50,6 +59,8 @@ struct Picked {
 #[derive(Debug, Default)]
 pub(super) struct Removed {
     pub(super) rows: u64,
+    /// Events removed, repeats counted (the preview's unit).
+    pub(super) events: u64,
     pub(super) first_ts: i64,
     pub(super) last_ts: i64,
     /// Event bytes per process, by [`row_bytes_sql`].
@@ -80,6 +91,8 @@ pub(super) fn pick_sql(victims: Victims<'_>, cursor: bool) -> String {
         Victims::Oldest => ("1", 0),
         Victims::Process(_) => ("coalesce(process_path, '') = ?1", 1),
         Victims::Before(_) => ("ts_ms < ?1", 1),
+        Victims::Window { .. } => ("ts_ms >= ?1 AND ts_ms < ?2 AND id <= ?3", 3),
+        Victims::Aged { .. } => ("ts_ms < ?1 AND id <= ?2", 2),
     };
     let select = format!(
         "SELECT id, ts_ms, coalesce(process_path, ''), rule_hash, {}, repeat_count FROM events \
@@ -114,6 +127,8 @@ fn pick(
         Victims::Oldest => vec![],
         Victims::Process(p) => vec![p.to_string().into()],
         Victims::Before(cutoff) => vec![cutoff.into()],
+        Victims::Window { from, to, max_id } => vec![from.into(), to.into(), max_id.into()],
+        Victims::Aged { cutoff, max_id } => vec![cutoff.into(), max_id.into()],
     };
     if let Some((ts, id)) = after {
         args.extend([ts.into(), id.into()]);
@@ -142,7 +157,11 @@ fn marker(
     count: u64,
 ) -> (Gap, EvictionKind) {
     let (start_ms, end_ms, kind) = match victims {
-        Victims::Process(_) => (removed.first_ts, removed.last_ts, EvictionKind::Process),
+        // A window may leave rows accepted after its preview inside the span,
+        // so it claims no more than a sparse span, as a process does.
+        Victims::Process(_) | Victims::Window { .. } => {
+            (removed.first_ts, removed.last_ts, EvictionKind::Process)
+        }
         // A prefix: everything before the earliest survivor, pre-epoch
         // events (a bad clock) included.
         _ => (
@@ -235,6 +254,7 @@ fn delete_chunk(
     if let Victims::Process(process) = victims {
         removed.snapshot_owner_changed = snapshot_owner_changed(conn, &hashes, process)?;
     }
+    removed.events = count;
     if removed.rows > 0 {
         let earliest: Option<i64> =
             conn.query_row("SELECT min(ts_ms) FROM events", [], |r| r.get(0))?;
@@ -286,6 +306,12 @@ impl Engine {
         self.note_released(&removed);
         self.tally.removed(&removed.by_process);
         Ok((report, removed))
+    }
+
+    /// Whether any of `victims` is left (a confirmed scoped removal that ran
+    /// out of time asks, so that it does not call a finished job partial).
+    pub(super) fn victims_left(&self, victims: Victims<'_>) -> Result<bool, WriteError> {
+        Ok(!pick(self.connection(), victims, 1, None)?.is_empty())
     }
 
     /// One chunk of the oldest events of all (tier 3).

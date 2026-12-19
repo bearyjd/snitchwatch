@@ -30,7 +30,7 @@ use super::lifecycle::{AcceptanceSeq, Generation};
 use super::pins::PinRegistry;
 use super::reader_registry::{ControlGuard, ReaderRegistry};
 use super::writer::Engine;
-use super::{Location, Mode, Settings, State, load_state, locate, open_store, settings};
+use super::{load_state, locate, open_store, settings, Location, Mode, Settings, State};
 
 /// Why a control operation did nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -88,6 +88,15 @@ pub enum Refused {
     /// a power loss may bring the old store back.
     #[error("history was cleared, but the change may not survive a power loss: {0}")]
     ClearedNotDurable(String),
+    /// A range delete or retention reduction removed `events` and then
+    /// stopped (its time limit, or a failed chunk): what was removed stays
+    /// removed, each chunk with its marker, and the rest of the scope is still
+    /// stored. Preview again to continue.
+    #[error("{events} events were removed, then the work stopped: {reason}; preview again")]
+    PartiallyRemoved { events: u64, reason: String },
+    /// The removal finished and recording could not be started again.
+    #[error("{events} events were removed; recording could not be resumed: {reason}")]
+    RemovedNotResumed { events: u64, reason: String },
     /// The clear happened, but a subsequent check or recovery step failed.
     #[error("history was cleared, but {0}")]
     ClearedWithWarnings(String),
@@ -108,6 +117,9 @@ pub struct Limits {
     /// How long one statement of the advisory preview scan may run. The
     /// authoritative recheck at confirm is not bounded by it.
     pub statement: Duration,
+    /// How long a range delete or retention reduction may keep removing
+    /// chunks (PR 10b) before it stops and says how much it removed.
+    pub removal: Duration,
 }
 
 impl Default for Limits {
@@ -117,6 +129,7 @@ impl Default for Limits {
             extension: Duration::from_secs(3),
             token_ttl: Duration::from_secs(60),
             statement: Duration::from_millis(100),
+            removal: Duration::from_secs(20),
         }
     }
 }

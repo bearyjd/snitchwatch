@@ -106,6 +106,10 @@ pub fn apply(
         | ClientMessage::HistoryPreview { .. }
         | ClientMessage::HistoryClear { .. }
         | ClientMessage::HistoryDelete { .. }
+        | ClientMessage::HistoryRangePreview { .. }
+        | ClientMessage::HistoryRangeDelete { .. }
+        | ClientMessage::HistoryRetentionPreview { .. }
+        | ClientMessage::HistoryRetentionReduce { .. }
         // Routed to bridge-cli's `rules_import` task before this point.
         | ClientMessage::RequestCacheSummaryExport { .. }
         | ClientMessage::CancelCacheSummaryExport { .. }

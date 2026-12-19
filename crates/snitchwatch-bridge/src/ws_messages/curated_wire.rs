@@ -1,6 +1,6 @@
 //! Strict raw-frame boundary for modern consent operations. The top-level
 //! visitor preserves duplicate keys before any serde_json value map exists.
-use super::{ClientMessage, valid_request_id};
+use super::{valid_request_id, ClientMessage};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -326,7 +326,11 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
             Ok(
                 ClientMessage::HistoryPreview { request_id }
                 | ClientMessage::HistoryClear { request_id, .. }
-                | ClientMessage::HistoryDelete { request_id, .. },
+                | ClientMessage::HistoryDelete { request_id, .. }
+                | ClientMessage::HistoryRangePreview { request_id, .. }
+                | ClientMessage::HistoryRangeDelete { request_id, .. }
+                | ClientMessage::HistoryRetentionPreview { request_id, .. }
+                | ClientMessage::HistoryRetentionReduce { request_id, .. },
             ) => {
                 return Err(IntentDecodeError {
                     modern: true,
