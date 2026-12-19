@@ -57,6 +57,8 @@ pub fn startup_delay(
     from_list.max(from_attempt)
 }
 
-fn elapsed(now_ms: i64, then_ms: i64) -> Duration {
+/// How long before `now_ms` the time `then_ms` was; zero for a time in the
+/// future.
+pub fn elapsed(now_ms: i64, then_ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(now_ms.saturating_sub(then_ms)).unwrap_or(0))
 }

@@ -440,3 +440,23 @@ async fn enable_and_disable_at_the_same_time_leave_memory_and_disk_agreeing() {
         assert_eq!(s.status().enabled, on_disk, "memory and disk disagree");
     }
 }
+
+/// After a restart, switching it off and on again must not be a way around
+/// the saved attempt either.
+#[tokio::test(start_paused = true)]
+async fn off_and_on_right_after_a_restart_still_waits_for_the_saved_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let clocks = Clocks::new();
+    let store = Store::new(dir.path());
+    consent(&store);
+    attempted(&store, clocks.now_ms() - 5 * 60_000, 1);
+    let fetcher = FakeFetcher::healthy();
+    let s = clocks.start(fetcher.clone(), dir.path());
+    s.disable().await.unwrap();
+    s.enable().await.unwrap();
+    s.tick().await;
+    assert!(fetcher.calls().is_empty(), "{:?}", fetcher.calls());
+    clocks.advance(56 * MINUTE).await;
+    s.tick().await;
+    assert_eq!(fetcher.calls().len(), 3);
+}

@@ -18,7 +18,7 @@ use super::fetch::ThreatFeedFetch;
 use super::findings::{ConnectionSummary, Finding, Ring, FINDINGS_CAP};
 use super::matcher::Matcher;
 use super::parse::{parse, Cidr, ParseError};
-use super::schedule::{gap_after, startup_delay, Attempt};
+use super::schedule::{elapsed, gap_after, startup_delay, Attempt};
 pub use super::schedule::{BACKOFF, MIN_GAP, REFRESH_INTERVAL};
 use super::store::{Consent, Leftover, Store};
 use crate::translator::verdict::sanitize_for_display;
@@ -166,6 +166,13 @@ impl ThreatFeeds {
                     state.updated_ms = Some(fetched_ms);
                 }
                 inner.attempts[i] = attempt;
+                // So that Disable then Enable within the hour of a saved
+                // attempt (this run or an earlier one) waits too. A time that
+                // cannot be placed counts as just now.
+                inner.last_fetch[i] = attempt.map(|a| {
+                    let ago = elapsed(now_ms, a.attempt_ms);
+                    now.checked_sub(ago).unwrap_or(now)
+                });
             }
             rebuild(&mut inner);
             info!("threat feeds are on (saved choice)");

@@ -19,7 +19,7 @@ were read from the official pages on 2026-12-19 (reachable from this session).
 |----|------|-----|--------|
 | `feodo-ipblocklist` | abuse.ch Feodo Tracker (botnet C2 IPs) | `https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt` | text: `#` comments, one IP per line |
 | `spamhaus-drop-v4` | Spamhaus DROP (IPv4) | `https://www.spamhaus.org/drop/drop_v4.json` | NDJSON: `{"cidr":"1.10.16.0/20","sblid":..,"rir":..}` per line, last line `{"type":"metadata",...}` |
-| `spamhaus-drop-v6` | Spamhaus DROP (IPv6) | `https://www.spamhaus.org/drop/drop_v6.json` | same NDJSON (v6 CIDRs). **Format of the v6 file inferred from v4; not fetched. UNVERIFIED.** |
+| `spamhaus-drop-v6` | Spamhaus DROP (IPv6) | `https://www.spamhaus.org/drop/drop_v6.json` | same NDJSON (v6 CIDRs). **Format of the v6 file inferred from v4. Checked 2026-12-19 against one real fetch: 91 entries parse under the same rules (about 12M /48 blocks of IPv6 coverage against the cap of 4.4e12); the format can still change.** |
 
 Terms, as read:
 
@@ -127,7 +127,8 @@ only hook lines.
   shipped unit has, still makes at most one GET per feed per hour (the earlier
   draft of this plan wrongly leaned on systemd's start limit, which the
   unit disables). Switching off and on in one process is covered by the
-  in-memory last-fetch time; "Disable" deletes `attempts.json` with the other
+  in-memory last-fetch time, which is also seeded from the saved attempt at
+  start; "Disable" deletes `attempts.json` with the other
   files, so disable, restart, enable by hand is bounded only by the owner's
   own actions. Feeds are fetched one at a time.
   **Disable and enable are serialized** (one switch lock) and each bumps an
@@ -262,6 +263,9 @@ has shipped yet.
   count can be well above the number of real connections. It is labelled
   "Reported N times"; deduplicating by daemon event identity is left for a
   later slice.
+- Disable, then enable, then a crash before the next fetch: Disable deletes
+  `attempts.json`, so the restart may fetch once more inside the hour. It
+  needs a manual toggle and is bounded to one fetch per toggle.
 - Tests do not reach two windows: a `disable` landing between a refresh's
   commit and its file write (the write is guarded by the epoch under the
   store gate, which is reviewed but not driven by a test), and the matcher
