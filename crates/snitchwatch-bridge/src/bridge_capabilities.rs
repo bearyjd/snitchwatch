@@ -81,6 +81,14 @@ pub const DAEMON_POLICY_V1: &str = "daemonPolicyV1";
 /// none of the requests unless it sees this string.
 pub const THREAT_FEEDS_V1: &str = "threatFeedsV1";
 
+/// Threat feed consent bound to the feed list (#488). Pushed with
+/// [`THREAT_FEEDS_V1`] and only then. It means: `threatFeedsEnable` accepts
+/// `feedsDigest` (refused with `consentStale` when it is not this bridge's
+/// list), and the status carries `feedsDigest`, `reconsentRequired`,
+/// `maxListAgeSecs` and per-feed `expired`. A client that does not see this
+/// string sends no digest (an older bridge would reject the field).
+pub const THREAT_FEEDS_CONSENT_V2: &str = "threatFeedsConsentV2";
+
 /// What this bridge advertises to every authenticated client.
 pub fn advertised() -> Vec<String> {
     vec![

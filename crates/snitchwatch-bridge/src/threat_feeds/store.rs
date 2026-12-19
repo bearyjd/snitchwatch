@@ -1,5 +1,8 @@
 //! What survives a restart: the user's consent and each feed's last good
-//! list, under `<state>/threat-feeds/`. Findings are never saved.
+//! list, under `<state>/threat-feeds/`. Findings are never saved. The one
+//! thing that survives "Disable" is `attempts.json` (times and counts, no
+//! addresses): it is what keeps the one-fetch-an-hour limit across an off, a
+//! restart and an on.
 //!
 //! Files go through `state_file` (0600, owner-only, no symlinks, size
 //! capped, replaced by an atomic rename). A missing, unreadable, corrupt or
@@ -30,6 +33,11 @@ pub struct Consent {
     pub enabled: bool,
     pub consent_text_id: String,
     pub accepted_ms: i64,
+    /// Digest of the feed list the user agreed to (`consent::feeds_digest`).
+    /// Missing (a choice saved before this existed) or different from the
+    /// bridge's current list: the choice does not count.
+    #[serde(default)]
+    pub feeds_digest: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,6 +134,10 @@ impl Store {
         let file: FeedFile = self.read(&format!("{id}.json"), FEED_MAX_BYTES)?;
         // Re-validated like a fresh download: a cache someone edited is no
         // more trusted than a feed.
+        if file.list.trim().is_empty() {
+            // A valid empty list (a feed that had delisted everything).
+            return Some((file.fetched_ms, Vec::new()));
+        }
         let entries = parse(FeedFormat::IpText, file.list.as_bytes()).ok()?;
         Some((file.fetched_ms, entries))
     }
@@ -136,23 +148,33 @@ impl Store {
     }
 
     /// Turns the saved choice off with an atomic write first, then removes
-    /// everything. If the removal fails part way, the choice is already off.
+    /// every saved list and the choice, keeping only `attempts.json` (see the
+    /// module doc). If the removal fails part way, the choice is already off.
     pub fn forget_all(&self) -> Result<(), Leftover> {
         if !matches!(fs::symlink_metadata(&self.dir), Ok(m) if m.is_dir()) {
             // Nothing there to read as consent (or nothing safe to touch).
-            return self.remove_all().map_err(|_| Leftover::Choice);
+            return self.remove_files(true).map_err(|_| Leftover::Choice);
         }
         let off = Consent {
             enabled: false,
             consent_text_id: String::new(),
             accepted_ms: 0,
+            feeds_digest: String::new(),
         };
         let choice_is_off = self.save_consent(&off).is_ok();
-        match self.remove_all() {
+        match self.remove_files(true) {
             Ok(()) => Ok(()),
             Err(_) if choice_is_off || self.consent_file_is_gone() => Err(Leftover::Files),
             Err(_) => Err(Leftover::Choice),
         }
+    }
+
+    /// The folder holds `attempts.json` and nothing else.
+    fn holds_only_attempts(&self) -> bool {
+        fs::read_dir(&self.dir).is_ok_and(|entries| {
+            let names: Vec<_> = entries.flatten().map(|e| e.file_name()).collect();
+            names == [std::ffi::OsString::from(ATTEMPTS_FILE)]
+        })
     }
 
     fn consent_file_is_gone(&self) -> bool {
@@ -167,12 +189,18 @@ impl Store {
     /// tried; the first failure is returned. A folder that is a link or not
     /// a folder is never followed.
     pub fn remove_all(&self) -> io::Result<()> {
+        self.remove_files(false)
+    }
+
+    /// [`remove_all`](Self::remove_all), optionally leaving `attempts.json` (and
+    /// then the folder that holds it).
+    fn remove_files(&self, keep_attempts: bool) -> io::Result<()> {
         match fs::symlink_metadata(&self.dir) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
                 return Err(state_file::invalid(
                     "the threat feed folder is not a folder",
-                ))
+                ));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
@@ -188,14 +216,17 @@ impl Store {
         match fs::read_dir(&self.dir) {
             Ok(entries) => {
                 for entry in entries.flatten() {
-                    if entry.file_type().is_ok_and(|t| !t.is_dir()) {
+                    let keep = keep_attempts && entry.file_name() == ATTEMPTS_FILE;
+                    if !keep && entry.file_type().is_ok_and(|t| !t.is_dir()) {
                         note(fs::remove_file(entry.path()));
                     }
                 }
             }
             Err(e) => note(Err(e)),
         }
-        note(fs::remove_dir(&self.dir));
+        if !(keep_attempts && self.holds_only_attempts()) {
+            note(fs::remove_dir(&self.dir));
+        }
         first_error.map_or(Ok(()), Err)
     }
 }

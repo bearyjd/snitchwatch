@@ -16,6 +16,7 @@
 | `curated-defaults.json` | `bridge curated/store.rs:295` |
 | `rule_hits.json` | `bridge-cli rule_hits_storage.rs:19` |
 | `history/history.db`, `history/settings.json` (recording off by default) | `bridge history/mod.rs:33-35,100` |
+| `threat-feeds/state.json` (consent + feed-list digest), `<feed id>.json` (last good list), `attempts.json` (kept by Disable) | `bridge threat_feeds/store.rs` |
 
 ## Daemon-side rules
 JSON files owned by opensnitchd (`/etc/opensnitchd/rules`); the bridge only sends `ChangeRule`/`DeleteRule` (`daemon_commands.rs:108`). Shipped daemon config: `packaging/system/opensnitchd-default-config.json` (`DefaultAction: allow`); `daemon_config.rs:274,277` embeds configs in `#[cfg(test)]` code only.

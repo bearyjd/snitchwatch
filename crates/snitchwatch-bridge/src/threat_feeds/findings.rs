@@ -1,8 +1,11 @@
 //! Bounded ring of findings, in memory only.
 //!
-//! The cap is [`FINDINGS_CAP`]. Daemon pings repeat events, so the same
-//! (feed, entry, destination, program) bumps a count instead of adding a row;
-//! when full, the finding seen least recently goes.
+//! The cap is [`FINDINGS_CAP`]. Daemon pings repeat events, and a listed
+//! netblock can be reached at many addresses, so the same (feed, entry,
+//! program) bumps a count (and shows the latest connection) instead of adding
+//! a row; when full, the finding touched least recently goes. "Least
+//! recently" is the order things arrived in (a counter), not the wall clock,
+//! which can jump back.
 
 use std::collections::VecDeque;
 
@@ -39,17 +42,22 @@ pub struct Finding {
     pub connection: ConnectionSummary,
 }
 
+#[derive(Debug)]
+struct Slot {
+    finding: Finding,
+    /// Bumped on every insert and repeat; the eviction and display order.
+    touched: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct Ring {
-    items: VecDeque<Finding>,
+    items: VecDeque<Slot>,
     next_id: u64,
+    clock: u64,
 }
 
 fn same(a: &Finding, b: &Finding) -> bool {
-    a.feed_id == b.feed_id
-        && a.matched_entry == b.matched_entry
-        && a.connection.dst_ip == b.connection.dst_ip
-        && program(a) == program(b)
+    a.feed_id == b.feed_id && a.matched_entry == b.matched_entry && program(a) == program(b)
 }
 
 fn program(f: &Finding) -> &str {
@@ -61,7 +69,15 @@ fn program(f: &Finding) -> &str {
 
 impl Ring {
     pub fn record(&mut self, mut finding: Finding) {
-        if let Some(old) = self.items.iter_mut().find(|old| same(old, &finding)) {
+        self.clock += 1;
+        let touched = self.clock;
+        if let Some(old) = self
+            .items
+            .iter_mut()
+            .find(|old| same(&old.finding, &finding))
+        {
+            old.touched = touched;
+            let old = &mut old.finding;
             old.count = old.count.saturating_add(1);
             old.last_seen_ms = old.last_seen_ms.max(finding.last_seen_ms);
             old.list_updated_ms = finding.list_updated_ms;
@@ -71,13 +87,13 @@ impl Ring {
         self.next_id += 1;
         finding.id = self.next_id;
         finding.count = 1;
-        self.items.push_back(finding);
+        self.items.push_back(Slot { finding, touched });
         if self.items.len() > FINDINGS_CAP {
             if let Some(oldest) = self
                 .items
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, f)| (f.last_seen_ms, f.id))
+                .min_by_key(|(_, slot)| slot.touched)
                 .map(|(i, _)| i)
             {
                 self.items.remove(oldest);
@@ -85,11 +101,11 @@ impl Ring {
         }
     }
 
-    /// Most recently seen first.
+    /// Most recently touched first.
     pub fn snapshot(&self) -> Vec<Finding> {
-        let mut all: Vec<Finding> = self.items.iter().cloned().collect();
-        all.sort_by_key(|f| std::cmp::Reverse((f.last_seen_ms, f.id)));
-        all
+        let mut all: Vec<&Slot> = self.items.iter().collect();
+        all.sort_by_key(|slot| std::cmp::Reverse(slot.touched));
+        all.into_iter().map(|slot| slot.finding.clone()).collect()
     }
 
     pub fn len(&self) -> usize {

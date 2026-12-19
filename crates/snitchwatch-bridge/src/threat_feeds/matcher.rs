@@ -71,6 +71,23 @@ impl Table {
     }
 }
 
+/// The IPv4 address a NAT64 (`64:ff9b::/96`, RFC 6052 well-known prefix) or
+/// 6to4 (`2002::/16`) address carries, which is where the traffic really
+/// goes; any other address as it is.
+fn embedded_v4(ip: IpAddr) -> IpAddr {
+    let IpAddr::V6(v6) = ip else {
+        return ip;
+    };
+    let bits = u128::from(v6);
+    if bits >> 32 == 0x0064_ff9b_u128 << 64 {
+        return from_bits(bits & 0xffff_ffff, false);
+    }
+    if bits >> 112 == 0x2002 {
+        return from_bits((bits >> 80) & 0xffff_ffff, false);
+    }
+    ip
+}
+
 impl Matcher {
     /// `(feed index, that feed's entries)`.
     pub fn build(feeds: &[(usize, &[Cidr])]) -> Matcher {
@@ -95,7 +112,7 @@ impl Matcher {
     }
 
     pub fn lookup(&self, ip: IpAddr) -> Option<Hit> {
-        let ip = ip.to_canonical();
+        let ip = embedded_v4(ip.to_canonical());
         let (table, width) = if ip.is_ipv4() {
             (&self.v4, 32)
         } else {

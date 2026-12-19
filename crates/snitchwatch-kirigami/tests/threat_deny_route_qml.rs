@@ -62,7 +62,8 @@ Kirigami.ApplicationWindow {
                     feedId:"a", feedName:"Feed A", matchedEntry:"203.0.113.0/24",
                     listUpdatedMs:1700000000000, firstSeenMs:1700000001000, lastSeenMs:1700000002000,
                     count:1, connection:{process:"curl", processPath:"/usr/bin/curl",
-                    dstIp:"203.0.113.77", dstHost:"", dstPort:443, protocol:"tcp", action:""}}]});
+                    dstIp:"203.0.113.77", dstHost:"", dstPort:443, protocol:"tcp", action:""},
+                    choices:{address:"203.0.113.77", network:"", networkText:""}}]});
                 root.need(root.find(page, "threatFeedsDenyAddress").visible, "no deny button");
                 root.find(page, "threatFeedsDenyAddress").clicked();
                 const rules = root.pageStack.currentItem;

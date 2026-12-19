@@ -501,7 +501,7 @@ macro_rules! client_message {
 }
 client_message! {
     ThreatFeedsStatus { request_id: String },
-    ThreatFeedsEnable { request_id: String, consent_text_id: String },
+    ThreatFeedsEnable { request_id: String, consent_text_id: String, feeds_digest: Option<String> },
     ThreatFeedsDisable { request_id: String },
     ThreatFeedsFindings { request_id: String },
     HistoryStatus { request_id: String },

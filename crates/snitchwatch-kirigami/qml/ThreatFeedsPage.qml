@@ -28,7 +28,15 @@ Kirigami.ScrollablePage {
         return Number.isFinite(ms) ? new Date(ms).toLocaleString() : "never";
     }
 
+    // The oldest a list may be and still be used (older bridges send none).
+    readonly property int maxListDays: status && status.maxListAgeSecs ? Math.round(status.maxListAgeSecs / 86400) : 0
+
     function feedLine(feed) {
+        // Past its age: dropped, not "still in use".
+        if (feed.expired)
+            return feed.name + ": the list is older than " + (maxListDays > 0 ? maxListDays + " days" : "its age limit")
+                + " and is not being used" + (feed.lastUpdatedMs ? " (last updated " + when(feed.lastUpdatedMs) + ")" : "")
+                + (feed.lastError ? ". " + feed.lastError : "");
         if (feed.lastError)
             return feed.name + ": " + feed.lastError
                 + (feed.lastUpdatedMs ? " (list from " + when(feed.lastUpdatedMs) + " still in use)" : "");
@@ -80,6 +88,18 @@ Kirigami.ScrollablePage {
             visible: page.controller.notice !== ""
             type: Kirigami.MessageType.Warning
             text: page.controller.notice
+        }
+
+        // Outside the pinned consent text: a saved choice was made for another
+        // list of feeds, so nothing is downloaded until the user has seen this
+        // one and enabled again.
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            objectName: "threatFeedsReconsent"
+            visible: Boolean(page.status && page.status.reconsentRequired && !page.status.enabled)
+            type: Kirigami.MessageType.Warning
+            text: "The lists Snitchwatch downloads have changed since you turned threat feeds on. "
+                + "Nothing is downloaded until you review the lists below and enable them again."
         }
 
         Kirigami.InlineMessage {
@@ -194,11 +214,15 @@ Kirigami.ScrollablePage {
                 required property var modelData
                 Layout.fillWidth: true
                 objectName: "threatFeedsFinding"
-                // `ThreatFeedsController.denyChoices`: the exact address and,
-                // for a listed range, what choosing it would cover.
-                readonly property var choices: JSON.parse(page.controller.denyChoices(JSON.stringify(modelData)))
+                // Worked out once per reply (`threat_feeds_controller::interpret`):
+                // the exact address and, for a listed range, what choosing it
+                // would cover. Nothing is computed per row here.
+                readonly property var choices: modelData.choices
+                    || {"address": "", "network": "", "networkText": ""}
+                // One finding per (list, entry, program): not the address,
+                // which changes as the same program reaches new ones.
                 readonly property string findingKey: modelData.feedId + "|" + modelData.matchedEntry
-                    + "|" + modelData.connection.dstIp
+                    + "|" + (modelData.connection.processPath || modelData.connection.process)
                 readonly property bool rangeOpen: page.rangeOpenFor === findingKey
                 contentItem: ColumnLayout {
                     spacing: 0

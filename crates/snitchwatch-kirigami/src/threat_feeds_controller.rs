@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use serde_json::{json, Value};
+use snitchwatch_bridge::threat_feeds::consent::feeds_digest;
+use snitchwatch_bridge::threat_feeds::findings::FINDINGS_CAP;
 use snitchwatch_bridge::ws_messages::{ClientMessage, ServerMessage, THREAT_FEEDS_CONSENT_TEXT_ID};
 use tokio::sync::broadcast;
 
@@ -21,16 +23,6 @@ static REPLIES: LazyLock<broadcast::Sender<ReceivedServerMessage>> =
 /// (`crate::threat_watch`); each consumer ignores ids it did not send.
 pub(crate) fn subscribe_replies() -> broadcast::Receiver<ReceivedServerMessage> {
     REPLIES.subscribe()
-}
-
-/// What a finding offers to deny (`crate::threat_deny::choices`), as JSON,
-/// from the finding and the loaded findings list (both JSON, both untrusted:
-/// anything unreadable offers nothing).
-pub(crate) fn deny_choices(finding_json: &str, findings_json: &str) -> String {
-    let finding: Value = serde_json::from_str(finding_json).unwrap_or_default();
-    let all: Value = serde_json::from_str(findings_json).unwrap_or_default();
-    let all = all["findings"].as_array().cloned().unwrap_or_default();
-    crate::threat_deny::choices(&finding, &all).to_string()
 }
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -65,11 +57,6 @@ pub mod qobject {
         fn disable(self: Pin<&mut ThreatFeedsController>);
         #[qinvokable]
         fn suspend(self: Pin<&mut ThreatFeedsController>);
-        /// What a finding (JSON) offers to deny: its exact address, and its
-        /// listed range with what that covers, as JSON. Sends nothing.
-        #[qinvokable]
-        #[cxx_name = "denyChoices"]
-        fn deny_choices(self: &ThreatFeedsController, finding_json: &QString) -> QString;
     }
 
     impl cxx_qt::Threading for ThreatFeedsController {}
@@ -107,6 +94,32 @@ fn interests(message: &ServerMessage) -> bool {
     matches!(message, ServerMessage::ThreatFeedsResult { .. })
 }
 
+/// The digest of the feed list as this page rendered it (ids and URLs from
+/// the status it shows), so a consent covers what the user saw and not what
+/// the bridge says at click time. `None` when no list is shown.
+pub(crate) fn rendered_digest(status_json: &str) -> Option<String> {
+    let status: Value = serde_json::from_str(status_json).ok()?;
+    let feeds = status["feeds"].as_array().filter(|f| !f.is_empty())?;
+    let pairs: Option<Vec<(&str, &str)>> = feeds
+        .iter()
+        .map(|f| Some((f["id"].as_str()?, f["url"].as_str()?)))
+        .collect();
+    Some(feeds_digest(pairs?))
+}
+
+/// The enable request. On a session that advertised `threatFeedsConsentV2`
+/// it names the list rendered; on an older bridge it names nothing (that
+/// bridge would reject the field, and does not bind consent to a list).
+/// `None`: nothing to enable against yet.
+pub(crate) fn enable_wire(status_json: &str, consent_v2: bool) -> Option<Value> {
+    let mut wire =
+        json!({"action": "threatFeedsEnable", "consentTextId": THREAT_FEEDS_CONSENT_TEXT_ID});
+    if consent_v2 {
+        wire["feedsDigest"] = json!(rendered_digest(status_json)?);
+    }
+    Some(wire)
+}
+
 /// What a reply means for the page. Pure, so it is tested without Qt.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
@@ -129,6 +142,22 @@ fn cleaned(mut value: Value) -> String {
     value.to_string()
 }
 
+/// The findings as the page gets them: at most the bridge's cap, cleaned, and
+/// each with the denial it offers (`threat_deny::attach_choices`), computed
+/// here once so the page does no work per row.
+fn cleaned_findings(findings: &Value, cap: &Value) -> String {
+    let kept: Vec<Value> = findings
+        .as_array()
+        .map(|all| all.iter().take(FINDINGS_CAP).cloned().collect())
+        .unwrap_or_default();
+    let mut value = json!({"findings": kept, "cap": cap});
+    crate::threat_deny::clean_value(&mut value, 600);
+    if let Some(items) = value["findings"].as_array_mut() {
+        crate::threat_deny::attach_choices(items);
+    }
+    value.to_string()
+}
+
 pub(crate) fn interpret(reply: &Value) -> Option<Update> {
     match reply["outcome"].as_str()? {
         "status" if reply["status"].is_object() => {
@@ -137,7 +166,7 @@ pub(crate) fn interpret(reply: &Value) -> Option<Update> {
         "findings" if reply["status"].is_object() && reply["findings"].is_array() => {
             Some(Update::Findings {
                 status: cleaned(reply["status"].clone()),
-                findings: cleaned(json!({"findings": reply["findings"], "cap": reply["cap"]})),
+                findings: cleaned_findings(&reply["findings"], &reply["cap"]),
             })
         }
         "disableIncomplete" if reply["status"].is_object() => Some(Update::StatusWithNotice(
@@ -150,6 +179,11 @@ pub(crate) fn interpret(reply: &Value) -> Option<Update> {
                  Threat feeds may turn back on when the bridge restarts."
             },
         )),
+        "consentStale" if reply["status"].is_object() => Some(Update::StatusWithNotice(
+            cleaned(reply["status"].clone()),
+            "The list of feeds changed while you were looking. Nothing was turned on. \
+             Review the list below and enable again.",
+        )),
         "unavailable" => Some(Update::Notice(
             "This bridge doesn't support threat feeds. Update Snitchwatch.",
         )),
@@ -161,13 +195,6 @@ pub(crate) fn interpret(reply: &Value) -> Option<Update> {
 }
 
 impl qobject::ThreatFeedsController {
-    fn deny_choices(&self, finding_json: &QString) -> QString {
-        QString::from(&deny_choices(
-            &finding_json.to_string(),
-            &self.findings_json.to_string(),
-        ))
-    }
-
     fn start(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().active = true;
         if !self.feed_started {
@@ -284,10 +311,16 @@ impl qobject::ThreatFeedsController {
     }
 
     fn enable(self: Pin<&mut Self>) {
-        self.send(
-            json!({"action": "threatFeedsEnable", "consentTextId": THREAT_FEEDS_CONSENT_TEXT_ID}),
-            true,
-        );
+        let consent_v2 =
+            crate::bridge_runtime::handles().is_some_and(|h| h.threat_feeds_consent_v2());
+        match enable_wire(&self.status_json.to_string(), consent_v2) {
+            Some(wire) => {
+                self.send(wire, true);
+            }
+            None => self.set_notice(QString::from(
+                "The list of feeds isn't loaded yet. Refresh, review it and try again.",
+            )),
+        }
     }
 
     fn disable(self: Pin<&mut Self>) {
@@ -384,21 +417,79 @@ mod tests {
     }
 
     #[test]
-    fn deny_choices_come_from_the_finding_and_the_loaded_list() {
-        let finding =
-            json!({"matchedEntry":"198.51.100.0/24","connection":{"dstIp":"198.51.100.7"}});
-        let all = json!({"findings":[finding.clone()],"cap":200});
-        let out = deny_choices(&finding.to_string(), &all.to_string());
-        let out: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(out["address"], "198.51.100.7");
-        assert_eq!(out["network"], "198.51.100.0/24");
-        assert_eq!(out["networkFindings"], 1);
-        // Garbage in, nothing offered.
-        let none: Value = serde_json::from_str(&deny_choices("{", "[")).unwrap();
-        assert_eq!(
-            (none["address"].as_str(), none["network"].as_str()),
-            (Some(""), Some(""))
-        );
+    fn a_stale_consent_shows_the_new_list_and_asks_again() {
+        let reply = json!({"outcome":"consentStale","status":{"enabled":false,
+            "feeds":[{"id":"a","url":"https://a.example/"}]}});
+        let Some(Update::StatusWithNotice(status, notice)) = interpret(&reply) else {
+            panic!("expected a status with a notice");
+        };
+        assert!(status.contains("https://a.example/"));
+        assert!(notice.contains("Nothing was turned on"), "{notice}");
+        assert!(matches!(
+            interpret(&json!({"outcome":"consentStale"})),
+            Some(Update::Notice(_))
+        ));
+    }
+
+    fn rendered() -> String {
+        json!({"enabled": false, "feeds": [
+            {"id": "b", "url": "https://b.example/y"},
+            {"id": "a", "url": "https://a.example/x"}]})
+        .to_string()
+    }
+
+    #[test]
+    fn enable_names_the_list_that_was_rendered_only_on_a_v2_bridge() {
+        let v2 = enable_wire(&rendered(), true).unwrap();
+        let expected = feeds_digest([("a", "https://a.example/x"), ("b", "https://b.example/y")]);
+        assert_eq!(v2["feedsDigest"], expected.as_str());
+        assert_eq!(v2["consentTextId"], "threat-feeds-v1");
+        // An older bridge rejects the field: it is not sent, and nothing is
+        // needed from the status.
+        let v1 = enable_wire(&rendered(), false).unwrap();
+        assert!(v1.get("feedsDigest").is_none(), "{v1}");
+        assert!(enable_wire("", false).is_some());
+        // The request the GUI sends decodes on the bridge.
+        let mut wire = v2;
+        wire["requestId"] = json!("threat-ui-1");
+        assert!(serde_json::from_value::<ClientMessage>(wire).is_ok());
+        let mut wire = v1;
+        wire["requestId"] = json!("threat-ui-2");
+        assert!(serde_json::from_value::<ClientMessage>(wire).is_ok());
+    }
+
+    #[test]
+    fn without_a_rendered_list_a_v2_enable_is_not_sent_at_all() {
+        for status in [
+            "",
+            "{",
+            "{}",
+            r#"{"feeds":[]}"#,
+            r#"{"feeds":[{"id":"a"}]}"#,
+        ] {
+            assert_eq!(enable_wire(status, true), None, "{status}");
+        }
+    }
+
+    #[test]
+    fn findings_get_their_deny_choices_once_and_are_bounded() {
+        let many: Vec<Value> = (0..1000)
+            .map(|i| {
+                json!({"matchedEntry":"198.51.100.0/24",
+                "connection":{"dstIp": format!("198.51.100.{}", i % 250 + 1)}})
+            })
+            .collect();
+        let reply =
+            json!({"outcome":"findings","status":{"enabled":true},"findings":many,"cap":200});
+        let Some(Update::Findings { findings, .. }) = interpret(&reply) else {
+            panic!("expected findings");
+        };
+        let findings: Value = serde_json::from_str(&findings).unwrap();
+        let items = findings["findings"].as_array().unwrap();
+        assert_eq!(items.len(), 200);
+        assert_eq!(items[0]["choices"]["address"], "198.51.100.1");
+        assert_eq!(items[0]["choices"]["network"], "198.51.100.0/24");
+        assert_eq!(items[0]["choices"]["networkFindings"], 200);
     }
 
     #[test]

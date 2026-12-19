@@ -38,6 +38,10 @@ rule evidence. The controller retains one page and bounded cursors.
 `HistoryRuleEvidence.qml` compares redacted snapshots and labels the last
 inspected firewalld default zone as current context.
 
+### Threat Feeds
+
+`ThreatFeedsPage.qml` and `threat_feeds_controller.rs` (capability `threatFeedsV1`; `threatFeedsConsentV2` adds the feed-list digest). Off until the user enables; the enable request names the digest of the list the page rendered (`rendered_digest`), only on a session that advertised V2. `interpret` cleans every string (`threat_deny::clean`, the bridge's `strip_display_hazards`), keeps at most 200 findings and attaches each finding's deny `choices` once. `threat_deny.rs` builds the rule draft (a range must pass the bridge's `public_entry`); `threat_watch.rs` posts at most one notification per window. Findings are never exported.
+
 ### Tray, notifications, modes
 `TrayController` (`src/tray_controller.rs`) feeds `TrayMenu.qml`; `src/tray.rs` derives tooltip/menu label from bridge `TrayState`. `settings.rs:20` `SilentMode {Off, Allow, Deny}`; `silent_mode.rs` answers new rows once-only. Learning mode records via `learned/` (`shared.rs:77`; stale file discarded after 30 days, `store.rs:229`).
 

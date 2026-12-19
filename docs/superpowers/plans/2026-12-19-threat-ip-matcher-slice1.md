@@ -85,9 +85,11 @@ only hook lines.
   error. Any bad line fails the WHOLE feed, so a half-garbage body never
   replaces a good list. Host bits set in a CIDR: **rejected** (a sloppy
   `10.0.0.1/8` would silently widen what we match). Prefix out of range,
-  non-UTF-8 and over-cap input: rejected. A body with no entries at all is
-  rejected as garbage (a feed that really goes empty keeps the old list and
-  shows "last refresh failed"; that is the conservative failure). No panics:
+  non-UTF-8 and over-cap input: rejected. A body with comments or a metadata
+  footer but no entries is a valid EMPTY list (a feed that delisted everything:
+  the list becomes empty, no error). Only a zero-byte or whitespace-only body
+  is refused, as a broken transfer, and keeps the old list until it expires
+  (#488: lists expire after 3 days, see `2026-12-19-threat-feeds-488-followups.md`). No panics:
   proptest-style fuzz over arbitrary bytes plus a `garbage.bin`-like fixture
   under `tests/fixtures/threat_feeds/` (Feodo text with CRLF and trailing
   comments, a Spamhaus DROP NDJSON sample with its metadata footer, and a
@@ -128,9 +130,9 @@ only hook lines.
   draft of this plan wrongly leaned on systemd's start limit, which the
   unit disables). Switching off and on in one process is covered by the
   in-memory last-fetch time, which is also seeded from the saved attempt at
-  start; "Disable" deletes `attempts.json` with the other
-  files, so disable, restart, enable by hand is bounded only by the owner's
-  own actions. Feeds are fetched one at a time.
+  start, whether or not the feature is on. "Disable" keeps `attempts.json`
+  (times and counts only; it deletes every list and the saved choice), so
+  disable, restart, enable still waits out `MIN_GAP` (#488). Feeds are fetched one at a time.
   **Disable and enable are serialized** (one switch lock) and each bumps an
   epoch under the service lock; a refresh remembers the epoch it began in and,
   at its commit and at every write (under a store gate shared with "forget"),
@@ -139,8 +141,8 @@ only hook lines.
   to the new run. An in-flight GET itself still completes; its answer is
   thrown away.
   **Disable order**: memory off first; then the saved choice is rewritten as
-  `enabled: false` (atomic) before anything is deleted; then everything is
-  removed, trying every file. `remove_all` refuses a threat-feeds folder that
+  `enabled: false` (atomic) before anything is deleted; then every list and
+  the saved choice are removed, trying every file (`attempts.json` stays, #488). `remove_all` refuses a threat-feeds folder that
   is a link. If cleanup fails, the reply is `disableIncomplete` with
   `choiceSavedOff`, and the GUI says what is true (off now; files remain, or
   the choice might come back after a restart) instead of "nothing changed".
@@ -151,13 +153,16 @@ only hook lines.
 - **Findings ring** (`findings.rs`): capacity **200**. Each is (feed id +
   name, matched entry as text, list-updated time, first/last seen, count,
   connection summary: process, process path, dst ip/host/port, protocol,
-  action). Repeats of the same (feed, entry, dst ip, process path) bump
-  `count` and `last_seen` instead of adding rows. The count is how often the
+  action). Repeats of the same (feed, entry, process path or name) bump
+  `count` and `last_seen` and show the latest connection instead of adding
+  rows, so many addresses of one listed netblock are one finding (#488). The
+  eviction and display order is arrival order (a counter), not the wall clock. The count is how often the
   bridge reported that program reaching that address, NOT a count of
   connections: daemon pings resend recent events. The page says "Reported N
-  times" for that reason. Oldest by last seen is evicted. Process and host text is
-  attacker-influenced and passes through `translator::verdict::sanitize_for_display`
-  before it is stored. In memory only: a bridge restart forgets findings.
+  times" for that reason. Least recently touched is evicted. Process and host text is
+  attacker-influenced and passes through `translator::display::sanitize_plain`
+  (control and look-alike characters out, capped, NOT HTML-escaped: the page
+  shows it as plain text) before it is stored. In memory only: a bridge restart forgets findings.
   That is documented in the page.
 - **Hook**: one `observe` per new decided row in `grpc_server` `ping` (after
   the cache and rules locks, before the broadcast send, with no lock held) and one in `ask_rule`
@@ -263,13 +268,10 @@ has shipped yet.
   count can be well above the number of real connections. It is labelled
   "Reported N times"; deduplicating by daemon event identity is left for a
   later slice.
-- Disable, then enable, then a crash before the next fetch: Disable deletes
-  `attempts.json`, so the restart may fetch once more inside the hour. It
-  needs a manual toggle and is bounded to one fetch per toggle.
-- Tests do not reach two windows: a `disable` landing between a refresh's
-  commit and its file write (the write is guarded by the epoch under the
-  store gate, which is reviewed but not driven by a test), and the matcher
-  swap racing a disable (guarded by the same epoch).
+- (Closed by #488: Disable no longer deletes `attempts.json`.)
+- (Closed by #488: both windows, a `disable` between a refresh's commit and
+  its file write, and the matcher swap racing a disable and an enable, are now
+  driven by tests through a test-only checkpoint.)
 - cxx-qt GUI work cannot be seen in a real display here; only the offscreen
   QML tests are run.
 

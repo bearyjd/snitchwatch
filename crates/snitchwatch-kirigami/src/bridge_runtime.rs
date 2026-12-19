@@ -67,6 +67,9 @@ struct ConnectionState {
     history_control: bool,
     /// `bridge_capabilities::THREAT_FEEDS_V1`.
     threat_feeds: bool,
+    /// `bridge_capabilities::THREAT_FEEDS_CONSENT_V2`: the enable request may
+    /// (and should) carry the digest of the list it rendered.
+    threat_feeds_consent_v2: bool,
     /// `bridge_capabilities::DAEMON_POLICY_V1` and its latest `DaemonPolicy`.
     daemon_policy: daemon_policy::SessionPolicy,
     /// This session's waiting prompts, for desktop notifications.
@@ -115,6 +118,14 @@ impl BridgeHandles {
     pub fn threat_feeds_session(&self) -> Option<u64> {
         let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
         (state.connected && state.threat_feeds).then_some(state.connection_id)
+    }
+
+    /// Whether the live session's bridge binds the threat feed consent to the
+    /// feed list (`threatFeedsConsentV2`). Without it no digest may be sent:
+    /// an older bridge rejects the field.
+    pub fn threat_feeds_consent_v2(&self) -> bool {
+        let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
+        state.connected && state.threat_feeds && state.threat_feeds_consent_v2
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ReceivedServerMessage> {
@@ -479,6 +490,8 @@ async fn connect_and_relay(
         state.history_control =
             advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_CONTROL_V1);
         state.threat_feeds = advertised(snitchwatch_bridge::bridge_capabilities::THREAT_FEEDS_V1);
+        state.threat_feeds_consent_v2 =
+            advertised(snitchwatch_bridge::bridge_capabilities::THREAT_FEEDS_CONSENT_V2);
     }
     let policy_v1 = advertised(snitchwatch_bridge::bridge_capabilities::DAEMON_POLICY_V1);
     daemon_policy::mark_advertised(connection, connection_id, policy_v1);
@@ -597,6 +610,7 @@ fn mark_connected_with(
     state.history = false;
     state.history_control = false;
     state.threat_feeds = false;
+    state.threat_feeds_consent_v2 = false;
     state.daemon_policy = Default::default();
     state.pending_rows.clear();
     link_wake::bump();
@@ -653,6 +667,8 @@ fn disconnect_and_discard(
         state.history = false;
         state.history_control = false;
         state.threat_feeds = false;
+        state.threat_feeds_consent_v2 = false;
+        state.threat_feeds_consent_v2 = false;
         state.daemon_policy = Default::default();
         state.pending_rows.clear();
         link_wake::bump();

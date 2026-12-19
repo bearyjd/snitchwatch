@@ -10,33 +10,26 @@ use std::net::IpAddr;
 use std::str::FromStr;
 
 use serde_json::{json, Value};
+use snitchwatch_bridge::threat_feeds::findings::FINDINGS_CAP;
+use snitchwatch_bridge::threat_feeds::parse::public_entry;
+use snitchwatch_bridge::translator::verdict::strip_display_hazards;
 
 use crate::rules::editor::{new_draft, suggest_name, Condition, MatchKind, RuleDraft};
 
 const ELLIPSIS: char = '…';
 
-/// Control characters and the bidirectional marks and overrides, which can
-/// make one string read as another.
-fn is_unsafe_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-        )
-}
-
-/// `text` without control and direction characters, at most `max_chars`
-/// characters long (the last one is `…` when it was cut).
+/// `text` without control characters or look-alike ones (the bridge's
+/// `strip_display_hazards`: line and paragraph separators, zero-width and
+/// direction characters, every format character), at most `max_chars`
+/// characters long (the last one is `…` when it was cut). One definition of
+/// "hazard" for the bridge and the GUI.
 pub(crate) fn clean(text: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for (count, c) in text.chars().filter(|c| !is_unsafe_char(*c)).enumerate() {
-        if count == max_chars {
-            out.pop();
-            out.push(ELLIPSIS);
-            return out;
-        }
-        out.push(c);
+    let plain = strip_display_hazards(text);
+    if plain.chars().count() <= max_chars {
+        return plain;
     }
+    let mut out: String = plain.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push(ELLIPSIS);
     out
 }
 
@@ -103,19 +96,22 @@ fn bits(ip: IpAddr) -> (u128, u8) {
 }
 
 impl Range {
+    /// A range the bridge itself would match: its own check
+    /// (`threat_feeds::parse::public_entry`: prefix floors, no host bits,
+    /// nothing non-public), so the GUI cannot offer to deny a range the
+    /// bridge would never have listed (`10.0.0.0/8`, `/1`...). A range is
+    /// also shorter than the whole address and written canonically.
     fn parse(text: &str) -> Option<Self> {
         let (address, prefix) = text.split_once('/')?;
-        let network = IpAddr::from_str(address).ok()?;
-        if matches!(network, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some()) {
+        let entry = public_entry(text)?;
+        let (_, width) = bits(entry.addr);
+        if entry.prefix >= width || entry.prefix.to_string() != prefix || address.is_empty() {
             return None;
         }
-        let prefix: u8 = prefix.parse().ok()?;
-        let (value, width) = bits(network);
-        if prefix == 0 || prefix >= width || prefix.to_string() != text[address.len() + 1..] {
-            return None;
-        }
-        let host_bits = width - prefix;
-        (value & ((1u128 << host_bits) - 1) == 0).then_some(Self { network, prefix })
+        Some(Self {
+            network: entry.addr,
+            prefix: entry.prefix,
+        })
     }
 
     fn text(&self) -> String {
@@ -178,8 +174,9 @@ fn finding_ip(finding: &Value) -> Option<IpAddr> {
 
 /// What a finding offers: the exact address to deny (always, when it is an
 /// address), and the listed range only when the feed entry is one, with what
-/// it would cover. All empty for hostile or missing fields.
-pub(crate) fn choices(finding: &Value, all: &[Value]) -> Value {
+/// it would cover. `all` is the addresses of the findings shown, parsed once
+/// by the caller. All empty for hostile or missing fields.
+pub(crate) fn choices(finding: &Value, all: &[Option<IpAddr>]) -> Value {
     let address = finding_ip(finding)
         .map(|ip| ip.to_string())
         .unwrap_or_default();
@@ -190,7 +187,7 @@ pub(crate) fn choices(finding: &Value, all: &[Value]) -> Value {
     };
     let inside = all
         .iter()
-        .filter(|other| finding_ip(other).is_some_and(|ip| range.contains(ip)))
+        .filter(|ip| ip.is_some_and(|ip| range.contains(ip)))
         .count();
     let covered = range.address_count();
     let text = format!(
@@ -200,6 +197,21 @@ pub(crate) fn choices(finding: &Value, all: &[Value]) -> Value {
     );
     json!({"address": address, "network": range.text(), "networkAddresses": covered,
         "networkFindings": inside, "networkText": text})
+}
+
+/// Keeps at most [`FINDINGS_CAP`] findings (the bridge's own cap: more can
+/// only come from a hostile bridge) and gives each its `choices`, once, so
+/// the page never calls back per row. The work is bounded by the cap, not by
+/// what a bridge sends.
+pub(crate) fn attach_choices(findings: &mut Vec<Value>) {
+    // A finding that is not an object cannot be one (and cannot take a key).
+    findings.retain(Value::is_object);
+    findings.truncate(FINDINGS_CAP);
+    let addresses: Vec<Option<IpAddr>> = findings.iter().map(finding_ip).collect();
+    for finding in findings.iter_mut() {
+        let offered = choices(finding, &addresses);
+        finding["choices"] = offered;
+    }
 }
 
 #[cfg(test)]
