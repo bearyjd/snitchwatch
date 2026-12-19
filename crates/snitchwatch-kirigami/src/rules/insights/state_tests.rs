@@ -18,6 +18,7 @@ fn done(names: &[(&str, FindingKind)]) -> Analysis {
                 )
             })
             .collect::<BTreeMap<_, _>>(),
+        overlaps: BTreeMap::new(),
     }
 }
 
@@ -187,4 +188,46 @@ fn a_cancelled_run_gives_up_and_a_live_one_answers_for_its_generation() {
         run.execute(&rules).is_none(),
         "a cancelled run answers nothing"
     );
+}
+
+#[test]
+fn overlap_findings_follow_the_same_lifecycle_as_the_others() {
+    use super::testkit::{allow, host};
+    let rules = [
+        allow("100-a", host("example.com")),
+        allow("200-b", host("example.com")),
+    ];
+    let mut state = AnalysisState::default();
+    let run = state.start().unwrap();
+    let (generation, analysis) = run.execute(&rules).unwrap();
+    state.finish(generation, analysis);
+    assert_eq!(state.overlaps("100-a").len(), 1);
+    assert!(state.overlaps("200-b").is_empty());
+    let summary = json(&state);
+    assert_eq!(summary["duplicates"], 1);
+    assert_eq!(summary["overBroad"], 0);
+
+    // A new run drops them at once, a changed list drops them too.
+    let _ = state.start().unwrap();
+    assert!(state.overlaps("100-a").is_empty());
+    let run = state.start();
+    assert!(run.is_none(), "still running");
+}
+
+#[test]
+fn a_changed_rule_list_drops_the_overlap_findings() {
+    use super::testkit::{allow, host};
+    let rules = [
+        allow("100-a", host("example.com")),
+        allow("200-b", host("example.com")),
+    ];
+    let mut state = AnalysisState::default();
+    let run = state.start().unwrap();
+    let (generation, analysis) = run.execute(&rules).unwrap();
+    state.finish(generation, analysis);
+    state.rules_changed();
+    assert!(state.overlaps("100-a").is_empty());
+    let summary = json(&state);
+    assert_eq!(summary["state"], "stale");
+    assert_eq!(summary["duplicates"], 0);
 }

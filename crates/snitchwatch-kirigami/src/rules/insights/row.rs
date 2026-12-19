@@ -19,6 +19,13 @@ pub struct RowInsights {
     pub shadow_text: String,
     /// The covering rule's name, to jump to its row; empty without a finding.
     pub shadow_by: String,
+    /// `duplicate`, `overBroad`, `mayBeOverBroad` (the first finding's), or
+    /// empty.
+    pub overlap_kind: &'static str,
+    /// Plain text, one finding per line; empty without one.
+    pub overlap_text: String,
+    /// The first rule the first finding names, to jump to its row.
+    pub overlap_by: String,
 }
 
 pub fn row_insights(
@@ -46,6 +53,20 @@ pub fn row_insights(
         };
         row.shadow_text = finding.text();
         row.shadow_by = finding.by.clone();
+    }
+    let overlaps = analysis.overlaps(&rule.name);
+    if let Some(first) = overlaps.first() {
+        row.overlap_kind = first.kind.tag();
+        row.overlap_by = first
+            .cited
+            .first()
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        row.overlap_text = overlaps
+            .iter()
+            .map(|o| o.text())
+            .collect::<Vec<_>>()
+            .join("\n");
     }
     row
 }

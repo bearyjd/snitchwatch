@@ -51,6 +51,7 @@ use snitchwatch_bridge::rule_name::is_reserved_profile_name;
 
 use super::atoms::{Conjunction, Proof};
 use super::is_managed;
+use super::overlap::{self, Overlaps};
 use crate::rules::row_store::Rule;
 use crate::rules::simulator::stops_scan;
 
@@ -96,7 +97,11 @@ impl Finding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Analysis {
     /// Findings by the shadowed rule's name.
-    Done { findings: BTreeMap<String, Finding> },
+    /// `overlaps`: the duplicate and over-broad findings ([`overlap`]).
+    Done {
+        findings: BTreeMap<String, Finding>,
+        overlaps: Overlaps,
+    },
     /// More enabled rules than [`MAX_ANALYZED_RULES`]; nothing was analysed.
     TooMany { enabled: usize, limit: usize },
 }
@@ -130,7 +135,8 @@ pub fn analyze_until(rules: &[Rule], cancel: &AtomicBool) -> Option<Analysis> {
             findings.insert(rule.name.clone(), finding);
         }
     }
-    Some(Analysis::Done { findings })
+    let overlaps = overlap::find(&active, &conditions, &findings, cancel)?;
+    Some(Analysis::Done { findings, overlaps })
 }
 
 /// A rule that covers the shadowed one and may shadow it.

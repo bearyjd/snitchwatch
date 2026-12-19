@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use super::overlap::{Overlap, OverlapKind, Overlaps};
 use super::shadow::{analyze_until, Analysis, Finding, FindingKind, MAX_ANALYZED_RULES};
 use crate::rules::row_store::Rule;
 
@@ -49,6 +50,7 @@ pub struct AnalysisState {
     running: Option<(u64, Arc<AtomicBool>)>,
     enabled: usize,
     findings: BTreeMap<String, Finding>,
+    overlaps: Overlaps,
 }
 
 impl Default for AnalysisState {
@@ -59,6 +61,7 @@ impl Default for AnalysisState {
             running: None,
             enabled: 0,
             findings: BTreeMap::new(),
+            overlaps: Overlaps::new(),
         }
     }
 }
@@ -71,6 +74,10 @@ struct Summary {
     limit: usize,
     never_decides: usize,
     may_be_shadowed: usize,
+    /// Rules flagged as the same as another (`overlap`).
+    duplicates: usize,
+    /// Rules flagged as over-broad, of either strength.
+    over_broad: usize,
 }
 
 /// A run to start: the rule list generation it is for, and the flag it
@@ -89,6 +96,7 @@ impl AnalysisState {
             cancel.store(true, Ordering::Relaxed);
         }
         self.findings.clear();
+        self.overlaps.clear();
         if self.phase != Phase::Idle {
             self.phase = Phase::Stale;
         }
@@ -106,6 +114,7 @@ impl AnalysisState {
         self.phase = Phase::Running;
         self.running = Some((run.generation, run.cancel.clone()));
         self.findings.clear();
+        self.overlaps.clear();
         Some(run)
     }
 
@@ -117,8 +126,9 @@ impl AnalysisState {
         }
         self.running = None;
         match analysis {
-            Analysis::Done { findings } => {
+            Analysis::Done { findings, overlaps } => {
                 self.findings = findings;
+                self.overlaps = overlaps;
                 self.phase = Phase::Done;
             }
             Analysis::TooMany { enabled, .. } => {
@@ -130,6 +140,11 @@ impl AnalysisState {
 
     pub fn finding(&self, rule_name: &str) -> Option<&Finding> {
         self.findings.get(rule_name)
+    }
+
+    /// The duplicate and over-broad findings shown on `rule_name`.
+    pub fn overlaps(&self, rule_name: &str) -> &[Overlap] {
+        self.overlaps.get(rule_name).map_or(&[], Vec::as_slice)
     }
 
     pub fn phase(&self) -> Phase {
@@ -144,7 +159,17 @@ impl AnalysisState {
             limit: MAX_ANALYZED_RULES,
             never_decides: count(FindingKind::NeverDecides),
             may_be_shadowed: count(FindingKind::MayBeShadowed),
+            duplicates: self.count_overlaps(|k| k == OverlapKind::Duplicate),
+            over_broad: self.count_overlaps(|k| k != OverlapKind::Duplicate),
         };
         serde_json::to_string(&summary).unwrap_or_default()
+    }
+
+    /// How many rules carry a finding whose kind passes `wanted`.
+    fn count_overlaps(&self, wanted: impl Fn(OverlapKind) -> bool) -> usize {
+        self.overlaps
+            .values()
+            .filter(|list| list.iter().any(|o| wanted(o.kind)))
+            .count()
     }
 }

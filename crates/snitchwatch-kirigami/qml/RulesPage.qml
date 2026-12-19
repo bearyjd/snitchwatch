@@ -48,6 +48,10 @@
 // "May never decide" when the proof leans on the regular-expression engine. It
 // says nothing about what those connections get instead. It checks only
 // conditions Snitchwatch can compare, so no finding is not a guarantee.
+// It also marks a rule that is identical to another ("Same as ...") and an
+// allow rule that matches any destination and takes precedence over narrower
+// rules ("Over-broad", or "May be over-broad" on a regular-expression proof),
+// each naming the rules (rules/insights/overlap.rs).
 // Insights describe; nothing here changes, disables or removes a rule.
 //
 // Names are shown via the `displayName` role (bidi overrides and zero-width
@@ -560,6 +564,9 @@ Kirigami.ScrollablePage {
             required property string shadowKind
             required property string shadowText
             required property string shadowBy
+            required property string overlapKind
+            required property string overlapText
+            required property string overlapBy
 
             onClicked: {
                 list.currentIndex = row.index;
@@ -581,6 +588,9 @@ Kirigami.ScrollablePage {
                 }
                 if (row.shadowText.length > 0) {
                     lines.push(row.shadowText);
+                }
+                if (row.overlapText.length > 0) {
+                    lines.push(row.overlapText);
                 }
                 if (row.appliesToAllApps) {
                     lines.push(row.allAppsHint, row.flagBadge);
@@ -671,6 +681,12 @@ Kirigami.ScrollablePage {
                             font: Kirigami.Theme.smallFont
                             onClicked: page.openRuleByName(row.shadowBy)
                         }
+                    }
+                    // Duplicate / over-broad findings (R06, `rules::insights::overlap`).
+                    RuleOverlapNote {
+                        text: row.overlapText
+                        by: row.overlapBy
+                        onShowRule: name => page.openRuleByName(name)
                     }
                     // The connected daemon skips this rule (`rules::daemon_refusal`).
                     RuleRowNotes { reason: row.model.notLoadedReason; Layout.fillWidth: true }
