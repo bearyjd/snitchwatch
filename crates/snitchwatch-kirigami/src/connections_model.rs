@@ -42,6 +42,7 @@ pub(crate) mod level_rule_actions;
 
 mod apply;
 mod attention;
+mod filter_chips;
 mod geography;
 mod helpers;
 mod program_label;
@@ -210,11 +211,33 @@ pub mod qobject {
 
         // --- Filter / search (Task 8) --------------------------------------
         /// Set the search query: whitespace-separated terms, all of which must
-        /// match. `app:`, `host:`, `port:` and `country:` (ISO-A2) narrow one
+        /// match. `verdict:`, `app:`, `host:`, `port:` and `country:` (ISO-A2) narrow one
         /// field; anything else is a case-insensitive substring. Empty clears.
         #[qinvokable]
         #[cxx_name = "setFilterQuery"]
         fn set_filter_query(self: Pin<&mut ConnectionsModel>, query: &QString);
+
+        /// The `verdict:`/`app:`/`host:`/`port:`/`country:` terms of `query`
+        /// as a JSON array of `{kind, value, problem}`, for the chip bar.
+        #[qinvokable]
+        #[cxx_name = "filterChipsJson"]
+        fn filter_chips_json(self: &ConnectionsModel, query: &QString) -> QString;
+
+        /// Remove the `index`th chip from the search text. Out of range does
+        /// nothing.
+        #[qinvokable]
+        #[cxx_name = "removeFilterChip"]
+        fn remove_filter_chip(self: Pin<&mut ConnectionsModel>, index: i32);
+
+        /// Append a `kind:value` term to the search text. Returns why it was
+        /// refused, or an empty string.
+        #[qinvokable]
+        #[cxx_name = "addFilterChip"]
+        fn add_filter_chip(
+            self: Pin<&mut ConnectionsModel>,
+            kind: &QString,
+            value: &QString,
+        ) -> QString;
 
         /// Apply an exact geographic scope AND existing search. Empty clears
         /// geography only; invalid input retains the previous scope.

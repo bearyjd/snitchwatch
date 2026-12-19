@@ -138,6 +138,54 @@ fn unparseable_port_matches_nothing_and_the_summary_says_so() {
 }
 
 #[test]
+fn verdict_term_matches_the_row_verdict_exactly() {
+    let pending = row("p", "x", "h", 1, None);
+    let allowed = row("a", "x", "h", 1, Some("allow"));
+    let denied = row("d", "x", "h", 1, Some("deny"));
+    let blocked = row("b", "x", "h", 1, Some("blocklist"));
+    let other = row("o", "x", "h", 1, Some("weird"));
+    let cases: [(&[&str], &ConnectionRow); 4] = [
+        (&["verdict:pending"], &pending),
+        (&["verdict:allow", "verdict:ALLOWED"], &allowed),
+        (&["verdict:deny", "verdict:denied"], &denied),
+        (&["verdict:blocklist", "verdict:blocklisted"], &blocked),
+    ];
+    let all = [&pending, &allowed, &denied, &blocked, &other];
+    for (queries, hit) in cases {
+        for q in queries {
+            let f = ConnectionFilter::new(*q, false);
+            assert!(f.is_active(), "{q}");
+            for r in all {
+                assert_eq!(f.matches(r), std::ptr::eq(r, hit), "{q} vs {}", r.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn verdict_term_is_anded_with_the_others() {
+    let f = ConnectionFilter::new("verdict:deny host:github", false);
+    assert!(f.matches(&row("a", "p", "github.com", 1, Some("deny"))));
+    assert!(!f.matches(&row("b", "p", "github.com", 1, Some("allow"))));
+    assert!(!f.matches(&row("c", "p", "slack.com", 1, Some("deny"))));
+}
+
+#[test]
+fn unknown_verdict_matches_nothing_and_the_summary_says_so() {
+    let f = ConnectionFilter::new("verdict:maybe", false);
+    assert!(f.is_active());
+    assert!(!f.matches(&row("a", "p", "h", 1, None)));
+    assert!(!f.matches(&row("b", "p", "h", 1, Some("allow"))));
+    assert!(f.summary().contains("verdict:maybe"), "{}", f.summary());
+    assert!(f.summary().contains("no rows match"), "{}", f.summary());
+}
+
+#[test]
+fn verdict_with_no_value_is_ignored_like_other_empty_prefixes() {
+    assert!(!ConnectionFilter::new("verdict:", false).is_active());
+}
+
+#[test]
 fn tokens_are_anded_in_any_order() {
     let f = ConnectionFilter::new("host:github port:443", false);
     assert!(f.matches(&row("a", "p", "github.com", 443, None)));
