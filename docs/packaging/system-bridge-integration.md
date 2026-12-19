@@ -264,8 +264,8 @@ creates anything for history until it is enabled.
 | History directory | `/var/lib/snitchwatch/history/`, 0700, owned by the bridge account; created on first enable | `history::DIR_NAME`, `history::locate` |
 | Database | `/var/lib/snitchwatch/history/history.db`, 0600 | `history::DB_FILE` |
 | Settings and consent record | `/var/lib/snitchwatch/history/settings.json`, 0600: the enabled flag, retention, budget and the consent record. It sits beside the database so clearing the database keeps it; deleting history removes it | `history::SETTINGS_FILE` |
-| Writer lock | `history.lock` in the same directory (the single-writer `flock`); clear and delete never remove it | `history/control_lock.rs` |
-| Transient files | `history.db.deleting` (a delete in progress) and `history.db.new` (a clear in progress), plus `history.db-journal` while a commit is open (journal mode is DELETE). The bridge uses no `-wal` or `-shm`; clear and delete refuse to run while any SQLite sidecar of the store exists | `history/control_files.rs`; `sqlite_file.rs` |
+| Writer lock | `history.lock` in the same directory (the single-writer `flock`); clear and delete never remove it | `crates/snitchwatch-bridge/src/history/control_lock.rs` |
+| Transient files | `history.db.deleting` (a delete in progress) and `history.db.new` (a clear in progress), plus `history.db-journal` while a commit is open (journal mode is DELETE). The bridge uses no `-wal` or `-shm`; clear and delete refuse to run while any SQLite sidecar of the store exists | `crates/snitchwatch-bridge/src/history/control_files.rs`; `crates/snitchwatch-bridge/src/sqlite_file.rs` |
 
 The hardening is unchanged by history: `ProtectSystem=strict` with
 `ReadWritePaths=/run/snitchwatch-auth` as the only writable path.
@@ -342,7 +342,15 @@ sudo systemctl stop snitchwatch-system-bridge-grpc.socket snitchwatch-system-bri
 systemctl is-active snitchwatch-system-bridge-grpc.socket snitchwatch-system-bridge-gui.socket snitchwatch-system-bridge.service   # all three: inactive
 sudo rm -r -- /var/lib/snitchwatch/history
 sudo systemctl start snitchwatch-system-bridge-grpc.socket snitchwatch-system-bridge-gui.socket
+systemctl is-active snitchwatch-system-bridge-grpc.socket snitchwatch-system-bridge-gui.socket   # both: active
 ```
+
+Then check that the daemon reconnected. Socket activation starts the service
+on the daemon's next dial, so `systemctl is-active snitchwatch-system-bridge.service`
+reads `active` after a few seconds (run it again until it does), the GUI
+reconnects, and the Connection history page reports history off. If the service
+stays inactive, the daemon did not re-dial: follow step 4 of "Missing socket,
+and console recovery" above (restart `opensnitch.service`).
 
 `settings.json` is inside the removed directory, so history comes back off
 after the restart. **Never delete the whole `/var/lib/snitchwatch`**: it also
@@ -357,7 +365,7 @@ start it again.
 
 What was and was not checked: the paths, modes and file names above are read
 from the unit files and the bridge code and are guarded by
-`just package-check` (`tests/packaging_shape/history_docs.rs`). The commands
+`just package-check` (`crates/snitchwatch-bridge/tests/packaging_shape/history_docs.rs`). The commands
 were **not** run against a real system bridge; that is the tower's
 acceptance step, in `docs/RUNBOOK.md`.
 
