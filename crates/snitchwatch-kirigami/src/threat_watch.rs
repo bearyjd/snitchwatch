@@ -9,8 +9,8 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
-use snitchwatch_bridge::ws_messages::ClientMessage;
+use serde_json::Value;
+use snitchwatch_bridge::ws_messages::{ClientMessage, ServerMessage};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::bridge_runtime::BridgeHandles;
@@ -126,6 +126,29 @@ pub(crate) fn notice_text(count: usize) -> (&'static str, String) {
     ("Snitchwatch \u{2014} threat list match", body)
 }
 
+/// The request for findings, as the bridge decodes it.
+pub(crate) fn findings_request(id: &str) -> Option<ClientMessage> {
+    serde_json::from_value(serde_json::json!({"action": "threatFeedsFindings", "requestId": id}))
+        .ok()
+}
+
+/// `received` as JSON if it is the findings answer to request `id` on
+/// `session`; `None` for anything else (another request, session or message).
+pub(crate) fn reply_value(
+    received: &crate::bridge_runtime::ReceivedServerMessage,
+    session: u64,
+    id: &str,
+) -> Option<Value> {
+    if received.connection_id != session
+        || !matches!(&received.message,
+            ServerMessage::ThreatFeedsResult { request_id, .. } if request_id == id)
+    {
+        return None;
+    }
+    let text = crate::bridge_dispatch::encode_server(&received.message).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 /// Ask the bridge for findings now and then, and post the notice the gate
 /// allows. Runs for the life of the GUI on the bridge runtime; nothing here
 /// touches Qt. Posting is `show_plain` on a scratch thread.
@@ -142,16 +165,15 @@ pub(crate) async fn run(handles: BridgeHandles) {
             continue;
         };
         let id = format!("threat-watch-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
-        let wire = json!({"action": "threatFeedsFindings", "requestId": id});
-        let Ok(message) = serde_json::from_value::<ClientMessage>(wire) else {
+        let Some(message) = findings_request(&id) else {
             continue;
         };
-        // Drop whatever arrived since the last ask (other consumers' replies).
+        // Only what arrives after the ask matters.
         let mut replies = crate::threat_feeds_controller::subscribe_replies();
         if handles.try_send_for_session(session, message).is_err() {
             continue;
         }
-        let Some(reply) = await_reply(&mut replies, &handles, session, &id).await else {
+        let Some(reply) = await_reply(&mut replies, session, &id).await else {
             continue;
         };
         let quiet = crate::silent_mode::current_choice().is_some();
@@ -166,28 +188,18 @@ pub(crate) async fn run(handles: BridgeHandles) {
 
 async fn await_reply(
     replies: &mut tokio::sync::broadcast::Receiver<crate::bridge_runtime::ReceivedServerMessage>,
-    handles: &BridgeHandles,
     session: u64,
     id: &str,
 ) -> Option<Value> {
     let wait = async {
         loop {
             match replies.recv().await {
-                Ok(received) if handles.is_current_session(received.connection_id) => {
-                    if received.connection_id != session {
-                        continue;
-                    }
-                    let Ok(text) = crate::bridge_dispatch::encode_server(&received.message) else {
-                        continue;
-                    };
-                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-                        continue;
-                    };
-                    if value["requestId"].as_str() == Some(id) {
+                Ok(received) => {
+                    if let Some(value) = reply_value(&received, session, id) {
                         return Some(value);
                     }
                 }
-                Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return None,
             }
         }

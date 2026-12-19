@@ -16,6 +16,9 @@ Kirigami.ScrollablePage {
     // "Deny this address": ask for the rule editor, prefilled. Nothing is
     // saved or sent from here; the user confirms with the editor's Save.
     signal denyDestinationRequested(string address, bool asNetwork)
+    // Which finding's range choice is open: kept here, not in the delegate,
+    // because every refresh rebuilds the delegates.
+    property string rangeOpenFor: ""
     readonly property var status: controller.statusJson ? JSON.parse(controller.statusJson) : null
     readonly property var found: controller.findingsJson ? JSON.parse(controller.findingsJson) : null
     readonly property var findings: found ? found.findings : []
@@ -194,7 +197,9 @@ Kirigami.ScrollablePage {
                 // `ThreatFeedsController.denyChoices`: the exact address and,
                 // for a listed range, what choosing it would cover.
                 readonly property var choices: JSON.parse(page.controller.denyChoices(JSON.stringify(modelData)))
-                property bool rangeOpen: false
+                readonly property string findingKey: modelData.feedId + "|" + modelData.matchedEntry
+                    + "|" + modelData.connection.dstIp
+                readonly property bool rangeOpen: page.rangeOpenFor === findingKey
                 contentItem: ColumnLayout {
                     spacing: 0
                     Controls.Label {
@@ -236,7 +241,7 @@ Kirigami.ScrollablePage {
                             objectName: "threatFeedsDenyRange"
                             visible: choices.network !== ""
                             text: "Deny the whole listed range\u2026"
-                            onClicked: rangeOpen = !rangeOpen
+                            onClicked: page.rangeOpenFor = rangeOpen ? "" : findingKey
                         }
                     }
                     Controls.Label {

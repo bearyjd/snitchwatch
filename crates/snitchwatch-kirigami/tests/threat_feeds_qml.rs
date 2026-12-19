@@ -200,9 +200,18 @@ Kirigami.ApplicationWindow {
                 root.need(note.text.indexOf("2 of the findings listed here") >= 0, "note: " + note.text);
                 root.need(note.text.indexOf("Nothing is blocked until you save") >= 0, "note: " + note.text);
                 root.need(denied.length === 1, "choosing the range emitted before its confirmation");
-                root.find(first, "threatFeedsDenyRangeOpen").clicked();
+                // The page refreshes every few seconds and a finding's count
+                // moves: that must not close a choice the user is making.
+                threatController.findingsJson = JSON.stringify({cap:200, findings:[
+                    Object.assign(rangeFinding(1, "198.51.100.9", hostile), {count: 3, lastSeenMs: 1700000009000}),
+                    rangeFinding(2, "198.51.100.77", "curl")]});
+                const again = root.find(page, "threatFeedsFinding");
+                root.need(root.find(again, "threatFeedsRangeNote").visible
+                    && root.find(again, "threatFeedsDenyRangeOpen").visible,
+                    "a refresh closed the range choice");
+                root.find(again, "threatFeedsDenyRangeOpen").clicked();
                 root.need(denied.length === 2 && denied[1] === "198.51.100.0/24|true", "emitted " + denied);
-                root.find(first, "threatFeedsDenyAddress").clicked();
+                root.find(again, "threatFeedsDenyAddress").clicked();
                 root.need(denied[2] === "198.51.100.9|false", "exact is not the range: " + denied);
                 // Hostile text from a feed or a connection stays literal text.
                 const shown = [];
@@ -214,7 +223,7 @@ Kirigami.ApplicationWindow {
                         root.need(item.textFormat === Text.PlainText, "rich text for " + item.text);
                     }
                     for (const child of item.children) walk(child);
-                })(first);
+                })(again);
                 root.need(shown.join("\n").indexOf(hostile) >= 0, "hostile text was changed");
                 console.warn("THREAT_FEEDS_COMPLETE");
             } catch (error) {

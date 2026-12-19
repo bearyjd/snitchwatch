@@ -32,9 +32,12 @@ connection.
   addresses the range covers (exact for IPv4, "2^N" for IPv6, computed in
   `u128`), and how many of the findings currently loaded fall inside it. Only
   then does a button open the editor with one `dest.network` condition.
-  There is no existing affected-count preview in the editor or the simulator
-  (searched `rules_model.rs`, `connections_model/apply.rs`, the editor, the
-  simulator), so this is the minimal honest version: it says what it counts.
+  There is no existing affected-count preview to reuse: read
+  `connections_model/apply.rs` and `rules_model.rs` (the only `affect` hits,
+  both unrelated comments) and grepped `src` and `qml` for "would match",
+  "would affect", "would block" (only `rules/all_apps.rs` wording about a
+  disabled rule). So this is the minimal honest version: it says what it
+  counts (addresses in the range, and loaded findings inside it).
 - **Existing flow, not a new one.** New pure module `src/threat_deny.rs`
   builds a `RuleDraft`; a new `RuleEditorController.denyDestination(text,
   asNetwork)` invokable starts it through the same `start("", None, &draft)` as
@@ -61,7 +64,9 @@ background task.
 
 - `src/threat_watch.rs`: a pure gate (`ThreatNotifier`, injected `Instant`)
   plus one async task spawned from `NotificationController::start_bridge_feed`
-  (one line there, no QML). Every 60 s while a session advertises
+  (one line there, no QML). Why not reuse `CooldownGate`: its keys are per
+  row or flow, and it has no count coalescing; `pending_notice::show_plain` is
+  reused for posting. Every 60 s while a session advertises
   `threatFeedsV1` it sends `threatFeedsFindings` with its own request id
   (`threat-watch-N`) and waits for the matching reply on the same private
   `REPLIES` channel (made `pub(crate)`; both consumers ignore ids they did not
@@ -83,8 +88,10 @@ background task.
   (findings are in-memory on the bridge, and it is one notification).
 - **Disabled feeds** reset the told-set (the user's Disable forgets findings),
   not the rate-limit clock (toggling cannot be used to spam).
-- **Silent mode** (Allow/Deny and record, "no notice, ever" in the existing
-  design): nothing is posted and nothing is marked told, so the user hears of
+- **Silent mode** (Allow/Deny and record). The existing code holds back only
+  prompt notices there (`DaemonAway` and the others still post); holding the
+  threat notice too follows the brief ("honoring silent mode") and is new
+  behaviour, not a copy of an existing rule. Nothing is posted and nothing is marked told, so the user hears of
   them after leaving silent mode. There is **no separate notifications
   on/off setting** in this app (searched `settings.rs`, `SilentModePage.qml`),
   and none is invented here.
@@ -147,7 +154,13 @@ Touched (small): `src/threat_feeds_controller.rs` (clean in `interpret`,
 
 - The affected count for a range counts loaded findings (in-memory, capped
   200), not history. It says so.
-- The poll adds one request per minute while feeds are on, per GUI.
+- The poll adds one request per minute while feeds are on, per GUI. The
+  bridge answers a findings request without logging and without any
+  one-at-a-time rule per connection (read `ws_server/threat_feeds.rs`), so the
+  watcher and the open page do not collide.
+- The range choice's open state lives on the page (keyed by feed, entry and
+  address), because the page's 5 s refresh rebuilds every delegate; a test
+  pins it.
 - A notification cannot be seen in this sandbox (no D-Bus notification
   server): only the gate and the fixed text are tested; posting reuses
   `show_plain`. The editor opening from the page is covered offscreen; no real

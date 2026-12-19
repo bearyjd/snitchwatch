@@ -167,3 +167,98 @@ fn the_notice_is_fixed_words_and_a_number_never_a_finding() {
         assert!(!text.contains(['<', '>', '&', '/', ':']), "{text}");
     }
 }
+
+fn wire_finding(entry: &str) -> snitchwatch_bridge::threat_feeds::findings::Finding {
+    use snitchwatch_bridge::threat_feeds::findings::{ConnectionSummary, Finding};
+    Finding {
+        id: 1,
+        feed_id: "feodo-ipblocklist".into(),
+        feed_name: "Feed".into(),
+        matched_entry: entry.into(),
+        list_updated_ms: 1,
+        first_seen_ms: 2,
+        last_seen_ms: 3,
+        count: 1,
+        connection: ConnectionSummary {
+            process: "curl".into(),
+            process_path: None,
+            dst_ip: "203.0.113.9".into(),
+            dst_host: String::new(),
+            dst_port: 443,
+            protocol: "tcp".into(),
+            action: None,
+        },
+    }
+}
+
+fn received(
+    connection_id: u64,
+    request_id: &str,
+    findings: Vec<snitchwatch_bridge::threat_feeds::findings::Finding>,
+) -> crate::bridge_runtime::ReceivedServerMessage {
+    use snitchwatch_bridge::ws_messages::{ServerMessage, ThreatFeedsOutcome, ThreatFeedsStatus};
+    crate::bridge_runtime::ReceivedServerMessage {
+        connection_id,
+        message: ServerMessage::ThreatFeedsResult {
+            request_id: request_id.into(),
+            outcome: ThreatFeedsOutcome::Findings {
+                status: ThreatFeedsStatus {
+                    enabled: true,
+                    persistent: true,
+                    consent_text_id: "threat-feeds-v1".into(),
+                    refresh_interval_secs: 21600,
+                    feeds: vec![],
+                },
+                findings,
+                cap: 200,
+            },
+        },
+    }
+}
+
+#[test]
+fn the_request_decodes_as_the_findings_ask_with_a_valid_id() {
+    use snitchwatch_bridge::ws_messages::{valid_request_id, ClientMessage};
+    let message = findings_request("threat-watch-7").expect("a request");
+    assert!(
+        matches!(&message, ClientMessage::ThreatFeedsFindings { request_id } if request_id == "threat-watch-7")
+    );
+    assert!(valid_request_id("threat-watch-18446744073709551615"));
+}
+
+#[test]
+fn only_the_findings_answer_to_this_request_on_this_session_is_taken() {
+    let mine = received(5, "threat-watch-1", vec![wire_finding("203.0.113.0/24")]);
+    assert!(reply_value(&mine, 5, "threat-watch-1").is_some());
+    assert!(
+        reply_value(&mine, 5, "threat-watch-2").is_none(),
+        "another request"
+    );
+    assert!(
+        reply_value(&mine, 6, "threat-watch-1").is_none(),
+        "another session"
+    );
+    let other = crate::bridge_runtime::ReceivedServerMessage {
+        connection_id: 5,
+        message: snitchwatch_bridge::ws_messages::ServerMessage::Authenticated {
+            capabilities: vec![],
+        },
+    };
+    assert!(reply_value(&other, 5, "threat-watch-1").is_none());
+}
+
+#[test]
+fn a_real_bridge_answer_makes_the_gate_post_once_with_the_right_count() {
+    let mut gate = ThreatNotifier::default();
+    let now = Instant::now();
+    let answer = received(
+        5,
+        "threat-watch-1",
+        vec![wire_finding("203.0.113.0/24"), wire_finding("198.51.100.7")],
+    );
+    let value = reply_value(&answer, 5, "threat-watch-1").unwrap();
+    let seen = gate.observe(&value, now, false);
+    assert_eq!(seen.post, Some(2));
+    assert_eq!(seen.delay, POLL_ENABLED);
+    assert_eq!(gate.observe(&value, mins(now, 60), false).post, None);
+}
