@@ -269,7 +269,9 @@ impl ProfilesManager {
             .ok_or_else(|| ProfilesError::UnknownProfile(id.to_string()))
     }
 
-    pub async fn delete_profile(&self, id: &str) -> Result<(), ProfilesError> {
+    /// `_actor` is the requester's uid (`None` for in-process senders); it is
+    /// threaded through for the transition audit log and not read yet.
+    pub async fn delete_profile(&self, id: &str, _actor: Option<u32>) -> Result<(), ProfilesError> {
         let _switch = self.switch_lock.lock().await;
         let was_active = self.store.get_profile(id)?.is_some_and(|p| p.active);
         self.store.delete_profile(id)?;
@@ -331,15 +333,17 @@ impl ProfilesManager {
     }
 
     /// Manually activate `id`; the choice is saved with the newest network
-    /// seen, or the last settled one (issue #82, see module docs).
-    pub async fn activate(&self, id: &str) -> Result<(), ProfilesError> {
+    /// seen, or the last settled one (issue #82, see module docs). `_actor` as
+    /// for [`Self::delete_profile`].
+    pub async fn activate(&self, id: &str, _actor: Option<u32>) -> Result<(), ProfilesError> {
         let _switch = self.switch_lock.lock().await;
         self.activate_inner(id)?;
         self.save_manual_choice(Some(id))
     }
 
     /// Deactivate whatever's active, as a manual choice of no profile.
-    pub async fn deactivate(&self) -> Result<(), ProfilesError> {
+    /// `_actor` as for [`Self::delete_profile`].
+    pub async fn deactivate(&self, _actor: Option<u32>) -> Result<(), ProfilesError> {
         let _switch = self.switch_lock.lock().await;
         self.deactivate_inner()?;
         self.save_manual_choice(None)

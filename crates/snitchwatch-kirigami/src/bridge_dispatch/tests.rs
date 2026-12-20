@@ -337,11 +337,11 @@ fn decode_client_parses_profile_json() {
         other => panic!("expected CreateProfile, got {other:?}"),
     }
     match decode_client(r#"{"action":"activateProfile","id":"home"}"#).unwrap() {
-        ClientMessage::ActivateProfile { id } => assert_eq!(id, "home"),
+        ClientMessage::ActivateProfile { id, .. } => assert_eq!(id, "home"),
         other => panic!("expected ActivateProfile, got {other:?}"),
     }
     match decode_client(r#"{"action":"deactivateProfile"}"#).unwrap() {
-        ClientMessage::DeactivateProfile => {}
+        ClientMessage::DeactivateProfile { .. } => {}
         other => panic!("expected DeactivateProfile, got {other:?}"),
     }
 }

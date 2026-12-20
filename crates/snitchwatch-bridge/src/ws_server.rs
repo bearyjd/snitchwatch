@@ -732,7 +732,8 @@ fn stamp_intent(
     message
 }
 
-/// Stamp a pause request with its sender's GUI-session generation, so
+/// Stamp the sender's uid on profile transitions (`SO_PEERCRED`; `None` when
+/// unknown), and a pause request with its sender's GUI-session generation, so
 /// `client_presence::apply_pause_request` ignores it once every GUI of that
 /// generation has left (issue #47), and with its uid, so the outcome log
 /// names who asked. Overwrites whatever the message carried; neither field is
@@ -758,6 +759,17 @@ fn stamp_sender(message: ClientMessage, generation: u64, peer_uid: Option<u32>) 
                 sender_uid: peer_uid,
             }
         }
+        ClientMessage::DeleteProfile { id, .. } => ClientMessage::DeleteProfile {
+            id,
+            sender_uid: peer_uid,
+        },
+        ClientMessage::ActivateProfile { id, .. } => ClientMessage::ActivateProfile {
+            id,
+            sender_uid: peer_uid,
+        },
+        ClientMessage::DeactivateProfile { .. } => ClientMessage::DeactivateProfile {
+            sender_uid: peer_uid,
+        },
         other => other,
     }
 }

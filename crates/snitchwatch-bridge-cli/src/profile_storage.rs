@@ -153,7 +153,7 @@ pub(crate) fn is_profile_message(msg: &ClientMessage) -> bool {
             | ClientMessage::UpdateProfile { .. }
             | ClientMessage::DeleteProfile { .. }
             | ClientMessage::ActivateProfile { .. }
-            | ClientMessage::DeactivateProfile
+            | ClientMessage::DeactivateProfile { .. }
             | ClientMessage::AddProfileRule { .. }
             | ClientMessage::RemoveProfileRule { .. }
     )

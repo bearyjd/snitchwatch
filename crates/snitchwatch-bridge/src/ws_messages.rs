@@ -659,13 +659,24 @@ client_message! {
         #[serde(skip)]
         reply: Option<ReplyTo>,
     },
+    /// `sender_uid` on `DeleteProfile`, `ActivateProfile` and
+    /// `DeactivateProfile` is the sender's uid (`SO_PEERCRED`), stamped by
+    /// `ws_server` like `SetFilteringPaused`'s. Never on the wire: a client
+    /// cannot supply it. `None` for in-process senders.
     DeleteProfile {
         id: String,
+        #[serde(skip)]
+        sender_uid: Option<u32>,
     },
     ActivateProfile {
         id: String,
+        #[serde(skip)]
+        sender_uid: Option<u32>,
     },
-    DeactivateProfile,
+    DeactivateProfile {
+        #[serde(skip)]
+        sender_uid: Option<u32>,
+    },
     /// `request_id` (optional; see [`valid_request_id`]) asks for a
     /// [`ServerMessage::RuleCommandResult`]: refused with the profile
     /// policy's problems, or ok (saved to the profile, not yet installed).
