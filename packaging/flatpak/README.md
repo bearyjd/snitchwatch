@@ -17,9 +17,11 @@ after an explicit confirmation. Built-in providers need route verification
 before launch. These features use the existing Flatpak permissions.
 [IP research usage](../../README.md#privacy)
 
-The published [r16.2 bundle](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
+The stable [r16.2 bundle](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
 uses source `552eb6f8` and predates this grant. Its internal Flatpak branch
 remains `r16.2-candidate`. The Tower bridge image uses a separate source pin.
+For the r17 prerelease workflow and acceptance steps, see the
+[r17 candidate guide](../../docs/packaging/r13-candidate-gui-ci.md).
 
 The October 5 validation retained KDE 6.9 and reported it as end-of-life.
 The manifest now intentionally selects supported stable KDE 6.11 with its
