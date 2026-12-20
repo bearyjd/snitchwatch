@@ -139,16 +139,17 @@ fn the_wrapper_walk_finds_the_program() {
     );
     let w = go(&["runuser", "-u", "x", "--", "mysql"]);
     assert_eq!((w.program, w.no_program), (Some(4), false));
-    // ssh: options, the host, then every word is a command string.
+    // ssh: options, the host, then one word is a command string, and several
+    // are one joined string.
     let w = go(&["ssh", "-p", "22", "-i", "k", "h", "mysql", "-pX"]);
     assert_eq!(w.program, Some(6));
-    assert_eq!(
-        w.commands,
-        [
-            CommandString { word: 6, offset: 0 },
-            CommandString { word: 7, offset: 0 }
-        ]
-    );
+    assert!(w.commands.is_empty());
+    assert_eq!(w.remote, Some(6..8));
+    let w = go(&["ssh", "--", "h", "mysql", "-pX"]);
+    assert_eq!((w.program, w.remote), (Some(3), Some(3..5)));
+    let w = go(&["ssh", "h", "mysql -pX"]);
+    assert_eq!(w.commands, [CommandString { word: 2, offset: 0 }]);
+    assert_eq!(w.remote, None);
     assert_eq!(go(&["ssh", "-p", "22", "h"]).program, None);
     // env -S: separate and attached forms.
     assert_eq!(

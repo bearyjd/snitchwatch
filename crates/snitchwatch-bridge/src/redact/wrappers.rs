@@ -183,6 +183,14 @@ pub(super) struct Walk {
     /// it is scanned with every row.
     pub cap_hit: Option<usize>,
     pub commands: Vec<CommandString>,
+    /// `ssh HOST WORD WORD...`: the words after the host (two or more). They are
+    /// one command string, joined by spaces, and not words on their own.
+    pub remote: Option<std::ops::Range<usize>>,
+    /// Each wrapper entered: its word and the budget after it. A shell word
+    /// further on recurses with the budget its position has really spent.
+    pub entered: Vec<(usize, DepthBudget)>,
+    /// `NAME=value` words that came before the program.
+    pub assignments: Vec<usize>,
     /// The budget after the wrappers that were entered.
     pub budget: DepthBudget,
     /// Index where the walk stopped: the program word, or the first word after
@@ -209,6 +217,7 @@ pub(super) fn walk(names: &[String], mut budget: DepthBudget) -> Walk {
     let mut i = 0;
     loop {
         while i < names.len() && is_assignment(&names[i]) {
+            out.assignments.push(i);
             i += 1;
         }
         let Some(word) = names.get(i) else { break };
@@ -217,13 +226,16 @@ pub(super) fn walk(names: &[String], mut budget: DepthBudget) -> Walk {
             break;
         };
         match budget.enter_wrapper() {
-            Ok(child) => budget = child,
+            Ok(child) => {
+                budget = child;
+                out.entered.push((i, child));
+            }
             Err(_) => {
                 out.cap_hit = Some(i);
                 break;
             }
         }
-        let (next, no_program) = skip_options(wrapper, names, i + 1, &mut out.commands);
+        let (next, no_program) = skip_options(wrapper, names, i + 1, &mut out);
         i = next;
         if no_program {
             out.no_program = true;
@@ -235,20 +247,35 @@ pub(super) fn walk(names: &[String], mut budget: DepthBudget) -> Walk {
     out
 }
 
+/// The words after the `ssh` host: one command string when there is one word,
+/// a joined one when there are several (the remote shell joins them with
+/// spaces). Returns where they start.
+fn ssh_remote(names: &[String], from: usize, out: &mut Walk) -> usize {
+    let from = from.min(names.len());
+    match names.len() - from {
+        0 => {}
+        1 => out.commands.push(CommandString {
+            word: from,
+            offset: 0,
+        }),
+        _ => out.remote = Some(from..names.len()),
+    }
+    from
+}
+
 /// Skip one wrapper's options. Returns the index of the first word after them
 /// and whether the wrapper has no program (`su`).
-fn skip_options(
-    w: &Wrapper,
-    names: &[String],
-    from: usize,
-    commands: &mut Vec<CommandString>,
-) -> (usize, bool) {
+fn skip_options(w: &Wrapper, names: &[String], from: usize, out: &mut Walk) -> (usize, bool) {
     let mut j = from;
     let mut user_flag = false;
     while j < names.len() {
         let word = names[j].as_str();
         if word == "--" {
             j += 1;
+            // `ssh -- HOST COMMAND...`: the host comes first, as without `--`.
+            if w.kind == Kind::Ssh && j < names.len() {
+                return (ssh_remote(names, j + 1, out), false);
+            }
             break;
         }
         if let Some(long) = word.strip_prefix("--") {
@@ -260,10 +287,10 @@ fn skip_options(
             if w.cmd_long.contains(&key.as_str()) {
                 if attached {
                     let offset = key.len() + 1;
-                    commands.push(CommandString { word: j, offset });
+                    out.commands.push(CommandString { word: j, offset });
                     j += 1;
                 } else if j + 1 < names.len() {
-                    commands.push(CommandString {
+                    out.commands.push(CommandString {
                         word: j + 1,
                         offset: 0,
                     });
@@ -292,11 +319,11 @@ fn skip_options(
                     let attached = rest < word.len();
                     if is_cmd {
                         match (attached, j + 1 < names.len()) {
-                            (true, _) => commands.push(CommandString {
+                            (true, _) => out.commands.push(CommandString {
                                 word: j,
                                 offset: rest,
                             }),
-                            (false, true) => commands.push(CommandString {
+                            (false, true) => out.commands.push(CommandString {
                                 word: j + 1,
                                 offset: 0,
                             }),
@@ -317,13 +344,7 @@ fn skip_options(
                 j += 1;
                 continue;
             }
-            Kind::Ssh => {
-                j += 1;
-                for k in j..names.len() {
-                    commands.push(CommandString { word: k, offset: 0 });
-                }
-                return (j, false);
-            }
+            Kind::Ssh => return (ssh_remote(names, j + 1, out), false),
             _ => break,
         }
     }

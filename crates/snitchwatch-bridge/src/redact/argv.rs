@@ -70,6 +70,7 @@ pub(super) fn try_redact_argv_with(
         Some(limit) => Scan::with_limit(&text, limit),
         None => Scan::new(&text),
     };
+    scan.set_elements(&segs);
     scan.tick(text.len())?;
     for (seg, &(_, touches_cut)) in segs.iter().zip(&input) {
         if touches_cut {
@@ -92,7 +93,7 @@ pub(super) fn try_redact_argv_with(
     process_argv(&mut ctx, &segs, budget, Mode::Top)?;
     let cmd_elem = ctx.cmd_elem;
 
-    stages::scan_listed_flags(&mut scan)?;
+    stages::scan_listed_flags(&mut scan, &segs)?;
     tokens::scan(&mut scan)?;
     home::scan(&mut scan, owner_home)?;
     let steps = scan.steps();

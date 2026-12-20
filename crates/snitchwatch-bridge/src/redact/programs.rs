@@ -52,7 +52,7 @@ fn row_bit(name: &str) -> Option<u16> {
 
 /// A word that ends a command in a flat argv.
 pub(super) fn is_separator(word: &str) -> bool {
-    matches!(word, ";" | "|" | "||" | "&" | "&&" | "(" | ")")
+    matches!(word, ";" | "|" | "||" | "&" | "&&" | "(" | ")" | "`")
 }
 
 /// Where the flag text of a word starts: leading quotes, backslashes and
@@ -111,26 +111,29 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
     let attached = |prefix: &str| t.starts_with(prefix) && t.len() > prefix.len();
     let rows = a.rows;
     let mut hide_next = false;
-    let mut after_next: Option<char> = None; // hide after this delimiter in the next word
-    let mut after_here: Option<(usize, char)> = None; // same, in this word from an offset
+    let mut after_next: Vec<char> = Vec::new(); // hide after these delimiters in the next word
+    let mut after_here: Vec<(usize, char)> = Vec::new(); // same, in this word from an offset
 
     if rows & MYSQL != 0 && attached("-p") && !t.starts_with("--") {
         s.secret(fs + 2, w.end);
     }
+    // Rows for getopt programs also read a short cluster (`-xwSECRET`, `-sSu`).
+    let mut hide_cluster =
+        |flags: &str, takes_value: &str| match cluster_value(ft, flags, takes_value) {
+            Some(at) if at < ft.len() => {
+                s.secret(fs + at, w.end);
+                false
+            }
+            found => found.is_some(),
+        };
     if rows & SSHPASS != 0 {
-        hide_next |= ft == "-p";
-        if attached("-p") {
-            s.secret(fs + 2, w.end);
-        }
+        hide_next |= hide_cluster("p", "fdP");
     }
     if rows & REDIS != 0 {
-        hide_next |= ft == "-a";
+        hide_next |= hide_cluster("a", "hpsunridD");
     }
     if rows & LDAP != 0 {
-        hide_next |= ft == "-w";
-        if attached("-w") {
-            s.secret(fs + 2, w.end);
-        }
+        hide_next |= hide_cluster("w", "bDHhpsyOURXYEefFlzST");
     }
     if rows & DOCKER != 0 && a.armed {
         hide_next |= ft == "-p";
@@ -139,33 +142,35 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
         }
     }
     if rows & SMB != 0 {
-        if matches!(ft, "-U" | "--user") {
-            after_next = Some('%');
-        } else if attached("-U") {
-            after_here = Some((fs + 2, '%'));
+        if ft == "--user" {
+            after_next.push('%');
         } else if let Some(v) = t.strip_prefix("--user=") {
-            after_here = Some((w.end - v.len(), '%'));
+            after_here.push((w.end - v.len(), '%'));
+        } else if let Some(at) = cluster_value(ft, "U", "WsIpOmnlctdRbTD") {
+            if at >= ft.len() {
+                after_next.push('%');
+            } else {
+                after_here.push((fs + at, '%'));
+            }
         }
     }
     if rows & OPENSSL != 0 {
         hide_next |= matches!(ft, "-pass" | "-passin" | "-passout");
     }
     if rows & CURL != 0 {
-        let letters = ft.len() > 2
-            && ft.starts_with('-')
-            && !ft.starts_with("--")
-            && ft[1..].bytes().all(|b| b.is_ascii_alphabetic());
-        if matches!(ft, "-u" | "--user" | "-U" | "--proxy-user")
-            || (letters && ft.ends_with(['u', 'U']))
-        {
-            after_next = Some(':');
-        } else if attached("-u") && !t.starts_with("--") || attached("-U") && !t.starts_with("--") {
-            after_here = Some((fs + 2, ':'));
+        if matches!(ft, "--user" | "--proxy-user") {
+            after_next.push(':');
         } else if let Some(v) = t
             .strip_prefix("--user=")
             .or_else(|| t.strip_prefix("--proxy-user="))
         {
-            after_here = Some((w.end - v.len(), ':'));
+            after_here.push((w.end - v.len(), ':'));
+        } else if let Some(at) = cluster_value(ft, "uU", "AbcCdDeEFHKmoPQrtTwxXyYz") {
+            if at >= ft.len() {
+                after_next.push(':');
+            } else {
+                after_here.push((fs + at, ':'));
+            }
         }
     }
     if rows & WGET != 0 {
@@ -181,13 +186,33 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
     if let (Some(n), true) = (&next, hide_next) {
         s.secret(n.start, n.end);
     }
-    if let (Some(n), Some(d)) = (&next, after_next) {
-        hide_after(s, inner_range(text, n.clone()), d);
+    if let Some(n) = &next {
+        for &d in &after_next {
+            hide_after(s, inner_range(text, n.clone()), d);
+        }
     }
-    if let Some((from, d)) = after_here {
+    for &(from, d) in &after_here {
         hide_after(s, inner_range(text, from..w.end), d);
     }
     Ok(())
+}
+
+/// A short-option cluster (`-sSu`, `-xwSECRET`): where the value of the first
+/// option from `flags` starts in `ft`, or `ft.len()` when it is the next word.
+/// An option from `takes_value` before it ends the cluster (the rest of the
+/// word is that option's value), and so does anything that is not a letter or
+/// a digit. `None` for a long option or when no flag is reached.
+fn cluster_value(ft: &str, flags: &str, takes_value: &str) -> Option<usize> {
+    let rest = ft.strip_prefix('-').filter(|r| !r.starts_with('-'))?;
+    for (i, ch) in rest.char_indices() {
+        if flags.contains(ch) {
+            return Some(1 + i + ch.len_utf8());
+        }
+        if takes_value.contains(ch) || !ch.is_ascii_alphanumeric() {
+            return None;
+        }
+    }
+    None
 }
 
 /// Hide what follows the first `delim` in `r` (the password of `user:pass`).

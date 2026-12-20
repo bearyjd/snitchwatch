@@ -336,6 +336,11 @@ fn generic_dash_p_and_other_uncovered_shapes_survive() {
         &["myprog", "-p 22 x"],
         &["myprog", "-d", "{\"user\": \"a\", \"n\": \"b\"}"],
         &["app", "--flag", "a b", "c"],
+        // `su` has no program, so its operands get no every-row fallback.
+        &["su", "-c", "ls", "root", "--", "-p", "22"],
+        // A separator ends the row of the program before it.
+        &["curl", "x", ";", "ssh", "-u", "a:b"],
+        &["sh", "-c", "echo 'a' ; curl x ; echo -u a:b"],
     ]);
 }
 
@@ -500,6 +505,8 @@ const KNOWN_MISSES: &[(&[&str], &str)] = &[
     (&["mysql", "-p", "SECRETSEP"], "SECRETSEP"),
     (&["app", "--pw", "SECRETPW"], "SECRETPW"),
     (&["psql", "postgres://h/db", "SECRETPOS"], "SECRETPOS"),
+    // A positional password has no flag to find it by.
+    (&["smbclient", "//h/s", "SECRETSMB"], "SECRETSMB"),
 ];
 
 #[test]
@@ -560,14 +567,17 @@ fn work_is_bounded_by_the_step_counter() {
         "; ",
         "$( ",
         "env -S ",
+        "-/sh ",
+        "ssh h ",
+        "bash -o ",
     ] {
         let argv = vec![unit.repeat(MAX_INPUT_BYTES_PER_ARG / unit.len()); MAX_ARGS];
         let (r, steps) = try_redact_argv(&argv, HOME).expect("within the work budget");
         let examined = MAX_ARGS * (MAX_INPUT_BYTES_PER_ARG + 1);
-        assert!(
-            steps <= STEP_LIMIT_BASE + STEP_LIMIT_PER_BYTE * examined,
-            "{unit:?}"
-        );
+        // Well under the limit: the counter sees every loop, so a loop it does
+        // not see (or one that is quadratic) cannot hide behind the cap.
+        let limit = STEP_LIMIT_BASE + STEP_LIMIT_PER_BYTE * examined;
+        assert!(steps * 2 < limit, "{unit:?}: {steps} steps of {limit}");
         assert!(r.args.len() <= MAX_ARGS);
         assert!(r.args.iter().all(|a| a.chars().count() <= MAX_ARG_CHARS));
         assert!(r.args.iter().map(|a| a.chars().count()).sum::<usize>() <= MAX_TOTAL_CHARS);

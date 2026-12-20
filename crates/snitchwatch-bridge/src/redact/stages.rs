@@ -5,7 +5,7 @@
 
 use super::brackets::{self, is_pct_name_byte};
 use super::hazards::is_ws;
-use super::headers::{extend_scheme, is_name_byte, quoted_end, quoted_end_in_line};
+use super::headers::{extend_scheme_in, is_name_byte, quoted_end, quoted_end_in_line};
 use super::names::{is_sensitive_encoded, is_sensitive_name};
 use super::spans::Scan;
 use super::split::inner_range;
@@ -194,7 +194,7 @@ fn separated_flag(
             // (`["--password","blue moon"]` splits on the comma and the space).
             let close = quoted_end_in_line(b, next.start);
             // `--auth "Bearer" tok`: the quoted word is only a scheme.
-            extend_scheme(b, next.start, next.end.max(close))
+            extend_scheme_in(s, next.start, next.end.max(close))
         } else {
             // Closing wrappers stay visible (`hunter2)`, `hunter2]`).
             let trail = value.len() - value.trim_end_matches(is_wrapper).len();
@@ -204,7 +204,7 @@ fn separated_flag(
                 next.end - trail
             };
             // `--auth Bearer tok`: the credential is the word after the scheme.
-            extend_scheme(b, next.start, end)
+            extend_scheme_in(s, next.start, end)
         };
         s.tick(hide_to - next.start)?;
         s.secret(next.start, hide_to);
@@ -215,28 +215,33 @@ fn separated_flag(
 /// Words split on whitespace and on `,`, for the separated flag only: a list
 /// written without spaces (`["--password","x"]`) puts the flag and its value in
 /// one plain word.
-pub(super) fn scan_listed_flags(s: &mut Scan) -> Result<(), RedactError> {
+pub(super) fn scan_listed_flags(s: &mut Scan, parts: &[Range<usize>]) -> Result<(), RedactError> {
     let text = s.text;
-    if !text.contains(',') {
-        return Ok(());
-    }
-    s.tick(text.len())?;
-    let mut words = Vec::new();
-    let mut start: Option<usize> = None;
-    for (i, &c) in text.as_bytes().iter().enumerate() {
-        if is_ws(c) || c == b',' {
-            if let Some(st) = start.take() {
-                words.push(st..i);
-            }
-        } else {
-            start.get_or_insert(i);
+    // One argument at a time: a comma in one must not pair a flag with the
+    // first word of another (an empty value is no word at all).
+    for part in parts {
+        if !text[part.clone()].contains(',') {
+            continue;
         }
-    }
-    if let Some(st) = start {
-        words.push(st..text.len());
-    }
-    for pair in words.windows(2) {
-        separated_flag(s, &pair[0], &pair[1])?;
+        s.tick(part.len())?;
+        let mut words = Vec::new();
+        let mut start: Option<usize> = None;
+        for (i, &c) in text.as_bytes()[part.clone()].iter().enumerate() {
+            let i = part.start + i;
+            if is_ws(c) || c == b',' {
+                if let Some(st) = start.take() {
+                    words.push(st..i);
+                }
+            } else {
+                start.get_or_insert(i);
+            }
+        }
+        if let Some(st) = start {
+            words.push(st..part.end);
+        }
+        for pair in words.windows(2) {
+            separated_flag(s, &pair[0], &pair[1])?;
+        }
     }
     Ok(())
 }
@@ -281,7 +286,7 @@ fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactE
             let mut end = value_end(b, v, r.end, form && !flag, list && !flag, flag);
             // `Authorization=Bearer tok`: the value ended at the scheme word.
             if end == r.end {
-                end = extend_scheme(b, v, end);
+                end = extend_scheme_in(s, v, end);
             }
             s.tick(end - j)?;
             if end > v {

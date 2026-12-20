@@ -6,9 +6,9 @@ use super::depth::DepthBudget;
 use super::hazards::is_ws;
 use super::names::is_sensitive_name;
 use super::programs::{self, flag_start, header_name_before_colon, is_separator};
-use super::shell::{self, basename, split_commands, string_range, unquote};
+use super::shell::{self, basename, split_commands_with, string_range, unquote};
 use super::spans::Scan;
-use super::split::{inner_range, plain_split, quote_split};
+use super::split::{inner_range, plain_split, quote_split, shell_plain_split};
 use super::wrappers;
 use super::{stages, RedactError};
 use std::ops::Range;
@@ -91,31 +91,66 @@ fn command(
         }
     }
 
+    // Wrappers: their options, and the command strings they carry.
+    let walk = wrappers::walk(names, budget);
+    // `env NAME=value ...`: a sensitive assignment is one argument, so the whole
+    // element is the value, spaces included.
+    for &j in &walk.assignments {
+        let w = &words[j];
+        let sensitive = names[j]
+            .split_once('=')
+            .is_some_and(|(name, _)| is_sensitive_name(name));
+        if let (true, Some(eq)) = (sensitive, text[w.clone()].find('=')) {
+            c.s.secret(w.start + eq + 1, w.end);
+        }
+    }
+
     let mut consumed = vec![false; words.len()];
-    // Shell strings, wherever a shell word is.
+    // Shell strings, wherever a shell word is. A shell word further along a
+    // wrapper chain recurses with the budget its position has spent.
+    let mut index: Option<shell::StringIndex> = None;
     for (j, name) in names.iter().enumerate() {
         let shell = basename(name);
         if shell::is_shell(shell) {
-            if let Some(k) = shell::command_string_index(shell, &names[j + 1..]) {
-                let idx = j + 1 + k;
+            let index = index.get_or_insert_with(|| shell::StringIndex::new(names.len()));
+            let before = index.visited;
+            let found = index.find(shell == "fish", names, j + 1);
+            c.s.tick(index.visited - before + 1)?;
+            if let Some(idx) = found {
                 if !std::mem::replace(&mut consumed[idx], true) {
-                    shell_string(c, string_range(text, words[idx].clone()), budget)?;
+                    let here = walk
+                        .entered
+                        .iter()
+                        .rev()
+                        .find(|(at, _)| *at < j)
+                        .map_or(budget, |(_, b)| *b);
+                    shell_string(c, string_range(text, words[idx].clone()), here, false)?;
                 }
             }
         }
     }
-    // Wrappers: their options, and the command strings they carry.
-    let walk = wrappers::walk(names, budget);
     for cs in &walk.commands {
         if !std::mem::replace(&mut consumed[cs.word], true) {
             let w = &words[cs.word];
-            let from = if cs.offset == 0 {
-                w.start
+            if cs.offset == 0 {
+                shell_string(c, string_range(text, w.clone()), walk.budget, false)?;
+            } else if let Some(from) = attached_start(c, w, &names[cs.word], cs.offset)? {
+                shell_string(c, string_range(text, from..w.end), walk.budget, false)?;
             } else {
-                (flag_start(text, w) + cs.offset).min(w.end)
-            };
-            shell_string(c, string_range(text, from..w.end), walk.budget)?;
+                // Quotes before the string move it: the offset is in unquoted
+                // text. Scan the whole word with every row instead.
+                mark_command(c, w);
+                free_text(c, w.clone())?;
+            }
         }
+    }
+    // `ssh HOST WORD WORD...`: the remote shell gets the words joined by spaces.
+    if let Some(r) = &walk.remote {
+        let joined = words[r.start].start..words[r.end - 1].end;
+        for k in r.clone() {
+            consumed[k] = true;
+        }
+        shell_string(c, joined, walk.budget, true)?;
     }
     // Leftover elements with whitespace are rescanned as an argv.
     for (j, w) in words.iter().enumerate() {
@@ -139,6 +174,27 @@ fn command(
     Ok(())
 }
 
+/// Where an attached command string (`-Scurl ...`, `--command=...`) starts in
+/// the raw text. `offset` counts bytes of the unquoted word, so it is trusted
+/// only when the raw word, quotes removed, has the same prefix. `None`: a quote
+/// or an escape sits in front of the string.
+fn attached_start(
+    c: &mut Ctx,
+    w: &Range<usize>,
+    name: &str,
+    offset: usize,
+) -> Result<Option<usize>, RedactError> {
+    c.s.tick(offset + 1)?;
+    let fs = flag_start(c.s.text, w);
+    let raw = fs
+        .checked_add(offset)
+        .filter(|&end| end <= w.end)
+        .and_then(|end| c.s.text.get(fs..end).map(|raw| (end, raw)));
+    Ok(raw
+        .filter(|(_, raw)| name.get(..offset) == Some(unquote(raw).as_str()))
+        .map(|(end, _)| end))
+}
+
 fn mark_command(c: &mut Ctx, r: &Range<usize>) {
     let i = c
         .segs
@@ -152,20 +208,30 @@ fn mark_command(c: &mut Ctx, r: &Range<usize>) {
 /// A command string: split into commands, each one argv through stage 3 again.
 /// A splitter failure or any quote or backslash adds the plain split, scanned
 /// as free text (every row on a failure): the union is hidden (M2).
-fn shell_string(c: &mut Ctx, r: Range<usize>, budget: DepthBudget) -> Result<(), RedactError> {
+fn shell_string(
+    c: &mut Ctx,
+    r: Range<usize>,
+    budget: DepthBudget,
+    newline_is_space: bool,
+) -> Result<(), RedactError> {
     let Ok(child) = budget.enter_shell() else {
         return free_text(c, r);
     };
     mark_command(c, &r);
     let text = c.s.text;
     c.s.tick(r.len() + 1)?;
-    let parsed = split_commands(text, r.clone());
+    let parsed = split_commands_with(text, r.clone(), newline_is_space);
     for cmd in &parsed.commands {
         process_argv(c, cmd, child, Mode::Top)?;
     }
     if !parsed.balanced || has_quote_or_backslash(&text[r.clone()]) {
+        // Two plain passes, both reported: whitespace only (a value that holds
+        // `;` or `&` stays whole), and with the command separators cut out (a
+        // `;curl` glued to a word inside two stray apostrophes).
         let plain = shift(plain_split(&text[r.clone()]), r.start);
         scan_plain(c, &plain, !parsed.balanced)?;
+        let cut = shift(shell_plain_split(&text[r.clone()]), r.start);
+        scan_plain(c, &cut, !parsed.balanced)?;
     }
     Ok(())
 }

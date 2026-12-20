@@ -47,6 +47,8 @@ mod review4_tests;
 #[cfg(test)]
 mod review5_tests;
 #[cfg(test)]
+mod review6_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod unit_tests;
@@ -164,7 +166,8 @@ fn redact_with_limit(
         let plain = split::plain_split(&canonical);
         stages::scan_words(&mut scan, &plain)?;
     }
-    stages::scan_listed_flags(&mut scan)?;
+    let whole = 0..canonical.len();
+    stages::scan_listed_flags(&mut scan, std::slice::from_ref(&whole))?;
     tokens::scan(&mut scan)?;
     home::scan(&mut scan, owner_home)?;
 

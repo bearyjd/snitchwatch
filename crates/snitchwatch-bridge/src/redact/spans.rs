@@ -46,6 +46,8 @@ pub(super) struct Scan<'a> {
     spans: Vec<Span>,
     steps: usize,
     limit: usize,
+    /// Where the `\n` that joins argv elements sit (empty for free text).
+    joins: Vec<usize>,
 }
 
 impl<'a> Scan<'a> {
@@ -60,7 +62,20 @@ impl<'a> Scan<'a> {
             spans: Vec::new(),
             steps: 0,
             limit,
+            joins: Vec::new(),
         }
+    }
+
+    /// The text is argv elements joined with `\n`: `segs` are their ranges.
+    pub fn set_elements(&mut self, segs: &[std::ops::Range<usize>]) {
+        self.joins = segs.iter().skip(1).map(|r| r.start - 1).collect();
+    }
+
+    /// The argv element after the join at `at`, when `at` is one.
+    pub fn next_element(&self, at: usize) -> Option<std::ops::Range<usize>> {
+        let i = self.joins.binary_search(&at).ok()?;
+        let end = self.joins.get(i + 1).copied().unwrap_or(self.text.len());
+        Some(at + 1..end)
     }
 
     /// Count `n` units of work; fail closed past the budget.

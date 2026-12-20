@@ -5,6 +5,7 @@
 use super::brackets;
 use super::hazards::is_ws;
 use super::names::{is_sensitive_json_key, is_sensitive_name};
+use super::programs::is_separator;
 use super::spans::Scan;
 use super::stages::value_end;
 use super::RedactError;
@@ -238,7 +239,7 @@ pub(super) fn spaced_assignment_rule(s: &mut Scan) -> Result<(), RedactError> {
         // Escaped spaces, quoted runs (glued ones too: `"blue"violet`) and
         // braces stay inside the value.
         let end = value_end(s.bytes, v, n, false, false, false);
-        let end = extend_scheme(s.bytes, v, end);
+        let end = extend_scheme_in(s, v, end);
         s.tick(end - v)?;
         s.secret(v, end);
         skip_until = end;
@@ -291,14 +292,8 @@ const AUTH_SCHEMES: [&str; 7] = [
     "aws4-hmac-sha256",
 ];
 
-/// `bytes[v..end]` is a sensitive value. When it is only an auth scheme word
-/// (`Authorization=Bearer tok`), possibly wrapped (`[Bearer`, `"Bearer"`), the
-/// credential is the next word on the same line: return the end of that word
-/// (escapes and quoted runs stay inside it, as in the value scanner), else
-/// `end`. After a wrapped scheme the closing wrappers of the list stay visible
-/// (`[Bearer tok]`).
-pub(super) fn extend_scheme(bytes: &[u8], v: usize, end: usize) -> usize {
-    let word = &bytes[v..end];
+/// How many wrapper bytes open `word` when it is only an auth scheme word.
+fn scheme_lead(word: &[u8]) -> Option<usize> {
     let lead = word
         .iter()
         .take_while(|c| matches!(c, b'[' | b'(' | b'{' | b'\'' | b'"'))
@@ -309,12 +304,36 @@ pub(super) fn extend_scheme(bytes: &[u8], v: usize, end: usize) -> usize {
         .take_while(|c| matches!(c, b']' | b')' | b'}' | b'\'' | b'"'))
         .count();
     let core = &word[lead..word.len() - trail];
-    if !AUTH_SCHEMES
+    AUTH_SCHEMES
         .iter()
         .any(|s| core.eq_ignore_ascii_case(s.as_bytes()))
-    {
-        return end;
+        .then_some(lead)
+}
+
+/// [`extend_scheme`] over a scan: an auth scheme that ends an argv element
+/// (`--auth Bearer tok` is three elements) reaches the credential in the next
+/// element, unless that one is empty or a command separator.
+pub(super) fn extend_scheme_in(s: &Scan, v: usize, end: usize) -> usize {
+    let extended = extend_scheme(s.bytes, v, end);
+    if extended != end || scheme_lead(&s.bytes[v..end]).is_none() {
+        return extended;
     }
+    match s.next_element(end) {
+        Some(next) if !next.is_empty() && !is_separator(&s.text[next.clone()]) => next.end,
+        _ => extended,
+    }
+}
+
+/// `bytes[v..end]` is a sensitive value. When it is only an auth scheme word
+/// (`Authorization=Bearer tok`), possibly wrapped (`[Bearer`, `"Bearer"`), the
+/// credential is the next word on the same line: return the end of that word
+/// (escapes and quoted runs stay inside it, as in the value scanner), else
+/// `end`. After a wrapped scheme the closing wrappers of the list stay visible
+/// (`[Bearer tok]`).
+pub(super) fn extend_scheme(bytes: &[u8], v: usize, end: usize) -> usize {
+    let Some(lead) = scheme_lead(&bytes[v..end]) else {
+        return end;
+    };
     let mut next = end;
     while next < bytes.len() && matches!(bytes[next], b' ' | b'\t') {
         next += 1;

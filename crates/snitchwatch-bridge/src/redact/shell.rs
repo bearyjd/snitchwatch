@@ -22,38 +22,90 @@ pub(super) fn is_shell(name: &str) -> bool {
 /// its own (`bash -c -e 'cmd'`), except for `fish`, where it does; `-o`, `-O`,
 /// `+o`, `+O` (also a cluster ending in `o` or `O`, `-eo pipefail`),
 /// `--rcfile` and `--init-file` take the next word; `--` ends the options.
+#[cfg(test)]
 pub(super) fn command_string_index(shell: &str, args: &[String]) -> Option<usize> {
-    let fish = shell == "fish";
-    let (mut has_c, mut pending, mut j) = (false, false, 0);
-    while j < args.len() {
-        if pending {
-            return Some(j);
+    StringIndex::new(args.len()).find(shell == "fish", args, 0)
+}
+
+/// What one option word does to the scan.
+enum Step {
+    /// The scan ends here: the command string index, if any.
+    Done(Option<usize>),
+    /// Continue at this word, with `-c` seen or not.
+    Next(usize, bool),
+}
+
+/// [`command_string_index`] for every shell word of one command, memoised: the
+/// option run that starts after one shell word is mostly the run that starts
+/// after the next (`-/sh -/sh -/sh ...`), so each state `(word, c seen)` is
+/// worked out once and the whole command costs linear time, not quadratic.
+pub(super) struct StringIndex {
+    memo: [Vec<[Option<Option<usize>>; 2]>; 2],
+    /// States worked out so far (the work counter).
+    pub visited: usize,
+}
+
+impl StringIndex {
+    pub fn new(len: usize) -> Self {
+        Self {
+            memo: [vec![[None; 2]; len + 1], vec![[None; 2]; len + 1]],
+            visited: 0,
         }
-        let w = args[j].as_str();
+    }
+
+    /// The command string index for a shell whose arguments start at `from`.
+    pub fn find(&mut self, fish: bool, args: &[String], from: usize) -> Option<usize> {
+        let table = usize::from(fish);
+        let mut path: Vec<(usize, bool)> = Vec::new();
+        let (mut j, mut has_c) = (from, false);
+        let found = loop {
+            if let Some(known) = self.memo[table][j.min(args.len())][usize::from(has_c)] {
+                break known;
+            }
+            path.push((j, has_c));
+            self.visited += 1;
+            match Self::step(fish, args, j, has_c) {
+                Step::Done(found) => break found,
+                Step::Next(n, c) => (j, has_c) = (n, c),
+            }
+        };
+        for (j, c) in path {
+            self.memo[table][j.min(args.len())][usize::from(c)] = Some(found);
+        }
+        found
+    }
+
+    fn step(fish: bool, args: &[String], j: usize, has_c: bool) -> Step {
+        let done = |k: usize, c: bool| Step::Done(c.then_some(k).filter(|&k| k < args.len()));
+        let Some(w) = args.get(j).map(String::as_str) else {
+            return done(j, has_c);
+        };
         if w == "--" || w == "-" {
-            j += 1;
-            break;
+            return done(j + 1, has_c);
         }
         if w.starts_with("--") {
-            j += if matches!(w, "--rcfile" | "--init-file") {
+            let skip = if matches!(w, "--rcfile" | "--init-file") {
                 2
             } else {
                 1
             };
-            continue;
+            return Step::Next(j + skip, has_c);
         }
         if w.len() > 1 && (w.starts_with('-') || w.starts_with('+')) {
             let cluster = &w[1..];
+            let next = j + if cluster.ends_with(['o', 'O']) { 2 } else { 1 };
             if cluster.contains('c') {
-                has_c = true;
-                pending = fish && cluster.ends_with('c');
+                // `fish -c` takes the next word, even one that looks like an
+                // option, as the string.
+                if fish && cluster.ends_with('c') {
+                    return done(next, true);
+                }
+                return Step::Next(next, true);
             }
-            j += if cluster.ends_with(['o', 'O']) { 2 } else { 1 };
-            continue;
+            return Step::Next(next, has_c);
         }
-        break;
+        done(j, has_c)
     }
-    (has_c || pending).then_some(j).filter(|&k| k < args.len())
 }
 
 /// Result of [`split_commands`]: one word list per command, ranges into the
@@ -67,7 +119,15 @@ pub(super) struct Commands {
 /// quotes, `$'...'` and backslash group; nothing is expanded. `; | & && || \n
 /// ( ) $(` and a backtick end the command. An unclosed quote runs to the end
 /// and `balanced` is false.
+#[cfg(test)]
 pub(super) fn split_commands(text: &str, r: Range<usize>) -> Commands {
+    split_commands_with(text, r, false)
+}
+
+/// [`split_commands`], optionally reading a newline as a space: the joined
+/// words of `ssh HOST WORD...` are separated by the `\n` that joins argv elements,
+/// and the remote shell sees a space there.
+pub(super) fn split_commands_with(text: &str, r: Range<usize>, newline_is_space: bool) -> Commands {
     let b = text.as_bytes();
     let n = r.end;
     let mut out = Commands {
@@ -106,6 +166,14 @@ pub(super) fn split_commands(text: &str, r: Range<usize>) -> Commands {
                 end_command(&mut out, &mut cur);
                 i += 2;
             }
+            b'&' if is_redirect_amp(b, i) => {
+                start.get_or_insert(i);
+                i += 1;
+            }
+            b'\n' if newline_is_space => {
+                end_word(&mut cur, &mut start, i);
+                i += 1;
+            }
             b'\n' | b';' | b'|' | b'&' | b'(' | b')' | b'`' => {
                 end_word(&mut cur, &mut start, i);
                 end_command(&mut out, &mut cur);
@@ -126,6 +194,12 @@ pub(super) fn split_commands(text: &str, r: Range<usize>) -> Commands {
     }
     end_command(&mut out, &mut cur);
     out
+}
+
+/// An `&` that is part of a redirection (`2>&1`, `>&2`, `<&3`, `&>file`,
+/// `&>>file`), not a command separator.
+pub(super) fn is_redirect_amp(b: &[u8], i: usize) -> bool {
+    (i > 0 && matches!(b[i - 1], b'>' | b'<')) || b.get(i + 1) == Some(&b'>')
 }
 
 fn end_command(out: &mut Commands, cur: &mut Vec<Range<usize>>) {
