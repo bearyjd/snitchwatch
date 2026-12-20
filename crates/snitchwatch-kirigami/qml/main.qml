@@ -331,38 +331,13 @@ Kirigami.ApplicationWindow {
         }
     }
 
-    // Inbound routing (Task 13): model request signals carry a JSON-encoded
-    // ClientMessage; the BridgeFeed deserializes and pushes each onto the
-    // bridge's inbound pump — the same path a WS client frame takes.
-    Connections {
-        target: blocklistsModel
-        function onSubscriptionRequested(json) {
-            bridgeFeed.sendClientJson(json);
-        }
-    }
-    Connections {
-        target: rulesModel
-        function onRuleChangeRequested(json) {
-            bridgeFeed.sendClientJson(json);
-        }
-    }
-    Connections {
-        target: profilesModel
-        function onProfileChangeRequested(json) {
-            bridgeFeed.sendClientJson(json);
-        }
-    }
-    Connections {
-        target: curatedDefaultsModel
-        function onCuratedChangeRequested(json) {
-            bridgeFeed.sendClientJson(json);
-        }
-    }
-    Connections {
-        target: trayController
-        function onFilteringToggleRequested(json) {
-            bridgeFeed.sendClientJson(json);
-        }
+    BridgeRequests {
+        bridgeFeed: root.bridgeFeedRef
+        blocklists: blocklistsModel
+        rules: rulesModel
+        profiles: profilesModel
+        curatedDefaults: curatedDefaultsModel
+        tray: trayController
     }
 
     // App-level bridge status. Hidden while the bridge is healthy; otherwise

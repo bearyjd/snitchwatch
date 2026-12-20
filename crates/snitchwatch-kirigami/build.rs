@@ -53,6 +53,7 @@ fn main() {
                 "qml/BackgroundGroupBar.qml",
                 "qml/InspectorState.qml",
                 "qml/InspectorPanel.qml",
+                "qml/BridgeRequests.qml",
                 "qml/ConnectionDetailPage.qml",
                 "qml/ConnectionList.qml",
                 "qml/MapBand.qml",
