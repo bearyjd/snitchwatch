@@ -521,3 +521,14 @@ pub(super) fn sessions_overlapping(
 pub(super) fn scalar_i64(conn: &Connection, ctl: &Control, sql: &str) -> Result<i64, Stop> {
     run(conn, ctl, || conn.query_row(sql, [], |r| r.get(0)))
 }
+
+use super::reader_filter::{Scope, Statement};
+pub(super) fn events_sql_ranged(_: Seek, _: usize, _: bool) -> String {
+    todo!()
+}
+pub(super) fn window_statement(_: Seek, _: (i64, i64), _: usize, _: &Scope) -> Statement {
+    todo!()
+}
+pub(super) fn fetch_statement(_: usize, _: &[i64]) -> Statement {
+    todo!()
+}

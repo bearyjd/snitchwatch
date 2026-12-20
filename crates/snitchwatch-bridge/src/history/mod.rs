@@ -49,6 +49,10 @@ mod reader_coverage_tests;
 mod reader_cut_tests;
 #[cfg(test)]
 mod reader_evidence_tests;
+#[allow(dead_code)] // H03-1b wires it into the reader step
+mod reader_filter;
+#[cfg(test)]
+mod reader_filter_tests;
 #[cfg(test)]
 mod reader_fit_tests;
 #[cfg(test)]
