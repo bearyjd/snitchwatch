@@ -40,6 +40,11 @@ fn quotes_and_multibyte_in_a_wrapper_cluster_never_panic() {
         &["su", "-''écmysql -pS3cret"],
         &["runuser", "-''écmysql -pS3cret"],
         &["env", "-éScurl -u me:S3cret x"],
+        // An odd number of quotes: the raw text from the unquoted offset is
+        // balanced and starts inside the flag.
+        &["env", "-'''Scurl -u me:S3cret x"],
+        &["su", "-'''cmysql -pS3cret"],
+        &["runuser", "-'''cmysql -pS3cret"],
         &["env", "-'S'curl -u me:S3cret x"],
         &["env", "--split-str''ing=curl -u me:S3cret x"],
         &["su", "--comm''and=mysql -pS3cret"],
