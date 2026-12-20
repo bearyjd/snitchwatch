@@ -133,7 +133,7 @@ Kirigami.ApplicationWindow {
                 "chips are read-only text, not controls");
 
         const rule = "W".repeat(256);
-        field.text = "rule:" + rule;
+        root.search("idle", "", [root.chip("rule", rule)]);
         const longChip = root.need("historyChip");
         root.ok(longChip.width <= longChip.parent.width && longChip.implicitWidth > longChip.width
                 && longChip.Accessible.name === "rule: " + rule,
@@ -281,12 +281,13 @@ Kirigami.ApplicationWindow {
         demo.seedHistory(false);
         const hour = JSON.parse(ctl.searchJson);
         root.ok(combo.currentValue === "hour" && hour.state === "noMatches" && hour.canSearchOlder
-                && hour.toMs - hour.fromMs < 3600000 && hour.chips.every(c => !c.blocks),
+                && hour.toMs - hour.fromMs < 3600000 && hour.chips.length === 5 && hour.chips.every(c => !c.blocks),
                 "the Last hour demo can continue within its sendable filter and selected range");
         demo.seedHistory(true);
         const custom = JSON.parse(ctl.searchJson);
         root.ok(combo.currentValue === "custom" && custom.state === "noMatches" && !custom.canSearchOlder
-                && custom.fromMs === last()[2] && custom.toMs === last()[3] && custom.chips.every(c => !c.blocks),
+                && custom.fromMs === last()[2] && custom.toMs === last()[3]
+                && custom.chips.length === 5 && custom.chips.every(c => !c.blocks),
                 "the custom demo exhausts the selected range with a sendable filter");
     }
 }

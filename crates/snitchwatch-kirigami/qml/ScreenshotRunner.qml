@@ -28,8 +28,8 @@ Item {
         return null;
     }
 
-    // Demo state for the History page. The search text is typed first: the
-    // controller republishes `searchJson` for every edit, so the status goes in last.
+    // Seed the same filter and chips a connected controller would publish.
+    // Demo mode has no bridge session to publish them.
     function seedHistory(custom) {
         const c = runner.historyController;
         const page = runner.window.pageStack.currentItem;
@@ -52,12 +52,17 @@ Item {
         c.canOlder = older;
         runner.findItem(page, "historySearchField").text =
             "app:firefox host:example.org port:443 verdict:deny country:DE";
-        const search = JSON.parse(c.searchJson);
         const examined = older ? 16384 : 100;
         c.searchJson = JSON.stringify({ state: "noMatches",
             text: "No matches between " + t(from) + " and " + t(to) + " (" + examined
                 + " events checked)." + (older ? " Search older?" : ""),
-            chips: search.chips, canSearchOlder: older, examined: examined, fromMs: from, toMs: to,
+            chips: [
+                { kind: "app", value: "firefox", problem: null, blocks: false },
+                { kind: "host", value: "example.org", problem: null, blocks: false },
+                { kind: "port", value: "443", problem: null, blocks: false },
+                { kind: "verdict", value: "deny", problem: null, blocks: false },
+                { kind: "country", value: "DE", problem: "country: is not available in history.", blocks: false }],
+            canSearchOlder: older, examined: examined, fromMs: from, toMs: to,
             gapsNote: "During this span, recording had gaps." });
     }
 
