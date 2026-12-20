@@ -300,7 +300,9 @@ same code. Each stage is a pure function, and stages run in order.
      carry a **command string** and not an argv, and that string goes through
      the shell-string rule below: `su -c STRING` and `runuser -c STRING`, `ssh
      HOST STRING…` (every word after the host, joined, and also as an argv),
-     and `env -S STRING` (which splits its string itself).
+     and `env -S STRING` (which splits its string itself). C06-1b processes each
+     word after the `ssh` host as a command string of its own (a joined copy
+     has no range in the text, and a hide needs one) **and** as part of the argv.
    - *The table applies wherever the program appears, from each place.* The
      stage 6 rows apply from **every word whose basename is in the table**,
      wherever it sits, not only when the wrapper list identified it, and each
@@ -312,7 +314,11 @@ same code. Each stage is a pure function, and stages run in order.
      `nsenter`, `strace`, `watch`, `distrobox-enter`, `podman exec`) still
      reaches the row. If **no** word is in the table and the program cannot be
      identified, apply **every** row of the stage 6 table to every word
-     (over-redaction rather than a miss).
+     (over-redaction rather than a miss). *Identified* (C06-1b): after the
+     wrappers, their options and `NAME=value` words, a program word is left and it
+     does not start with `-`; the fallback starts at that point, so a wrapper's own
+     option values (`ssh -p 22 host`) are never touched. A wrapper cap hit starts
+     it at the over-deep wrapper.
    - *Leftover elements with whitespace.* Any other argv element that still
      contains whitespace (`watch 'curl -u me:S3cret x'`, `script -c 'mysql
      -pS3cret'`, whose `-c` takes a command string that no wrapper row names)
@@ -343,8 +349,11 @@ same code. Each stage is a pure function, and stages run in order.
      shell's options **fully**, starting at the word after it: a short-option
      cluster (`-lc`, `-ec`, `-xc`, `-ic`, and the `+` forms) may contain `c`;
      `-o`, `-O`, `+o`, `+O`, `--rcfile` and `--init-file` consume the **next
-     word** as their value; `--` ends the options; any other option takes no
-     value. **`-c` takes no argument of its own**, so the command string is the
+     word** as their value, and so does a **cluster that ends in `o` or `O`**
+     (`bash -eo pipefail -c STRING`); `--` ends the options; any other option
+     takes no value. **`-c` takes no argument of its own** (**`fish -c` does**:
+     for `fish` the word after `-c`, even one that looks like an option, is the
+     command string), so for the other shells the command string is the
      **first operand** after the options (`bash -c -e 'echo ok'`, `bash -c --
      '…'`, `sh -c -e '…'` all give `echo ok` or `…`, and `bash -o pipefail -c
      STRING` gives STRING). Later operands are `$0` and the positional
@@ -412,6 +421,11 @@ same code. Each stage is a pure function, and stages run in order.
      values of sensitive names, whether the value is a string, a number, a bare
      token, or a whole array or object (matched with an integer depth counter,
      never past the end of the line). Amended in the PR #493 review.
+   - **Across argv words (issue #485).** An argv element that ends in a sensitive
+     header name and a colon (`echo Authorization: Bearer tok` is the elements
+     `Authorization:`, `Bearer`, `tok`) hides the following words of the same
+     command, to its end or the next separator word. A header with its value in
+     the same element still ends at the element.
    - **Auth scheme words.** When the hidden value of an assignment, a spaced
      assignment or a separated flag is only an auth scheme word (`Bearer`,
      `Basic`, `Digest`, `Token`, `Negotiate`, `NTLM`, `AWS4-HMAC-SHA256`,
@@ -875,7 +889,7 @@ touch input handling and secrets, so they also get the Codex second review
 | OD3 | Forward the cwd at all | **Yes, owner-scoped, the owner's home shortened to `~`** (from the cached home directory; generic `/home/[user]` until it is cached). It answers "which project ran this?" |
 | OD4 | Entropy heuristic | **On**, at 24 or more characters and 4.0 bits/char, **plus a fixed rule for hex runs of 32 or more characters** (hex cannot exceed 4.0 bits/char). It hides some hashes and ids, which is accepted for a security tool |
 | OD5 | Retention bounds | **512 entries / 2 MiB / 15 minutes**, memory only |
-| OD6 | Per-program short-flag table and wrapper list | **Yes, small and fixed** (the stage 6 table, the stage 3 wrapper list and the rule that stage 6 applies from the first listed program wherever it appears). No user-editable rules in v1 |
+| OD6 | Per-program short-flag table and wrapper list | **Yes, small and fixed** (the stage 6 table, the stage 3 wrapper list and the rule that stage 6 applies from **every** word whose basename is in the table, wherever it sits, each occurrence with its own row; amended in C06-1b, the text said "the first listed program", which contradicted stage 3). No user-editable rules in v1 |
 | OD7 | Who may toggle the setting | **Any authenticated session.** Every detail is owner-scoped, so enabling it shows nobody else's data. It does mean one user's choice makes the bridge hold everyone's redacted details in memory. The consent text says so, and the setting records the accepting uid (`acceptedByUid`), shown to other users' GUIs. Alternative: only the bridge admin (a new privilege model, not recommended) |
 | OD8 | Root-owned processes | **No exception.** Shown only to a session whose peer uid is `Some(0)`, so effectively never in the GUI. Their chain is withheld too (OD2) |
 | OD9 | Shared redactor for O04 | **Yes.** `snitchwatch_bridge::redact` is the single pipeline, with `redact_argv` for argv and `redact_text` for free text. O04 adds no second scrubber |

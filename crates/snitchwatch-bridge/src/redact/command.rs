@@ -28,7 +28,10 @@ pub(super) enum Mode {
 }
 
 fn shift(words: Vec<Range<usize>>, by: usize) -> Vec<Range<usize>> {
-    words.into_iter().map(|r| r.start + by..r.end + by).collect()
+    words
+        .into_iter()
+        .map(|r| r.start + by..r.end + by)
+        .collect()
 }
 
 fn names_of(s: &mut Scan, words: &[Range<usize>]) -> Result<Vec<String>, RedactError> {
@@ -137,7 +140,10 @@ fn command(
 }
 
 fn mark_command(c: &mut Ctx, r: &Range<usize>) {
-    let i = c.segs.partition_point(|s| s.start <= r.start).saturating_sub(1);
+    let i = c
+        .segs
+        .partition_point(|s| s.start <= r.start)
+        .saturating_sub(1);
     if let Some(flag) = c.cmd_elem.get_mut(i) {
         *flag = true;
     }
@@ -177,10 +183,7 @@ fn scan_plain(c: &mut Ctx, words: &[Range<usize>], every: bool) -> Result<(), Re
 fn free_text(c: &mut Ctx, r: Range<usize>) -> Result<(), RedactError> {
     c.s.tick(r.len() + 1)?;
     let text = c.s.text;
-    let quoted = shift(
-        quote_split(&text[r.clone()]).words,
-        r.start,
-    );
+    let quoted = shift(quote_split(&text[r.clone()]).words, r.start);
     scan_plain(c, &quoted, true)?;
     if has_quote_or_backslash(&text[r.clone()]) {
         let plain = shift(plain_split(&text[r.clone()]), r.start);

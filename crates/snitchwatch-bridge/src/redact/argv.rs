@@ -15,7 +15,15 @@ use super::{hazards, headers, home, stages, tokens, RedactError, Redacted, RULES
 use crate::translator::display::strip_display_hazards;
 
 pub(super) fn redact_argv(argv: &[String], owner_home: Option<&str>) -> Redacted {
-    try_redact_argv(argv, owner_home)
+    fail_closed(argv, try_redact_argv(argv, owner_home))
+}
+
+/// The result, or no arguments at all and `args:redactionFailed`.
+pub(super) fn fail_closed(
+    argv: &[String],
+    result: Result<(Redacted, usize), RedactError>,
+) -> Redacted {
+    result
         .map(|(redacted, _)| redacted)
         .unwrap_or_else(|_| Redacted {
             args: Vec::new(),
@@ -31,14 +39,16 @@ pub(super) fn try_redact_argv(
     argv: &[String],
     owner_home: Option<&str>,
 ) -> Result<(Redacted, usize), RedactError> {
-    try_redact_argv_with(argv, owner_home, DepthBudget::new())
+    try_redact_argv_with(argv, owner_home, DepthBudget::new(), None)
 }
 
-/// `budget` replaces the nesting budget (tests spend counters to reach a cap).
+/// `budget` replaces the nesting budget and `limit` the work budget (tests
+/// spend counters to reach a cap, and force the error path).
 pub(super) fn try_redact_argv_with(
     argv: &[String],
     owner_home: Option<&str>,
     budget: DepthBudget,
+    limit: Option<usize>,
 ) -> Result<(Redacted, usize), RedactError> {
     // Stage 1 and stage 2, step 1, per element, before any other work.
     let kept = &argv[..argv.len().min(MAX_ARGS)];
@@ -56,7 +66,10 @@ pub(super) fn try_redact_argv_with(
         input.push((bounded.omitted, bounded.touches_cut));
     }
 
-    let mut scan = Scan::new(&text);
+    let mut scan = match limit {
+        Some(limit) => Scan::with_limit(&text, limit),
+        None => Scan::new(&text),
+    };
     scan.tick(text.len())?;
     for (seg, &(_, touches_cut)) in segs.iter().zip(&input) {
         if touches_cut {

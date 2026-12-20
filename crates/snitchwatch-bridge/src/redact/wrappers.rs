@@ -54,8 +54,17 @@ const WRAPPERS: &[Wrapper] = &[
         "sudo",
         "ugphCDRTUrt",
         &[
-            "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--chroot",
-            "--command-timeout", "--other-user", "--role", "--type",
+            "--user",
+            "--group",
+            "--host",
+            "--prompt",
+            "--close-from",
+            "--chdir",
+            "--chroot",
+            "--command-timeout",
+            "--other-user",
+            "--role",
+            "--type",
         ],
         0,
     ),
@@ -71,15 +80,31 @@ const WRAPPERS: &[Wrapper] = &[
     w("nohup", "", NONE, 0),
     w("setsid", "", NONE, 0),
     w("stdbuf", "ioe", &["--input", "--output", "--error"], 0),
-    w("ionice", "cnpPu", &["--class", "--classdata", "--pid", "--pgid", "--uid"], 0),
-    w("chrt", "", &["--sched-runtime", "--sched-deadline", "--sched-period"], 1),
+    w(
+        "ionice",
+        "cnpPu",
+        &["--class", "--classdata", "--pid", "--pgid", "--uid"],
+        0,
+    ),
+    w(
+        "chrt",
+        "",
+        &["--sched-runtime", "--sched-deadline", "--sched-period"],
+        1,
+    ),
     w("taskset", "", NONE, 1),
     w(
         "xargs",
         "aEILnPsd",
         &[
-            "--arg-file", "--delimiter", "--eof", "--max-lines", "--max-args", "--max-procs",
-            "--max-chars", "--process-slot-var",
+            "--arg-file",
+            "--delimiter",
+            "--eof",
+            "--max-lines",
+            "--max-args",
+            "--max-procs",
+            "--max-chars",
+            "--process-slot-var",
         ],
         0,
     ),
@@ -87,10 +112,27 @@ const WRAPPERS: &[Wrapper] = &[
         "systemd-run",
         "puEHM",
         &[
-            "--unit", "--property", "--description", "--slice", "--setenv", "--uid", "--gid",
-            "--host", "--machine", "--working-directory", "--service-type", "--nice",
-            "--timer-property", "--on-active", "--on-boot", "--on-startup", "--on-unit-active",
-            "--on-unit-inactive", "--on-calendar", "--on-clock-change", "--on-timezone-change",
+            "--unit",
+            "--property",
+            "--description",
+            "--slice",
+            "--setenv",
+            "--uid",
+            "--gid",
+            "--host",
+            "--machine",
+            "--working-directory",
+            "--service-type",
+            "--nice",
+            "--timer-property",
+            "--on-active",
+            "--on-boot",
+            "--on-startup",
+            "--on-unit-active",
+            "--on-unit-inactive",
+            "--on-calendar",
+            "--on-clock-change",
+            "--on-timezone-change",
         ],
         0,
     ),
@@ -105,7 +147,12 @@ const WRAPPERS: &[Wrapper] = &[
         kind: Kind::Login,
         cmd_short: Some('c'),
         cmd_long: &["--command"],
-        ..w("runuser", "ugGs", &["--user", "--group", "--supp-group", "--shell"], 0)
+        ..w(
+            "runuser",
+            "ugGs",
+            &["--user", "--group", "--supp-group", "--shell"],
+            0,
+        )
     },
     Wrapper {
         kind: Kind::Ssh,
@@ -147,7 +194,9 @@ pub(super) struct Walk {
 /// `NAME=value`: a name of letters, digits and `_` that does not start with a digit.
 pub(super) fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(n, _)| {
-        n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        n.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
             && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
 }
@@ -214,13 +263,20 @@ fn skip_options(
                     commands.push(CommandString { word: j, offset });
                     j += 1;
                 } else if j + 1 < names.len() {
-                    commands.push(CommandString { word: j + 1, offset: 0 });
+                    commands.push(CommandString {
+                        word: j + 1,
+                        offset: 0,
+                    });
                     j += 2;
                 } else {
                     j += 1;
                 }
             } else {
-                j += if !attached && w.long.contains(&key.as_str()) { 2 } else { 1 };
+                j += if !attached && w.long.contains(&key.as_str()) {
+                    2
+                } else {
+                    1
+                };
             }
             continue;
         }
@@ -236,8 +292,14 @@ fn skip_options(
                     let attached = rest < word.len();
                     if is_cmd {
                         match (attached, j + 1 < names.len()) {
-                            (true, _) => commands.push(CommandString { word: j, offset: rest }),
-                            (false, true) => commands.push(CommandString { word: j + 1, offset: 0 }),
+                            (true, _) => commands.push(CommandString {
+                                word: j,
+                                offset: rest,
+                            }),
+                            (false, true) => commands.push(CommandString {
+                                word: j + 1,
+                                offset: 0,
+                            }),
                             _ => {}
                         }
                     }

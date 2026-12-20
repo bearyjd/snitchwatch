@@ -2,8 +2,8 @@
 //! shell strings, separators, separated values, bodies), exact outputs, the
 //! nesting caps, whitespace handling and the output bounds.
 
-use super::bounds::{MAX_ARGS, MAX_ARG_CHARS, MAX_INPUT_BYTES_PER_ARG, MAX_TOTAL_CHARS};
 use super::argv::try_redact_argv_with;
+use super::bounds::{MAX_ARGS, MAX_ARG_CHARS, MAX_INPUT_BYTES_PER_ARG, MAX_TOTAL_CHARS};
 use super::{redact_argv, DepthBudget, Redacted};
 
 pub(super) const HOME: Option<&str> = Some("/home/me");
@@ -102,7 +102,9 @@ fn wrappers_reach_the_program_row() {
         &["env", "-Scurl -u me:S3cret https://x"],
         &["env", "--split-string=curl -u me:S3cret https://x"],
         &["firejail", "curl", "-u", "me:S3cret", "https://x"],
-        &["sudo", "env", "FOO=1", "nice", "-n", "5", "mysql", "-pS3cret"],
+        &[
+            "sudo", "env", "FOO=1", "nice", "-n", "5", "mysql", "-pS3cret",
+        ],
         &["/usr/bin/sudo", "/usr/bin/mysql", "-pS3cret"],
     ]);
 }
@@ -154,7 +156,10 @@ fn shell_strings_with_full_option_parsing() {
     // Later operands are scanned as plain words.
     must_hide(&[&["bash", "-c", "true", "x", "--password", "S3cret"]]);
     // No `c` means no command string: the first operand is a script.
-    assert_eq!(out(&["bash", "script.sh", "-c"]), ["bash", "script.sh", "-c"]);
+    assert_eq!(
+        out(&["bash", "script.sh", "-c"]),
+        ["bash", "script.sh", "-c"]
+    );
 }
 
 #[test]
@@ -173,7 +178,11 @@ fn separators_each_with_a_secret_in_the_second_command() {
             "\n", "\t", "\r", " ; ", ";", " | ", "|", " & ", "&", " && ", "&&", " || ", "||",
             "\n\n", "\r\n",
         ] {
-            rows.push(vec!["sh".into(), "-c".into(), format!("cd /tmp{sep}{second}")]);
+            rows.push(vec![
+                "sh".into(),
+                "-c".into(),
+                format!("cd /tmp{sep}{second}"),
+            ]);
         }
         for text in [
             format!("(cd /tmp; {second})"),
@@ -221,7 +230,12 @@ fn separated_values_and_names() {
         &["mysqldump", "-uroot", "-pS3cret", "db"],
         &["mariadb", "-pS3cret"],
         &["mysqladmin", "-pS3cret", "status"],
-        &["git", "-c", "http.extraHeader=Authorization: Bearer S3cret", "fetch"],
+        &[
+            "git",
+            "-c",
+            "http.extraHeader=Authorization: Bearer S3cret",
+            "fetch",
+        ],
         &["app", "--clientSecret=S3cret"],
         &["app", "awsSecretAccessKey=S3cret"],
         &["app", "--access-tokens=S3cret"],
@@ -237,7 +251,12 @@ fn bodies_lists_and_token_shapes() {
         &["mount", "-o", "username=a,password=S3cret", "x"],
         &["curl", "-d", "{\"password\":\"S3cret\"}", "x"],
         &["curl", "-d", "user=a&password=S3cret", "x"],
-        &["curl", "-d", "{\"user\": \"a\", \"password\": \"S3cret\"}", "x"],
+        &[
+            "curl",
+            "-d",
+            "{\"user\": \"a\", \"password\": \"S3cret\"}",
+            "x",
+        ],
         &["curl", "-H", "Authorization: Basic S3cret", "x"],
         &["curl", "-H", "Authorization: Bearer S3cret", "x"],
         &["curl", "https://me:S3cret@host/x"],
@@ -316,7 +335,10 @@ fn out_spent(argv: &[&str], wrappers: u8, shells: u8, rescans: u8) -> Vec<String
         budget = budget.enter_rescan().unwrap();
     }
     let owned: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-    try_redact_argv_with(&owned, HOME, budget).unwrap().0.args
+    try_redact_argv_with(&owned, HOME, budget, None)
+        .unwrap()
+        .0
+        .args
 }
 
 #[test]
@@ -324,11 +346,19 @@ fn nesting_caps_apply_every_row_to_the_over_deep_string_only() {
     // Generic `-p` has no row of its own: only a cap hit hides it.
     let shell = ["sh", "-c", "x -pS3cret"];
     assert_eq!(out_spent(&shell, 0, 0, 0), shell);
-    assert_eq!(out_spent(&shell, 0, 2, 0), shell, "the third shell string is entered");
+    assert_eq!(
+        out_spent(&shell, 0, 2, 0),
+        shell,
+        "the third shell string is entered"
+    );
     assert_eq!(out_spent(&shell, 0, 3, 0), ["sh", "-c", "x -p[redacted]"]);
     let wrap = ["sudo", "nice", "x", "-pS3cret"];
     assert_eq!(out_spent(&wrap, 0, 0, 0), wrap);
-    assert_eq!(out_spent(&wrap, 2, 0, 0), wrap, "the fourth wrapper is entered");
+    assert_eq!(
+        out_spent(&wrap, 2, 0, 0),
+        wrap,
+        "the fourth wrapper is entered"
+    );
     assert_eq!(
         out_spent(&wrap, 3, 0, 0),
         ["sudo", "nice", "x", "-p[redacted]"],
@@ -336,7 +366,11 @@ fn nesting_caps_apply_every_row_to_the_over_deep_string_only() {
     );
     let leftover = ["watch", "x -pS3cret"];
     assert_eq!(out_spent(&leftover, 0, 0, 0), leftover);
-    assert_eq!(out_spent(&leftover, 0, 0, 1), leftover, "the second rescan is entered");
+    assert_eq!(
+        out_spent(&leftover, 0, 0, 1),
+        leftover,
+        "the second rescan is entered"
+    );
     assert_eq!(out_spent(&leftover, 0, 0, 2), ["watch", "x -p[redacted]"]);
     // The cap applies to the over-deep string only: its sibling is untouched.
     let mixed = ["sh", "-c", "x -pS3cret", "ssh", "-p", "22"];
@@ -444,5 +478,18 @@ fn known_misses_still_miss_so_the_list_cannot_go_stale() {
         .map(|(argv, _)| argv)
         .collect();
     assert!(fixed.is_empty(), "now redacted, move them: {fixed:?}");
-    eprintln!("redact_argv corpus: {} known misses listed", KNOWN_MISSES.len());
+    eprintln!(
+        "redact_argv corpus: {} known misses listed",
+        KNOWN_MISSES.len()
+    );
+}
+
+#[test]
+fn a_stray_quote_in_one_element_does_not_swallow_the_others() {
+    must_hide(&[
+        &["echo", "don't", "--password", "S3cret"],
+        &["echo", "\"", "-u", "me:S3cret", "x"],
+        &["curl", "it's", "-u", "me:S3cret", "x"],
+        &["app", "'", "--token=S3cret", "'"],
+    ]);
 }

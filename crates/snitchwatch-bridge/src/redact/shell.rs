@@ -8,8 +8,8 @@ use std::ops::Range;
 /// The last path component (`/usr/bin/mysql` is `mysql`), after dropping the
 /// opening punctuation a plain split leaves on a word (`"$(mysql`).
 pub(super) fn basename(word: &str) -> &str {
-    let w = word.trim_start_matches(|c| matches!(c, '"' | '\'' | '$' | '(' | '`' | '{' | '\\'));
-    let w = w.trim_end_matches(|c| matches!(c, '"' | '\'' | ')' | '`' | '}'));
+    let w = word.trim_start_matches(['"', '\'', '$', '(', '`', '{', '\\']);
+    let w = w.trim_end_matches(['"', '\'', ')', '`', '}']);
     w.rsplit('/').next().unwrap_or(w)
 }
 
@@ -35,7 +35,11 @@ pub(super) fn command_string_index(shell: &str, args: &[String]) -> Option<usize
             break;
         }
         if w.starts_with("--") {
-            j += if matches!(w, "--rcfile" | "--init-file") { 2 } else { 1 };
+            j += if matches!(w, "--rcfile" | "--init-file") {
+                2
+            } else {
+                1
+            };
             continue;
         }
         if w.len() > 1 && (w.starts_with('-') || w.starts_with('+')) {
@@ -176,7 +180,11 @@ pub(super) fn string_range(text: &str, w: Range<usize>) -> Range<usize> {
     };
     let mut j = w.start + open;
     while j < w.end && b[j] != q {
-        j += if b[j] == b'\\' && q != b'\'' || open == 2 && b[j] == b'\\' { 2 } else { 1 };
+        j += if b[j] == b'\\' && q != b'\'' || open == 2 && b[j] == b'\\' {
+            2
+        } else {
+            1
+        };
     }
     if j + 1 == w.end {
         w.start + open..j

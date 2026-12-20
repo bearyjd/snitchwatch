@@ -16,18 +16,26 @@
 pub mod bounds;
 mod argv;
 mod brackets;
+mod command;
 pub mod depth;
 mod hazards;
 mod headers;
 mod home;
 mod names;
+mod programs;
+mod shell;
 mod spans;
 mod split;
 mod stages;
 mod tokens;
+mod wrappers;
 
 #[cfg(test)]
+mod argv_robust_tests;
+#[cfg(test)]
 mod argv_tests;
+#[cfg(test)]
+mod argv_unit_tests;
 #[cfg(test)]
 mod depth_tests;
 #[cfg(test)]

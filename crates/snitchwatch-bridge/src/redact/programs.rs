@@ -159,8 +159,7 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
             || (letters && ft.ends_with(['u', 'U']))
         {
             after_next = Some(':');
-        } else if attached("-u") && !t.starts_with("--") || attached("-U") && !t.starts_with("--")
-        {
+        } else if attached("-u") && !t.starts_with("--") || attached("-U") && !t.starts_with("--") {
             after_here = Some((fs + 2, ':'));
         } else if let Some(v) = t
             .strip_prefix("--user=")
