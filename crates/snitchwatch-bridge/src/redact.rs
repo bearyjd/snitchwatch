@@ -4,15 +4,17 @@
 //! plan `docs/superpowers/plans/2026-12-19-c06-1a-redactor-core.md`.
 //! Pure: no I/O, no regex, no environment. Best effort, not a secrets scanner.
 //!
-//! This is the first half of C06-1: [`redact_text`] and its leaf rules, plus
-//! [`DepthBudget`]. `redact_argv`, the stage 3 command splitter and the stage 6
-//! per-program table are C06-1b.
+//! Two entry points: [`redact_text`] (free text, C06-1a) and [`redact_argv`]
+//! (an argument vector, C06-1b: stage 3 wrappers, shell strings and command
+//! splitting, the stage 6 per-program table), both over the same leaf rules and
+//! [`DepthBudget`].
 //!
 //! Every rule reports spans of one canonical string and the spans are merged
 //! and rendered once, so the quote-aware split and the plain split (issue #485,
 //! M2) can both report and the union is hidden.
 
 pub mod bounds;
+mod argv;
 mod brackets;
 pub mod depth;
 mod hazards;
@@ -24,6 +26,8 @@ mod split;
 mod stages;
 mod tokens;
 
+#[cfg(test)]
+mod argv_tests;
 #[cfg(test)]
 mod depth_tests;
 #[cfg(test)]
@@ -70,7 +74,7 @@ pub struct RedactedText {
     pub steps: usize,
 }
 
-/// Redacted argv: the output of `redact_argv` (C06-1b). Only the shape lands here.
+/// Redacted argv: the output of [`redact_argv`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Redacted {
     pub args: Vec<String>,
@@ -80,6 +84,22 @@ pub struct Redacted {
     pub rules_version: &'static str,
     /// Fields left out and why (for example `args:redactionFailed`).
     pub withheld: Vec<&'static str>,
+}
+
+/// Redact an argument vector: stages 1 to 10 (see the spec). Keeps at most
+/// [`MAX_ARGS`] arguments, each at most [`MAX_ARG_CHARS`] characters, and
+/// [`MAX_TOTAL_CHARS`] in all. Never panics; a stage error returns no arguments
+/// and `withheld: ["args:redactionFailed"]`.
+pub fn redact_argv(argv: &[String], owner_home: Option<&str>) -> Redacted {
+    argv::redact_argv(argv, owner_home)
+}
+
+/// [`redact_argv`] with the error and the step counter visible.
+pub fn try_redact_argv(
+    argv: &[String],
+    owner_home: Option<&str>,
+) -> Result<(Redacted, usize), RedactError> {
+    argv::try_redact_argv(argv, owner_home)
 }
 
 /// Redact free text (a log line, a message): stage 1 caps, the header and

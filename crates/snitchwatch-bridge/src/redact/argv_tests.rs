@@ -1,0 +1,406 @@
+//! `redact_argv`: the shape corpus of spec test 1 (wrappers, unlisted programs,
+//! shell strings, separators, separated values, bodies), exact outputs, the
+//! nesting caps, whitespace handling and the output bounds.
+
+use super::bounds::{MAX_ARGS, MAX_ARG_CHARS, MAX_INPUT_BYTES_PER_ARG, MAX_TOTAL_CHARS};
+use super::{redact_argv, Redacted};
+
+pub(super) const HOME: Option<&str> = Some("/home/me");
+const CANARY: &str = "S3cret";
+
+pub(super) fn run(argv: &[&str]) -> Redacted {
+    let owned: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    redact_argv(&owned, HOME)
+}
+
+fn out(argv: &[&str]) -> Vec<String> {
+    run(argv).args
+}
+
+/// Every row must hide the canary and keep the argument count.
+fn must_hide(rows: &[&[&str]]) {
+    let bad: Vec<String> = rows
+        .iter()
+        .filter_map(|argv| {
+            let r = run(argv);
+            let joined = r.args.join(" ");
+            (joined.contains(CANARY) || r.args.len() != argv.len())
+                .then(|| format!("{argv:?}\n   got {:?}", r.args))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{} leaked:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Every row must come out unchanged.
+fn must_survive(rows: &[&[&str]]) {
+    let bad: Vec<String> = rows
+        .iter()
+        .filter_map(|argv| {
+            let got = out(argv);
+            (got != *argv).then(|| format!("{argv:?}\n   got {got:?}"))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{} changed:\n{}", bad.len(), bad.join("\n"));
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[test]
+fn exact_outputs() {
+    assert_eq!(
+        out(&["curl", "-u", "me:S3cret", "https://example.org/"]),
+        ["curl", "-u", "me:[redacted]", "https://example.org/"]
+    );
+    assert_eq!(out(&["mysql", "-pS3cret"]), ["mysql", "-p[redacted]"]);
+    assert_eq!(
+        out(&["sshpass", "-p", "S3cret", "ssh", "h"]),
+        ["sshpass", "-p", "[redacted]", "ssh", "h"]
+    );
+    assert_eq!(
+        out(&["curl", "--user=me:S3cret", "x"]),
+        ["curl", "--user=me:[redacted]", "x"]
+    );
+    assert_eq!(
+        out(&["smbclient", "-U", "me%S3cret", "//h/s"]),
+        ["smbclient", "-U", "me%[redacted]", "//h/s"]
+    );
+    let r = run(&["curl", "-u", "me:S3cret", "x"]);
+    assert_eq!(r.redactions, 1);
+    assert_eq!(r.rules_version, "redact-v1");
+    assert!(r.withheld.is_empty());
+}
+
+#[test]
+fn wrappers_reach_the_program_row() {
+    must_hide(&[
+        &["sudo", "-u", "x", "mysql", "-pS3cret"],
+        &["env", "DB_PASSWORD=S3cret", "cmd"],
+        &["timeout", "5", "curl", "-u", "me:S3cret", "https://x"],
+        &["flatpak-spawn", "--host", "sshpass", "-pS3cret", "ssh", "h"],
+        &["nice", "-n", "5", "redis-cli", "-a", "S3cret"],
+        &["nohup", "curl", "-u", "me:S3cret", "https://x"],
+        &["setsid", "mysql", "-pS3cret"],
+        &["stdbuf", "-oL", "mysql", "-pS3cret"],
+        &["ionice", "-c3", "mysql", "-pS3cret"],
+        &["chrt", "10", "mysql", "-pS3cret"],
+        &["taskset", "0x3", "mysql", "-pS3cret"],
+        &["xargs", "mysql", "-pS3cret"],
+        &["pkexec", "mysql", "-pS3cret"],
+        &["doas", "-u", "x", "mysql", "-pS3cret"],
+        &["runuser", "-u", "x", "--", "mysql", "-pS3cret"],
+        &["systemd-run", "--user", "mysql", "-pS3cret"],
+        &["su", "-c", "mysql -pS3cret"],
+        &["su", "-c", "mysql -pS3cret", "root"],
+        &["runuser", "-c", "mysql -pS3cret", "x"],
+        &["ssh", "host", "mysql -pS3cret"],
+        &["ssh", "-p", "22", "host", "mysql", "-pS3cret"],
+        &["env", "-S", "curl -u me:S3cret https://x"],
+        &["env", "-SS", "curl -u me:S3cret https://x"],
+        &["env", "-Scurl -u me:S3cret https://x"],
+        &["env", "--split-string=curl -u me:S3cret https://x"],
+        &["firejail", "curl", "-u", "me:S3cret", "https://x"],
+        &["sudo", "env", "FOO=1", "nice", "-n", "5", "mysql", "-pS3cret"],
+        &["/usr/bin/sudo", "/usr/bin/mysql", "-pS3cret"],
+    ]);
+}
+
+#[test]
+fn unlisted_programs_shapes_reach_the_row() {
+    must_hide(&[
+        &["script", "-c", "curl -u me:S3cret x"],
+        &["firejail", "bash", "-c", "mysql -pS3cret"],
+        &["podman", "exec", "c", "sh", "-c", "mysql -pS3cret"],
+        &["watch", "curl -u me:S3cret x"],
+        &["distrobox-enter", "--", "bash", "-lc", "mysql -pS3cret"],
+        &["unshare", "-r", "mysql", "-pS3cret"],
+        &["chroot", "/r", "mysql", "-pS3cret"],
+        &["nsenter", "-t", "1", "-m", "mysql", "-pS3cret"],
+        &["strace", "-f", "sh", "-c", "mysql -pS3cret"],
+        &["strace", "-o", "/tmp/curl", "mysql", "-pS3cret"],
+        &["watch", "watch", "curl -u me:S3cret x"],
+    ]);
+}
+
+#[test]
+fn shell_strings_with_full_option_parsing() {
+    let c = "curl -u me:S3cret https://x";
+    must_hide(&[
+        &["bash", "-c", c],
+        &["bash", "-lc", c],
+        &["sh", "-ec", c],
+        &["dash", "-c", c],
+        &["zsh", "-c", c],
+        &["ksh", "-c", c],
+        &["fish", "-c", c],
+        &["/bin/bash", "-c", c],
+        &["bash", "-o", "pipefail", "-c", c],
+        &["bash", "-eo", "pipefail", "-c", c],
+        &["bash", "-c", "-e", c],
+        &["bash", "-c", "--", c],
+        &["sh", "-c", "-e", c],
+        &["bash", "+o", "history", "-c", c],
+        &["bash", "-O", "extglob", "-c", c],
+        &["bash", "+O", "extglob", "-c", c],
+        &["bash", "--rcfile", "F", "-c", c],
+        &["bash", "--init-file", "F", "-c", c],
+        &["bash", "--norc", "-c", c, "name", "arg"],
+        &["bash", "-c", "curl -u me:S3cret 'unbalanced"],
+        &["bash", "-c", "curl -u me:S3cret \"unbalanced"],
+        &["bash", "-c", "echo don't; curl -u me:S3cret x; echo it's"],
+    ]);
+    // Later operands are scanned as plain words.
+    must_hide(&[&["bash", "-c", "true", "x", "--password", "S3cret"]]);
+    // No `c` means no command string: the first operand is a script.
+    assert_eq!(out(&["bash", "script.sh", "-c"]), ["bash", "script.sh", "-c"]);
+}
+
+#[test]
+fn nested_shells_and_wrappers() {
+    let inner = sh_quote("mysql -pS3cret");
+    let mid = format!("sudo -u x sh -c {inner}");
+    let top = format!("sh -c {}", sh_quote(&mid));
+    must_hide(&[&["sh", "-c", &mid], &["bash", "-c", &top]]);
+}
+
+#[test]
+fn separators_each_with_a_secret_in_the_second_command() {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for second in ["curl -u me:S3cret https://x", "mysql -pS3cret"] {
+        for sep in [
+            "\n", "\t", "\r", " ; ", ";", " | ", "|", " & ", "&", " && ", "&&", " || ", "||",
+            "\n\n", "\r\n",
+        ] {
+            rows.push(vec!["sh".into(), "-c".into(), format!("cd /tmp{sep}{second}")]);
+        }
+        for text in [
+            format!("(cd /tmp; {second})"),
+            format!("(cd /tmp)({second})"),
+            format!("echo $({second})"),
+            format!("echo `{second}`"),
+            format!("echo \"$({second})\""),
+            format!("x=$({second})"),
+            format!("echo ok\n{second}"),
+            format!("curl https://x\n{second}"),
+        ] {
+            rows.push(vec!["sh".into(), "-c".into(), text]);
+        }
+    }
+    let refs: Vec<Vec<&str>> = rows
+        .iter()
+        .map(|r| r.iter().map(String::as_str).collect())
+        .collect();
+    let slices: Vec<&[&str]> = refs.iter().map(Vec::as_slice).collect();
+    must_hide(&slices);
+}
+
+#[test]
+fn separated_values_and_names() {
+    must_hide(&[
+        &["openssl", "x509", "-passin", "pass:S3cret"],
+        &["openssl", "x509", "-passout", "env:S3cret"],
+        &["openssl", "x509", "-pass", "file:S3cret"],
+        &["keytool", "-storepass", "S3cret"],
+        &["redis-cli", "-a", "S3cret"],
+        &["ldapsearch", "-w", "S3cret"],
+        &["ldapsearch", "-wS3cret"],
+        &["ldappasswd", "-w", "S3cret"],
+        &["docker", "login", "-p", "S3cret"],
+        &["podman", "login", "-u", "me", "-p", "S3cret", "r"],
+        &["sshpass", "-pS3cret", "ssh", "h"],
+        &["smbclient", "-U", "me%S3cret", "//h/s"],
+        &["rpcclient", "--user=me%S3cret", "h"],
+        &["curl", "-U", "me:S3cret", "x"],
+        &["curl", "--proxy-user", "me:S3cret", "x"],
+        &["curl", "-sSu", "me:S3cret", "x"],
+        &["wget", "--password", "S3cret", "x"],
+        &["wget", "--http-password=S3cret", "x"],
+        &["wget", "--ftp-password", "S3cret", "x"],
+        &["mysqldump", "-uroot", "-pS3cret", "db"],
+        &["mariadb", "-pS3cret"],
+        &["mysqladmin", "-pS3cret", "status"],
+        &["git", "-c", "http.extraHeader=Authorization: Bearer S3cret", "fetch"],
+        &["app", "--clientSecret=S3cret"],
+        &["app", "awsSecretAccessKey=S3cret"],
+        &["app", "--access-tokens=S3cret"],
+        &["app", "X-Auth-Token: S3cret"],
+    ]);
+}
+
+#[test]
+fn bodies_lists_and_token_shapes() {
+    let hex = "0123456789abcdef0123456789abcdef".to_string() + CANARY;
+    must_hide(&[
+        &["psql", "host=h password=S3cret dbname=d"],
+        &["mount", "-o", "username=a,password=S3cret", "x"],
+        &["curl", "-d", "{\"password\":\"S3cret\"}", "x"],
+        &["curl", "-d", "user=a&password=S3cret", "x"],
+        &["curl", "-d", "{\"user\": \"a\", \"password\": \"S3cret\"}", "x"],
+        &["curl", "-H", "Authorization: Basic S3cret", "x"],
+        &["curl", "-H", "Authorization: Bearer S3cret", "x"],
+        &["curl", "https://me:S3cret@host/x"],
+        &["curl", "https://h/p?token=S3cret"],
+        &["echo", "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789S3cret"],
+        &["echo", &hex],
+    ]);
+}
+
+#[test]
+fn header_rule_is_scoped_across_argv_words() {
+    must_hide(&[
+        &["echo", "Authorization:", "Bearer", "S3cret"],
+        &["sh", "-c", "echo Authorization: Bearer S3cret"],
+    ]);
+    // A header inside one element stops at the element.
+    assert_eq!(
+        out(&["curl", "-H", "Authorization: Bearer S3cret", "https://x"]),
+        ["curl", "-H", "Authorization: [redacted]", "https://x"]
+    );
+    // A command separator word ends the scope.
+    assert_eq!(
+        out(&["echo", "Authorization:", ";", "ls"]),
+        ["echo", "Authorization:", ";", "ls"]
+    );
+}
+
+#[test]
+fn generic_dash_p_and_other_uncovered_shapes_survive() {
+    must_survive(&[
+        &["ssh", "-p", "22", "host"],
+        &["ssh", "-p22", "host", "ls"],
+        &["ls", "-p", "/tmp"],
+        &["mysql", "-p"],
+        &["mysql", "-P", "3306", "-h", "h"],
+        &["docker", "run", "-p", "80:80", "img"],
+        &["scp", "-P", "22", "a", "h:b"],
+        &["curl", "-u", "me", "https://x"],
+        &["nc", "-p", "80", "h"],
+        &["echo", "hello", "world"],
+        &["app", "--keyboard", "--passive", "--author", "me"],
+        &["sudo", "-p", "prompt", "ls", "-p"],
+        &["bash", "-c", "ls -p /tmp"],
+        &["bash", "-c", "ssh -p 22 host ls"],
+        &["myprog", "-p 22 x"],
+        &["myprog", "-d", "{\"user\": \"a\", \"n\": \"b\"}"],
+        &["app", "--flag", "a b", "c"],
+    ]);
+}
+
+#[test]
+fn every_row_fallback_needs_no_table_word_and_no_program() {
+    // No program word is left after the wrapper: every row applies.
+    must_hide(&[
+        &["sudo", "--", "-pS3cret"],
+        &["nice", "-n", "5", "-wS3cret"],
+        &["sudo", "-u", "x", "--", "-a", "S3cret"],
+    ]);
+    // A table word anywhere switches the fallback off.
+    assert_eq!(
+        out(&["sudo", "--", "-p", "22", "curl", "-s"]),
+        ["sudo", "--", "-p", "22", "curl", "-s"]
+    );
+}
+
+#[test]
+fn nesting_caps_apply_every_row_to_the_over_deep_string_only() {
+    // Wrapper cap: the fifth wrapper in a chain.
+    let long: Vec<&str> = ["nice", "nice", "nice", "nice", "nice", "nice", "-pS3cret"].to_vec();
+    must_hide(&[&long]);
+    // Shell cap: depth 1 to 6 all hide, and the cap hit string is not parsed.
+    let mut cmd = "-pS3cret".to_string();
+    for _ in 0..6 {
+        must_hide(&[&["sh", "-c", &cmd]]);
+        cmd = format!("sh -c {}", sh_quote(&cmd));
+    }
+    // The surrounding levels carry on: a secret outside the deep string is
+    // hidden by its own row, and a plain `-p 22` outside it is not touched.
+    let deep = (0..5).fold("true".to_string(), |t, _| format!("sh -c {}", sh_quote(&t)));
+    let r = out(&["ssh", "-p", "22", "h", &deep, "mysql", "-pS3cret"]);
+    assert_eq!(&r[..3], ["ssh", "-p", "22"]);
+    assert!(!r.join(" ").contains(CANARY));
+    // Rescan cap: elements with whitespace nested in elements with whitespace.
+    must_hide(&[
+        &["watch", "watch curl -u me:S3cret x"],
+        &["watch", "watch watch curl -u me:S3cret x"],
+        &["watch", "watch 'watch \"mysql -pS3cret\"'"],
+    ]);
+}
+
+#[test]
+fn control_whitespace_runs_become_one_space() {
+    assert_eq!(out(&["a\n\n\tb"]), ["a b"]);
+    assert_eq!(out(&["x", "a\r\nb\u{b}\u{c}c"]), ["x", "a b c"]);
+    // A command string keeps one space per character.
+    assert_eq!(out(&["sh", "-c", "cd /x\n\nls"]), ["sh", "-c", "cd /x  ls"]);
+    // Hazard characters never glue words: the newline stays a separator.
+    must_hide(&[&["sh", "-c", "cd /tmp\ncurl -u me:S3cret https://x"]]);
+    // A hazard inside a name is removed so the rule sees the real name.
+    must_hide(&[&["app", "--pass\u{200b}word=S3cret"]]);
+}
+
+#[test]
+fn a_cut_token_is_hidden_whole() {
+    let filler = " x".repeat((MAX_INPUT_BYTES_PER_ARG - 10) / 2);
+    let arg = format!("{filler} S3cretS3cretS3cretS3cret");
+    let r = run(&["echo", &arg, "ok"]);
+    assert!(r.args_truncated);
+    assert!(r.args[1].contains("[redacted: cut]"), "{:?}", &r.args[1][r.args[1].len() - 40..]);
+    assert!(!r.args.join("").contains(CANARY));
+    assert_eq!(r.args[2], "ok");
+}
+
+#[test]
+fn output_bounds() {
+    let many: Vec<String> = (0..MAX_ARGS + 6).map(|i| format!("a{i}")).collect();
+    let r = redact_argv(&many, HOME);
+    assert_eq!((r.args.len(), r.args_omitted), (MAX_ARGS, 6));
+
+    let long = "x".repeat(MAX_ARG_CHARS * 2);
+    let r = run(&["echo", &long]);
+    assert!(r.args_truncated);
+    assert_eq!(r.args[1].chars().count(), MAX_ARG_CHARS);
+    assert!(r.args[1].ends_with('…'));
+
+    let each = "y".repeat(MAX_ARG_CHARS - 1);
+    let many: Vec<String> = (0..16).map(|_| each.clone()).collect();
+    let r = redact_argv(&many, HOME);
+    let total: usize = r.args.iter().map(|a| a.chars().count()).sum();
+    assert!(total <= MAX_TOTAL_CHARS);
+    assert_eq!(r.args.len() + r.args_omitted, 16);
+    assert!(r.args_omitted > 0);
+}
+
+#[test]
+fn home_paths_in_arguments() {
+    assert_eq!(
+        out(&["cat", "/home/me/a", "/home/bob/b"]),
+        ["cat", "~/a", "/home/[user]/b"]
+    );
+}
+
+#[test]
+fn argv_with_no_words_is_fine() {
+    assert_eq!(out(&[]), Vec::<String>::new());
+    assert_eq!(out(&[""]), [""]);
+    assert_eq!(out(&["sudo"]), ["sudo"]);
+}
+
+/// Shapes the rules do not cover. The test fails when one starts being hidden:
+/// move it to a table above in the same change.
+const KNOWN_MISSES: &[(&[&str], &str)] = &[
+    (&["mysql", "-p", "SECRETSEP"], "SECRETSEP"),
+    (&["app", "--pw", "SECRETPW"], "SECRETPW"),
+    (&["psql", "postgres://h/db", "SECRETPOS"], "SECRETPOS"),
+];
+
+#[test]
+fn known_misses_still_miss_so_the_list_cannot_go_stale() {
+    let fixed: Vec<_> = KNOWN_MISSES
+        .iter()
+        .filter(|(argv, canary)| !out(argv).join(" ").contains(canary))
+        .map(|(argv, _)| argv)
+        .collect();
+    assert!(fixed.is_empty(), "now redacted, move them: {fixed:?}");
+    eprintln!("redact_argv corpus: {} known misses listed", KNOWN_MISSES.len());
+}
