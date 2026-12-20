@@ -1062,7 +1062,6 @@ fn the_history_filter_capability_does_not_outlive_its_connection() {
     let set = || {
         let mut state = connection.lock().unwrap();
         state.connected = true;
-        state.history = true;
         state.history_filter = true;
     };
     set();
