@@ -101,7 +101,28 @@ async fn what_is_stored_for_display_is_sanitized() {
     s.observe(&r);
     let f = &s.findings()[0];
     let all = format!("{:?}", f.connection);
-    assert!(!all.contains('<') && !all.contains('\u{1b}'), "{all}");
+    assert!(!all.contains('\u{1b}'), "{all}");
+    // Shown as plain text, so the characters stay as they are (no `&lt;`).
+    assert_eq!(f.connection.process, "<b>evil</b>[31m");
+    assert_eq!(f.connection.process_path.as_deref(), Some("/tmp/<script>"));
+    assert_eq!(f.connection.dst_host, "a<i>b");
+}
+
+#[tokio::test(start_paused = true)]
+async fn text_with_an_ampersand_or_look_alike_characters_is_shown_literally_and_capped() {
+    let fetcher = FakeFetcher::healthy();
+    let s = service(&fetcher);
+    s.enable().await.unwrap();
+    s.tick().await;
+    let mut r = row("50.16.16.211");
+    r.process = "Tom & Jerry <x>".into();
+    r.dst_host = format!("ev\u{2028}il\u{200b}.\u{202e}test{}", "x".repeat(400));
+    s.observe(&r);
+    let f = &s.findings()[0];
+    assert_eq!(f.connection.process, "Tom & Jerry <x>");
+    assert!(f.connection.dst_host.starts_with("evil.test"));
+    assert_eq!(f.connection.dst_host.chars().count(), 253 + 1);
+    assert!(f.connection.dst_host.ends_with('…'));
 }
 
 #[tokio::test(start_paused = true)]
@@ -113,7 +134,7 @@ async fn a_failed_garbage_or_empty_refresh_keeps_the_previous_good_list() {
     for bad in [
         Err("Couldn't download the list".to_string()),
         Ok(b"\xff\xfe garbage".to_vec()),
-        Ok(b"# only a comment\n".to_vec()),
+        Ok(b"\n \r\n".to_vec()),
         Ok(b"not an ip\n".to_vec()),
         Ok(format!("{}\n10.0.0.1/8\n", FEODO_BODY).into_bytes()),
     ] {
@@ -256,9 +277,12 @@ async fn consent_and_lists_survive_a_restart_and_disable_removes_them() {
     second.disable().await.unwrap();
     let third = persisted(&fetcher, dir.path());
     assert!(!third.status().enabled);
-    assert!(
-        std::fs::read_dir(dir.path().join("threat-feeds")).map_or(true, |mut d| d.next().is_none())
-    );
+    // Every list and the choice are gone; only the attempt times stay (they
+    // keep the one-an-hour limit across an off and an on).
+    let left: Vec<_> = std::fs::read_dir(dir.path().join("threat-feeds"))
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert_eq!(left, ["attempts.json"], "{left:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -283,7 +307,11 @@ async fn a_corrupt_cache_or_a_changed_consent_is_ignored_not_trusted() {
     let state = dir.path().join("threat-feeds/state.json");
     std::fs::write(
         &state,
-        br#"{"enabled":true,"consentTextId":"old-text","acceptedMs":1}"#,
+        format!(
+            r#"{{"enabled":true,"consentTextId":"old-text","acceptedMs":1,"feedsDigest":"{}"}}"#,
+            super::consent::current_digest()
+        )
+        .as_bytes(),
     )
     .unwrap();
     let changed = persisted(&fetcher, dir.path());
@@ -317,6 +345,7 @@ async fn requests_are_answered_to_the_asker_with_a_status_or_the_findings() {
         s.handle(&ClientMessage::ThreatFeedsEnable {
             request_id: "b".into(),
             consent_text_id: "threat-feeds-v1".into(),
+            feeds_digest: None,
         })
         .await,
     );

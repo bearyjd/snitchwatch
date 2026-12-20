@@ -19,7 +19,8 @@ fn the_four_requests_decode() {
         .unwrap(),
         ClientMessage::ThreatFeedsEnable {
             request_id: "a-2".into(),
-            consent_text_id: "threat-feeds-v1".into()
+            consent_text_id: "threat-feeds-v1".into(),
+            feeds_digest: None,
         }
     );
     assert_eq!(
@@ -34,6 +35,50 @@ fn the_four_requests_decode() {
             request_id: "a-4".into()
         }
     );
+}
+
+#[test]
+fn enable_may_carry_the_digest_of_the_list_the_gui_rendered() {
+    let digest = crate::threat_feeds::consent::current_digest();
+    let text = format!(
+        r#"{{"action":"threatFeedsEnable","requestId":"a-2","consentTextId":"threat-feeds-v1","feedsDigest":"{digest}"}}"#
+    );
+    assert_eq!(
+        decode(&text).unwrap(),
+        ClientMessage::ThreatFeedsEnable {
+            request_id: "a-2".into(),
+            consent_text_id: "threat-feeds-v1".into(),
+            feeds_digest: Some(digest),
+        }
+    );
+    // Not a digest: refused, never passed on as free text.
+    for bad in [
+        "",
+        "abc",
+        "ZZ",
+        &"A".repeat(64),
+        &"a".repeat(65),
+        &"g".repeat(64),
+    ] {
+        let text = format!(
+            r#"{{"action":"threatFeedsEnable","requestId":"a-2","consentTextId":"threat-feeds-v1","feedsDigest":"{bad}"}}"#
+        );
+        assert!(decode(&text).expect_err(&text).threat_feeds, "{bad}");
+    }
+}
+
+#[test]
+fn a_status_from_an_older_bridge_still_decodes_with_the_new_fields_absent() {
+    let status: ThreatFeedsStatus = serde_json::from_value(serde_json::json!({
+        "enabled": true, "persistent": true, "consentTextId": "threat-feeds-v1",
+        "refreshIntervalSecs": 21600,
+        "feeds": [{"id":"a","name":"A","url":"https://a/","terms":"t","lastUpdatedMs":null,
+                   "lastAttemptMs":null,"entries":3,"lastError":null}]
+    }))
+    .unwrap();
+    assert!(status.feeds_digest.is_empty() && !status.reconsent_required);
+    assert_eq!(status.max_list_age_secs, 0);
+    assert!(!status.feeds[0].expired);
 }
 
 #[test]
@@ -96,6 +141,9 @@ fn an_incomplete_disable_names_whether_the_saved_choice_is_off() {
                 consent_text_id: THREAT_FEEDS_CONSENT_TEXT_ID.into(),
                 refresh_interval_secs: 1,
                 feeds: vec![],
+                feeds_digest: String::new(),
+                reconsent_required: false,
+                max_list_age_secs: 0,
             },
             choice_saved_off: false,
         },
@@ -140,6 +188,9 @@ fn debug_output_never_prints_findings() {
                 consent_text_id: THREAT_FEEDS_CONSENT_TEXT_ID.into(),
                 refresh_interval_secs: 1,
                 feeds: vec![],
+                feeds_digest: String::new(),
+                reconsent_required: false,
+                max_list_age_secs: 0,
             },
             findings: vec![finding],
             cap: 200,
@@ -150,4 +201,23 @@ fn debug_output_never_prints_findings() {
         !debug.contains("203.0.113.77") && !debug.contains("SECRET"),
         "{debug}"
     );
+}
+
+#[test]
+fn a_request_without_a_digest_serializes_without_the_field() {
+    // What the GUI sends to a v1 bridge, which rejects unknown fields.
+    let wire = serde_json::to_value(ClientMessage::ThreatFeedsEnable {
+        request_id: "a-9".into(),
+        consent_text_id: "threat-feeds-v1".into(),
+        feeds_digest: None,
+    })
+    .unwrap();
+    assert!(wire.get("feedsDigest").is_none(), "{wire}");
+    let with = serde_json::to_value(ClientMessage::ThreatFeedsEnable {
+        request_id: "a-9".into(),
+        consent_text_id: "threat-feeds-v1".into(),
+        feeds_digest: Some("a".repeat(64)),
+    })
+    .unwrap();
+    assert!(with.get("feedsDigest").is_some());
 }

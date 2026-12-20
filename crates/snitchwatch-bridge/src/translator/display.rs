@@ -35,6 +35,26 @@ pub fn sanitize_for_display(input: &str, max_len: usize) -> String {
     out
 }
 
+/// [`strip_display_hazards`] capped to `max_len` characters, with a trailing
+/// "…" when it was cut. Like [`sanitize_for_display`] but for text a
+/// `Text.PlainText` label shows as it is: nothing is HTML-escaped, so a `&` or
+/// `<` in a process name stays that character instead of showing as `&amp;`.
+pub fn sanitize_plain(input: &str, max_len: usize) -> String {
+    let mut out = String::new();
+    for (count, c) in input
+        .chars()
+        .filter(|&c| !c.is_control() && !is_display_hazard(c))
+        .enumerate()
+    {
+        if count >= max_len {
+            out.push('…');
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Plain-text form of attacker-influenced text for a `Text.PlainText` label:
 /// drops control characters and [`is_display_hazard`] ones, escapes nothing.
 pub fn strip_display_hazards(input: &str) -> String {

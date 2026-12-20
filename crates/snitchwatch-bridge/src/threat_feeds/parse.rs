@@ -1,6 +1,6 @@
 //! Strict, bounded feed parsing.
 //!
-//! A feed that has any bad line, any non-UTF-8 byte, no entries, or more than
+//! A feed that has any bad line, any non-UTF-8 byte, a blank body, or more than
 //! the caps allow is refused as a whole, so a half-garbage body never
 //! replaces a good list. Nothing here panics on any input.
 
@@ -29,7 +29,8 @@ pub enum ParseError {
     BadLine {
         line: usize,
     },
-    /// No entries at all: a comment-only or empty body is not a list.
+    /// A zero-byte or whitespace-only body: a broken transfer, not a list. A
+    /// body with comments but no entries is a valid empty list.
     Empty,
 }
 
@@ -56,14 +57,16 @@ pub const MAX_COVERAGE_V6: u64 = 1 << 42;
 /// that overlaps any of them is refused, so a feed cannot make LAN traffic
 /// look like malware. Documentation ranges are not listed: they are public
 /// in the matcher's sense and the tests use them.
-const NON_PUBLIC_V4: [(u32, u8); 8] = [
+const NON_PUBLIC_V4: [(u32, u8); 10] = [
     (0x0000_0000, 8),  // 0.0.0.0/8
     (0x0a00_0000, 8),  // 10/8
     (0x6440_0000, 10), // 100.64/10
     (0x7f00_0000, 8),  // 127/8
     (0xa9fe_0000, 16), // 169.254/16
     (0xac10_0000, 12), // 172.16/12
+    (0xc000_0000, 24), // 192.0.0/24: IETF protocol assignments
     (0xc0a8_0000, 16), // 192.168/16
+    (0xc612_0000, 15), // 198.18/15: benchmarking
     (0xe000_0000, 3),  // 224/3: multicast and 240/4 reserved, broadcast
 ];
 const NON_PUBLIC_V6: [(u128, u8); 4] = [
@@ -72,6 +75,15 @@ const NON_PUBLIC_V6: [(u128, u8); 4] = [
     (0xfe80 << 112, 10), // fe80::/10
     (0xff00 << 112, 8),  // ff00::/8
 ];
+
+/// One feed entry as the matcher would accept it: an address or a CIDR with
+/// no host bits, a prefix at or above the floors, and nothing that overlaps a
+/// non-public range. The GUI's "deny the whole range" check calls this, so it
+/// cannot disagree with what the bridge matches.
+pub fn public_entry(text: &str) -> Option<Cidr> {
+    let entry = parse_cidr(text).ok()?;
+    (!overlaps_non_public(&entry)).then_some(entry)
+}
 
 pub fn parse(format: FeedFormat, body: &[u8]) -> Result<Vec<Cidr>, ParseError> {
     if body.len() > MAX_FEED_BODY_BYTES {
@@ -111,7 +123,10 @@ pub fn parse(format: FeedFormat, body: &[u8]) -> Result<Vec<Cidr>, ParseError> {
             Err(()) => return Err(ParseError::BadLine { line }),
         }
     }
-    if entries.is_empty() {
+    // Comments or a metadata footer with no entries: a real feed that has
+    // delisted everything, a valid empty list. Nothing at all is what a broken
+    // transfer looks like, so that stays a failure.
+    if entries.is_empty() && text.trim().is_empty() {
         return Err(ParseError::Empty);
     }
     entries.sort_unstable();

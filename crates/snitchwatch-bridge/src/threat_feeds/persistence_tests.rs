@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, Semaphore};
 
+use super::consent::current_digest;
 use super::feeds::FEEDS;
 use super::fetch::ThreatFeedFetch;
 use super::schedule::{gap_after, startup_delay, Attempt, REFRESH_INTERVAL};
@@ -17,28 +18,32 @@ use super::test_support::*;
 use crate::ws_messages::{ClientMessage, ServerMessage, ThreatFeedsOutcome};
 
 const MINUTE: Duration = Duration::from_secs(60);
-const START_MS: i64 = 1_700_000_000_000;
+pub(super) const START_MS: i64 = 1_700_000_000_000;
 
-struct Clocks(Arc<AtomicI64>);
+pub(super) struct Clocks(Arc<AtomicI64>);
 
 impl Clocks {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Clocks(Arc::new(AtomicI64::new(START_MS)))
     }
-    fn now_ms(&self) -> i64 {
+    pub(super) fn now_ms(&self) -> i64 {
         self.0.load(Ordering::SeqCst)
     }
-    fn clock(&self) -> Clock {
+    pub(super) fn clock(&self) -> Clock {
         let ms = self.0.clone();
         Arc::new(move || ms.load(Ordering::SeqCst))
     }
-    async fn advance(&self, by: Duration) {
+    pub(super) async fn advance(&self, by: Duration) {
         self.0
             .fetch_add(i64::try_from(by.as_millis()).unwrap(), Ordering::SeqCst);
         tokio::time::advance(by).await;
     }
     /// A new process over the same folder.
-    fn start(&self, fetcher: Arc<dyn ThreatFeedFetch>, dir: &std::path::Path) -> Arc<ThreatFeeds> {
+    pub(super) fn start(
+        &self,
+        fetcher: Arc<dyn ThreatFeedFetch>,
+        dir: &std::path::Path,
+    ) -> Arc<ThreatFeeds> {
         ThreatFeeds::with_clock(fetcher, Some(Store::new(dir)), self.clock())
     }
 }
@@ -53,6 +58,7 @@ fn consent(store: &Store) {
             enabled: true,
             consent_text_id: "threat-feeds-v1".into(),
             accepted_ms: 1,
+            feeds_digest: current_digest(),
         })
         .unwrap();
 }
@@ -377,7 +383,9 @@ async fn a_refresh_in_flight_when_it_is_disabled_leaves_no_file_behind() {
     let left: Vec<_> = std::fs::read_dir(dir.path().join("threat-feeds"))
         .map(|d| d.flatten().map(|e| e.file_name()).collect())
         .unwrap_or_default();
-    assert!(left.is_empty(), "files after disable: {left:?}");
+    // Only the attempt times (the GET that was already out did go) remain:
+    // no list, no saved choice.
+    assert_eq!(left, ["attempts.json"], "files after disable: {left:?}");
     assert!(
         !clocks
             .start(FakeFetcher::healthy(), dir.path())

@@ -162,6 +162,10 @@ async fn a_bridge_without_the_service_neither_advertises_nor_pretends() {
     let bridge = boot(None).await;
     let (mut socket, caps) = connect(&bridge).await;
     assert!(!caps.iter().any(|c| c == "threatFeedsV1"), "{caps:?}");
+    assert!(
+        !caps.iter().any(|c| c == "threatFeedsConsentV2"),
+        "{caps:?}"
+    );
     let answer = ask(
         &mut socket,
         json!({"action":"threatFeedsStatus","requestId":"s1"}),
@@ -179,6 +183,7 @@ async fn enable_status_and_findings_round_trip_to_the_asker_only() {
     let bridge = boot(Some(service.clone())).await;
     let (mut first, caps) = connect(&bridge).await;
     assert!(caps.iter().any(|c| c == "threatFeedsV1"), "{caps:?}");
+    assert!(caps.iter().any(|c| c == "threatFeedsConsentV2"), "{caps:?}");
     let (mut second, _) = connect(&bridge).await;
 
     let off = ask(
@@ -194,9 +199,27 @@ async fn enable_status_and_findings_round_trip_to_the_asker_only() {
         .unwrap()
         .starts_with("https://"));
 
+    // The status names the list a consent binds to; a digest of another list
+    // is refused with the list to show, and enables nothing.
+    let digest = off["status"]["feedsDigest"].as_str().unwrap().to_owned();
+    assert_eq!(digest.len(), 64, "{off}");
+    assert_eq!(off["status"]["reconsentRequired"], false);
+    assert_eq!(off["status"]["maxListAgeSecs"], 3 * 24 * 3600);
+    let stale = ask(
+        &mut first,
+        json!({"action":"threatFeedsEnable","requestId":"a1b","consentTextId":"threat-feeds-v1",
+               "feedsDigest":"0".repeat(64)}),
+    )
+    .await;
+    assert_eq!(stale["outcome"], "consentStale", "{stale}");
+    assert_eq!(stale["status"]["enabled"], false);
+    assert_eq!(stale["status"]["feedsDigest"], digest.as_str());
+    assert!(!service.is_enabled());
+
     let on = ask(
         &mut first,
-        json!({"action":"threatFeedsEnable","requestId":"a2","consentTextId":"threat-feeds-v1"}),
+        json!({"action":"threatFeedsEnable","requestId":"a2","consentTextId":"threat-feeds-v1",
+               "feedsDigest": digest}),
     )
     .await;
     assert_eq!(on["status"]["enabled"], true);
@@ -252,6 +275,7 @@ async fn malformed_requests_get_an_invalid_request_answer_and_change_nothing() {
     for request in [
         json!({"action":"threatFeedsEnable","requestId":"m1","consentTextId":"wrong"}),
         json!({"action":"threatFeedsEnable","requestId":"m1","consentTextId":"threat-feeds-v1","url":"https://evil.example/"}),
+        json!({"action":"threatFeedsEnable","requestId":"m1","consentTextId":"threat-feeds-v1","feedsDigest":"not-a-digest"}),
         json!({"action":"threatFeedsStatus","requestId":"m1","extra":true}),
     ] {
         let answer = ask(&mut socket, request).await;

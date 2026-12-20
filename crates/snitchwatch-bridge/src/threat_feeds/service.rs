@@ -13,6 +13,8 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use super::consent::current_digest;
+use super::expiry::{remaining_at_start, MAX_LIST_AGE};
 use super::feeds::{FeedFormat, FEEDS};
 use super::fetch::ThreatFeedFetch;
 use super::findings::{ConnectionSummary, Finding, Ring, FINDINGS_CAP};
@@ -21,7 +23,7 @@ use super::parse::{parse, Cidr, ParseError};
 use super::schedule::{elapsed, gap_after, startup_delay, Attempt};
 pub use super::schedule::{BACKOFF, MIN_GAP, REFRESH_INTERVAL};
 use super::store::{Consent, Leftover, Store};
-use crate::translator::verdict::sanitize_for_display;
+use crate::translator::display::sanitize_plain;
 use crate::ws_messages::{
     ClientMessage, ConnectionRow, ServerMessage, ThreatFeedStatus, ThreatFeedsOutcome,
     ThreatFeedsStatus, THREAT_FEEDS_CONSENT_TEXT_ID,
@@ -48,6 +50,11 @@ struct FeedState {
     failures: u32,
     /// `None`: due now.
     next_try: Option<Instant>,
+    /// When the list stops being used (monotonic, so a wall clock that jumps
+    /// cannot stretch it). `None` once dropped, or when there is no list.
+    expires: Option<Instant>,
+    /// The list was dropped for its age and no fresh one has replaced it.
+    expired: bool,
 }
 
 #[derive(Default)]
@@ -60,8 +67,12 @@ struct Inner {
     /// When each feed was last fetched. Kept across off and on, so that
     /// switching cannot be used to fetch more often than `MIN_GAP`.
     last_fetch: Vec<Option<Instant>>,
-    /// The last attempt per feed, as saved in the store.
+    /// The last attempt per feed, as saved in the store. Kept across off and
+    /// on: it is written back whole, and holds the one-an-hour limit.
     attempts: Vec<Option<Attempt>>,
+    /// A saved choice exists, but for another feed list: off, fetching
+    /// nothing, until the user has seen this list and enabled again.
+    reconsent_required: bool,
 }
 
 pub struct ThreatFeeds {
@@ -80,7 +91,14 @@ pub struct ThreatFeeds {
     /// Held while the store is written or emptied, so a write and "forget"
     /// never interleave. Taken before `inner`, never while holding it.
     gate: Arc<Mutex<()>>,
+    /// Test seam: parks a refresh at a named point (`service_seam.rs`).
+    #[cfg(test)]
+    park: Mutex<Vec<seam::Park>>,
 }
+
+#[cfg(test)]
+#[path = "service_seam.rs"]
+pub(super) mod seam;
 
 /// How a write of the attempt (and list) went.
 enum Persist {
@@ -113,6 +131,7 @@ fn jittered(base: Duration) -> Duration {
 
 fn reason_for(error: &ParseError) -> &'static str {
     match error {
+        ParseError::Empty => "The feed was empty",
         ParseError::TooLarge
         | ParseError::TooManyEntries
         | ParseError::TooBroad
@@ -142,19 +161,37 @@ impl ThreatFeeds {
             attempts: vec![None; FEEDS.len()],
             ..Inner::default()
         };
-        let consented = store
+        let saved = store.as_ref().and_then(Store::load_consent);
+        let agreed = saved
             .as_ref()
-            .and_then(Store::load_consent)
             .is_some_and(|c| c.enabled && c.consent_text_id == THREAT_FEEDS_CONSENT_TEXT_ID);
+        // A choice made for another feed list does not count: off, and
+        // fetching nothing, until the user has seen this list and agreed.
+        let consented = agreed
+            && saved
+                .as_ref()
+                .is_some_and(|c| c.feeds_digest == current_digest());
+        inner.reconsent_required = agreed && !consented;
+        let now_ms = clock();
+        let now = Instant::now();
+        // Whether or not the feature is on: the saved attempts are what keep
+        // the one-fetch-an-hour limit across off, restart and on.
+        let attempts = store
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.load_attempts(&feed_ids()));
+        for i in 0..FEEDS.len() {
+            let attempt = attempts.get(i).copied().flatten();
+            inner.attempts[i] = attempt;
+            // A time that cannot be placed counts as just now.
+            inner.last_fetch[i] = attempt.map(|a| {
+                let ago = elapsed(now_ms, a.attempt_ms);
+                now.checked_sub(ago).unwrap_or(now)
+            });
+        }
         if consented {
             inner.enabled = true;
-            let now_ms = clock();
-            let now = Instant::now();
-            let attempts = store
-                .as_ref()
-                .map_or_else(Vec::new, |s| s.load_attempts(&feed_ids()));
             for (i, feed) in FEEDS.iter().enumerate() {
-                let attempt = attempts.get(i).copied().flatten();
+                let attempt = inner.attempts[i];
                 let list = store.as_ref().and_then(|s| s.load_feed(feed.id));
                 let state = &mut inner.feeds[i];
                 state.failures = attempt.map_or(0, |a| a.failures);
@@ -162,20 +199,21 @@ impl ThreatFeeds {
                 state.next_try = startup_delay(now_ms, list.as_ref().map(|l| l.0), attempt)
                     .map(|wait| now + wait);
                 if let Some((fetched_ms, entries)) = list {
-                    state.entries = Arc::new(entries);
                     state.updated_ms = Some(fetched_ms);
+                    // An old list (or one from the future) is not loaded.
+                    match remaining_at_start(now_ms, fetched_ms) {
+                        Some(left) => {
+                            state.entries = Arc::new(entries);
+                            state.expires = Some(now + left);
+                        }
+                        None => state.expired = true,
+                    }
                 }
-                inner.attempts[i] = attempt;
-                // So that Disable then Enable within the hour of a saved
-                // attempt (this run or an earlier one) waits too. A time that
-                // cannot be placed counts as just now.
-                inner.last_fetch[i] = attempt.map(|a| {
-                    let ago = elapsed(now_ms, a.attempt_ms);
-                    now.checked_sub(ago).unwrap_or(now)
-                });
             }
             rebuild(&mut inner);
             info!("threat feeds are on (saved choice)");
+        } else if inner.reconsent_required {
+            info!("threat feeds are off: the list of feeds changed since the choice was saved");
         }
         Arc::new(Self {
             inner: Mutex::new(inner),
@@ -187,6 +225,8 @@ impl ThreatFeeds {
             switch: tokio::sync::Mutex::new(()),
             epoch: Arc::new(AtomicU64::new(0)),
             gate: Arc::new(Mutex::new(())),
+            #[cfg(test)]
+            park: Mutex::default(),
         })
     }
 
@@ -228,17 +268,16 @@ impl ThreatFeeds {
             last_seen_ms: now,
             count: 1,
             connection: ConnectionSummary {
-                // Attacker-influenced text: neutralized before it is kept.
-                process: sanitize_for_display(&row.process, 128),
-                process_path: row
-                    .process_path
-                    .as_deref()
-                    .map(|p| sanitize_for_display(p, 512)),
-                dst_ip: sanitize_for_display(&row.dst_ip, 64),
-                dst_host: sanitize_for_display(&row.dst_host, 253),
+                // Attacker-influenced text: control and look-alike characters
+                // out, capped, and NOT HTML-escaped (the GUI shows it as plain
+                // text, where `&amp;` would read as the literal text).
+                process: sanitize_plain(&row.process, 128),
+                process_path: row.process_path.as_deref().map(|p| sanitize_plain(p, 512)),
+                dst_ip: sanitize_plain(&row.dst_ip, 64),
+                dst_host: sanitize_plain(&row.dst_host, 253),
                 dst_port: row.dst_port,
-                protocol: sanitize_for_display(&row.protocol, 16),
-                action: row.action.as_deref().map(|a| sanitize_for_display(a, 16)),
+                protocol: sanitize_plain(&row.protocol, 16),
+                action: row.action.as_deref().map(|a| sanitize_plain(a, 16)),
             },
         });
     }
@@ -253,6 +292,7 @@ impl ThreatFeeds {
                 enabled: true,
                 consent_text_id: THREAT_FEEDS_CONSENT_TEXT_ID.to_owned(),
                 accepted_ms: (self.clock)(),
+                feeds_digest: current_digest(),
             };
             let gate = self.gate.clone();
             let saved = tokio::task::spawn_blocking(move || {
@@ -268,9 +308,9 @@ impl ThreatFeeds {
         {
             let mut inner = self.lock();
             inner.enabled = true;
+            inner.reconsent_required = false;
             self.epoch.fetch_add(1, Ordering::SeqCst);
             inner.feeds = FEEDS.iter().map(|_| FeedState::default()).collect();
-            inner.attempts = vec![None; FEEDS.len()];
             let now = Instant::now();
             let inner = &mut *inner;
             for (state, last) in inner.feeds.iter_mut().zip(&inner.last_fetch) {
@@ -291,9 +331,9 @@ impl ThreatFeeds {
         {
             let mut inner = self.lock();
             inner.enabled = false;
+            inner.reconsent_required = false;
             self.epoch.fetch_add(1, Ordering::SeqCst);
             inner.feeds = FEEDS.iter().map(|_| FeedState::default()).collect();
-            inner.attempts = vec![None; FEEDS.len()];
             inner.matcher = Arc::default();
             inner.ring.clear();
         }
@@ -319,6 +359,7 @@ impl ThreatFeeds {
     /// `None` while off.
     pub async fn tick(&self) -> Option<Instant> {
         let _pass = self.pass.lock().await;
+        self.drop_expired().await;
         for index in 0..FEEDS.len() {
             let due = {
                 let inner = self.lock();
@@ -333,11 +374,58 @@ impl ThreatFeeds {
                 self.refresh_one(index).await;
             }
         }
+        self.drop_expired().await;
         let inner = self.lock();
         if !inner.enabled {
             return None;
         }
-        inner.feeds.iter().filter_map(|f| f.next_try).min()
+        // The next fetch, or the next list to age out, whichever is first.
+        let fetch = inner.feeds.iter().filter_map(|f| f.next_try).min();
+        let expiry = inner.feeds.iter().filter_map(|f| f.expires).min();
+        fetch.into_iter().chain(expiry).min()
+    }
+
+    /// Drops every list past [`MAX_LIST_AGE`] and rebuilds the matcher without
+    /// it (filtering in `observe` instead would let an expired, more specific
+    /// entry shadow a live one).
+    async fn drop_expired(&self) {
+        let (epoch, input) = {
+            let mut inner = self.lock();
+            if !inner.enabled {
+                return;
+            }
+            let now = Instant::now();
+            let mut changed = false;
+            for state in &mut inner.feeds {
+                if state.expires.is_some_and(|at| at <= now) {
+                    state.expires = None;
+                    state.expired = true;
+                    state.entries = Arc::default();
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+            (self.epoch.load(Ordering::SeqCst), matcher_input(&inner))
+        };
+        self.swap_matcher(epoch, input).await;
+    }
+
+    /// Builds a matcher off the lock and swaps it in, unless the feature was
+    /// switched (off, or off and on) since `epoch`.
+    async fn swap_matcher(&self, epoch: u64, input: MatcherInput) {
+        // The sort of a big list runs off the lock and off the async thread;
+        // only the swap is under the lock.
+        let Ok(built) = tokio::task::spawn_blocking(move || build_matcher(&input)).await else {
+            return;
+        };
+        #[cfg(test)]
+        self.checkpoint(seam::Stage::BeforeSwap).await;
+        let mut inner = self.lock();
+        if inner.enabled && self.epoch.load(Ordering::SeqCst) == epoch {
+            inner.matcher = Arc::new(built);
+        }
     }
 
     async fn refresh_one(&self, index: usize) {
@@ -382,6 +470,8 @@ impl ThreatFeeds {
                     state.failures = 0;
                     state.error = None;
                     state.updated_ms = Some(now_ms);
+                    state.expires = Some(Instant::now() + MAX_LIST_AGE);
+                    state.expired = false;
                     state.next_try = Some(Instant::now() + jittered(REFRESH_INTERVAL));
                     state.entries = Arc::new(entries);
                     Some(state.entries.clone())
@@ -403,16 +493,11 @@ impl ThreatFeeds {
             (kept, inner.attempts.clone(), input)
         };
         if let Some(input) = matcher_input {
-            // The sort of a big list runs off the lock and off the async
-            // thread; only the swap is under the lock.
-            if let Ok(built) = tokio::task::spawn_blocking(move || build_matcher(&input)).await {
-                let mut inner = self.lock();
-                if inner.enabled && self.epoch.load(Ordering::SeqCst) == epoch {
-                    inner.matcher = Arc::new(built);
-                }
-            }
+            self.swap_matcher(epoch, input).await;
         }
         let list = kept.map(|entries| (feed.id, now_ms, entries));
+        #[cfg(test)]
+        self.checkpoint(seam::Stage::BeforePersist).await;
         self.persist(epoch, attempts, list).await;
     }
 
@@ -475,13 +560,33 @@ impl ThreatFeeds {
                     status: self.status(),
                 },
             ),
-            ClientMessage::ThreatFeedsEnable { request_id, .. } => (
+            ClientMessage::ThreatFeedsEnable {
                 request_id,
-                match self.enable().await {
-                    Ok(()) => ThreatFeedsOutcome::Status {
+                consent_text_id,
+                feeds_digest,
+            } => (
+                request_id,
+                // The decoder checks the id too; a caller that builds the
+                // message itself must not get past it.
+                if consent_text_id != THREAT_FEEDS_CONSENT_TEXT_ID {
+                    ThreatFeedsOutcome::InvalidRequest
+                } else if feeds_digest
+                    .as_ref()
+                    .is_some_and(|d| *d != current_digest())
+                {
+                    // The user agreed to a list this bridge no longer has:
+                    // nothing is enabled or saved; the reply carries the list
+                    // they have to be shown now.
+                    ThreatFeedsOutcome::ConsentStale {
                         status: self.status(),
-                    },
-                    Err(StateError) => ThreatFeedsOutcome::Failed,
+                    }
+                } else {
+                    match self.enable().await {
+                        Ok(()) => ThreatFeedsOutcome::Status {
+                            status: self.status(),
+                        },
+                        Err(StateError) => ThreatFeedsOutcome::Failed,
+                    }
                 },
             ),
             ClientMessage::ThreatFeedsDisable { request_id } => (
@@ -508,7 +613,7 @@ impl ThreatFeeds {
                 return ServerMessage::ThreatFeedsResult {
                     request_id: String::new(),
                     outcome: ThreatFeedsOutcome::InvalidRequest,
-                }
+                };
             }
         };
         ServerMessage::ThreatFeedsResult {
@@ -552,7 +657,11 @@ fn rebuild(inner: &mut Inner) {
 }
 
 fn status_of(inner: &Inner, persistent: bool) -> ThreatFeedsStatus {
+    let now = Instant::now();
     ThreatFeedsStatus {
+        feeds_digest: current_digest(),
+        reconsent_required: inner.reconsent_required,
+        max_list_age_secs: MAX_LIST_AGE.as_secs(),
         enabled: inner.enabled,
         persistent,
         consent_text_id: THREAT_FEEDS_CONSENT_TEXT_ID.to_owned(),
@@ -560,15 +669,24 @@ fn status_of(inner: &Inner, persistent: bool) -> ThreatFeedsStatus {
         feeds: FEEDS
             .iter()
             .zip(&inner.feeds)
-            .map(|(def, state)| ThreatFeedStatus {
-                id: def.id.to_owned(),
-                name: def.name.to_owned(),
-                url: def.url.to_owned(),
-                terms: def.terms.to_owned(),
-                last_updated_ms: state.updated_ms,
-                last_attempt_ms: state.attempt_ms,
-                entries: u32::try_from(state.entries.len()).unwrap_or(u32::MAX),
-                last_error: state.error.clone(),
+            .map(|(def, state)| {
+                // Past its age even if the next tick has not dropped it yet.
+                let expired = state.expired || state.expires.is_some_and(|at| at <= now);
+                ThreatFeedStatus {
+                    id: def.id.to_owned(),
+                    name: def.name.to_owned(),
+                    url: def.url.to_owned(),
+                    terms: def.terms.to_owned(),
+                    last_updated_ms: state.updated_ms,
+                    last_attempt_ms: state.attempt_ms,
+                    entries: if expired {
+                        0
+                    } else {
+                        u32::try_from(state.entries.len()).unwrap_or(u32::MAX)
+                    },
+                    last_error: state.error.clone(),
+                    expired,
+                }
             })
             .collect(),
     }

@@ -70,10 +70,15 @@ fn finding(ip: &str, entry: &str) -> Value {
     json!({"feedId":"f","matchedEntry":entry,"connection":{"dstIp":ip}})
 }
 
+/// The addresses of `findings`, as the page parses them once per reply.
+fn addresses(findings: &[&Value]) -> Vec<Option<IpAddr>> {
+    findings.iter().map(|f| finding_ip(f)).collect()
+}
+
 #[test]
 fn a_single_address_entry_offers_only_the_exact_deny() {
     let one = finding("203.0.113.9", "203.0.113.9");
-    let choices = choices(&one, std::slice::from_ref(&one));
+    let choices = choices(&one, &addresses(&[&one]));
     assert_eq!(choices["address"], "203.0.113.9");
     assert_eq!(choices["network"], "");
 }
@@ -83,7 +88,7 @@ fn a_range_entry_counts_addresses_and_findings_inside_it() {
     let a = finding("198.51.100.5", "198.51.100.0/24");
     let b = finding("198.51.100.200", "198.51.100.0/24");
     let c = finding("203.0.113.9", "203.0.113.0/28");
-    let out = choices(&a, &[a.clone(), b, c]);
+    let out = choices(&a, &addresses(&[&a, &b, &c]));
     assert_eq!(out["address"], "198.51.100.5");
     assert_eq!(out["network"], "198.51.100.0/24");
     assert_eq!(out["networkAddresses"], "256");
@@ -100,25 +105,27 @@ fn a_range_entry_counts_addresses_and_findings_inside_it() {
 #[test]
 fn address_counts_are_exact_for_v4_and_a_power_of_two_for_v6() {
     let big = finding("2001:db8::5", "2001:db8::/32");
-    let out = choices(&big, std::slice::from_ref(&big));
+    let out = choices(&big, &addresses(&[&big]));
     assert_eq!(out["networkAddresses"], "2^96");
     let v4 = finding("1.10.16.9", "1.10.16.0/20");
+    assert_eq!(choices(&v4, &addresses(&[&v4]))["networkAddresses"], "4096");
+    // Never overflows, even for the widest prefixes the bridge accepts.
+    let wide = finding("2001::1", "2001::/16");
     assert_eq!(
-        choices(&v4, std::slice::from_ref(&v4))["networkAddresses"],
-        "4096"
+        choices(&wide, &addresses(&[&wide]))["networkAddresses"],
+        "2^112"
     );
-    // Never overflows, even for the widest prefix the parser could be given.
-    let wide = finding("2001::1", "2000::/3");
+    let wide4 = finding("11.1.2.3", "11.0.0.0/8");
     assert_eq!(
-        choices(&wide, std::slice::from_ref(&wide))["networkAddresses"],
-        "2^125"
+        choices(&wide4, &addresses(&[&wide4]))["networkAddresses"],
+        "16777216"
     );
 }
 
 #[test]
 fn a_hostile_entry_or_address_offers_nothing() {
     let hostile = finding("<img src=x>", "<b>10.0.0.0/8</b>");
-    let out = choices(&hostile, std::slice::from_ref(&hostile));
+    let out = choices(&hostile, &addresses(&[&hostile]));
     assert_eq!(out["address"], "");
     assert_eq!(out["network"], "");
     assert_eq!(choices(&json!({}), &[])["address"], "");
@@ -166,4 +173,98 @@ fn clean_value_walks_every_string_and_applies_the_field_caps() {
     );
     assert_eq!(f["connection"]["dstPort"], 443);
     assert_eq!(value["other"].as_str().unwrap().chars().count(), 256);
+}
+
+#[test]
+fn clean_removes_every_look_alike_the_bridge_does() {
+    // U+2028/2029 break the line in a Qt label even as plain text; zero-width
+    // and other format characters hide or reorder text.
+    for c in [
+        '\u{2028}',
+        '\u{2029}',
+        '\u{200B}',
+        '\u{200C}',
+        '\u{200D}',
+        '\u{2060}',
+        '\u{FEFF}',
+        '\u{00AD}',
+        '\u{061C}',
+        '\u{202E}',
+        '\u{2066}',
+        '\u{E0041}',
+        '\u{FE0F}',
+        '\u{034F}',
+    ] {
+        assert_eq!(
+            clean(&format!("ev{c}il"), 50),
+            "evil",
+            "U+{:04X} must go",
+            c as u32
+        );
+    }
+    assert_eq!(clean("名前 é-.", 50), "名前 é-.");
+}
+
+#[test]
+fn a_range_must_be_one_the_bridge_would_have_listed() {
+    // Floors of the bridge (/8 for IPv4, /16 for IPv6) and non-public space.
+    for text in [
+        "0.0.0.0/0",
+        "1.0.0.0/1",
+        "8.0.0.0/7",
+        "10.0.0.0/8",
+        "10.1.0.0/16",
+        "127.0.0.0/8",
+        "192.168.0.0/16",
+        "172.16.0.0/12",
+        "100.64.0.0/10",
+        "169.254.0.0/16",
+        "224.0.0.0/4",
+        "192.0.0.0/24",
+        "198.18.0.0/15",
+        "2000::/15",
+        "fc00::/7",
+        "fe80::/10",
+        "ff00::/8",
+        "::/0",
+    ] {
+        assert!(draft_for(text, true).is_none(), "{text} must be refused");
+        let f = finding("203.0.113.9", text);
+        assert_eq!(
+            choices(&f, &addresses(&[&f]))["network"],
+            "",
+            "{text} must not be offered"
+        );
+    }
+    // What it keeps: the floors themselves and ordinary public ranges.
+    for text in ["11.0.0.0/8", "1.10.16.0/20", "2001:db8::/32", "2a00::/16"] {
+        assert!(draft_for(text, true).is_some(), "{text}");
+    }
+}
+
+#[test]
+fn choices_are_computed_once_per_reply_and_bounded_by_the_cap() {
+    let mut findings: Vec<Value> = (0..5000)
+        .map(|i| {
+            finding(
+                &format!("198.51.{}.{}", i / 250 % 200, i % 250 + 1),
+                "198.51.0.0/16",
+            )
+        })
+        .collect();
+    findings.push(json!("not an object"));
+    findings.insert(0, Value::Null);
+    attach_choices(&mut findings);
+    assert_eq!(findings.len(), 200, "the bridge's own cap, nothing more");
+    assert!(findings.iter().all(Value::is_object));
+    let first = &findings[0]["choices"];
+    assert_eq!(first["network"], "198.51.0.0/16");
+    // Counted among the findings kept, not among the 5000 that were sent.
+    assert_eq!(first["networkFindings"], 200);
+    assert_eq!(first["address"], findings[0]["connection"]["dstIp"]);
+    // A finding that brings its own `choices` does not keep it.
+    let mut hostile =
+        vec![json!({"choices": {"address": "evil"}, "connection": {"dstIp": "1.2.3.4"}})];
+    attach_choices(&mut hostile);
+    assert_eq!(hostile[0]["choices"]["address"], "1.2.3.4");
 }

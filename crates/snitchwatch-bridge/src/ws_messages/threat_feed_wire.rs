@@ -1,4 +1,5 @@
-//! Threat feed wire types (capability `threatFeedsV1`).
+//! Threat feed wire types (capabilities `threatFeedsV1` and
+//! `threatFeedsConsentV2`).
 //!
 //! Requests are decoded strictly, like history: known fields only, no
 //! duplicate keys, a valid request id, and the one consent text id. No URL is
@@ -25,6 +26,10 @@ pub struct ThreatFeedStatus {
     pub entries: u32,
     /// A fixed, user-facing reason; never a transport detail.
     pub last_error: Option<String>,
+    /// The list is older than `max_list_age_secs` and is no longer matched
+    /// (`threatFeedsConsentV2`; absent from an older bridge).
+    #[serde(default)]
+    pub expired: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +41,17 @@ pub struct ThreatFeedsStatus {
     pub consent_text_id: String,
     pub refresh_interval_secs: u64,
     pub feeds: Vec<ThreatFeedStatus>,
+    /// Digest of this bridge's feed list (`threat_feeds::consent`), which a
+    /// consent is bound to. Empty from an older bridge.
+    #[serde(default)]
+    pub feeds_digest: String,
+    /// A saved choice exists for a different feed list: nothing is fetched
+    /// until the user has seen this list and enabled again.
+    #[serde(default)]
+    pub reconsent_required: bool,
+    /// The oldest a list may be and still be used; 0 from an older bridge.
+    #[serde(default)]
+    pub max_list_age_secs: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +76,12 @@ pub enum ThreatFeedsOutcome {
         status: ThreatFeedsStatus,
         choice_saved_off: bool,
     },
+    /// The enable request named a feed list that is not this bridge's. Nothing
+    /// was enabled or saved; the status carries the list the user must now be
+    /// shown (`threatFeedsConsentV2`).
+    ConsentStale {
+        status: ThreatFeedsStatus,
+    },
     InvalidRequest,
     Unavailable,
     Failed,
@@ -81,6 +103,9 @@ enum RequestDto {
     Enable {
         request_id: String,
         consent_text_id: String,
+        /// Digest of the feed list the GUI rendered. Only sent on a session
+        /// that advertised `threatFeedsConsentV2`.
+        feeds_digest: Option<String>,
     },
     #[serde(rename = "threatFeedsDisable")]
     Disable { request_id: String },
@@ -117,10 +142,17 @@ pub(super) fn decode_fields(
         Ok(RequestDto::Enable {
             request_id,
             consent_text_id,
-        }) if valid_request_id(&request_id) && consent_text_id == THREAT_FEEDS_CONSENT_TEXT_ID => {
+            feeds_digest,
+        }) if valid_request_id(&request_id)
+            && consent_text_id == THREAT_FEEDS_CONSENT_TEXT_ID
+            && feeds_digest
+                .as_deref()
+                .is_none_or(crate::threat_feeds::consent::is_digest) =>
+        {
             Ok(Msg::ThreatFeedsEnable {
                 request_id,
                 consent_text_id,
+                feeds_digest,
             })
         }
         Ok(RequestDto::Disable { request_id }) if valid_request_id(&request_id) => {

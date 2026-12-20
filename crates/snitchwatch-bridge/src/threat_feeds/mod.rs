@@ -9,6 +9,8 @@
 //! never into the analysis export or diagnostics. Slice 1 only observes: no
 //! deny, no notification, no auto-block.
 
+pub mod consent;
+pub mod expiry;
 pub mod feeds;
 pub mod fetch;
 pub mod findings;
@@ -22,9 +24,13 @@ pub mod store;
 pub(crate) mod test_support;
 
 #[cfg(test)]
+mod consent_tests;
+#[cfg(test)]
 mod exclusion_tests;
 #[cfg(test)]
 mod findings_tests;
+#[cfg(test)]
+mod followup_tests;
 #[cfg(test)]
 mod matcher_tests;
 #[cfg(test)]

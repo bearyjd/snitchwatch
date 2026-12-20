@@ -100,6 +100,39 @@ Kirigami.ApplicationWindow {
                 root.need(root.find(page, "threatFeedsNotPersistent").visible, "not-persistent note missing");
                 root.need(!root.find(page, "threatFeedsEnable").visible, "enable offered without storage");
 
+                // A choice made for another list of feeds: off, and says why
+                // (outside the pinned consent text).
+                root.need(!root.find(page, "threatFeedsReconsent").visible, "reconsent note without a reason");
+                threatController.statusJson = JSON.stringify({enabled:false, persistent:true,
+                    reconsentRequired:true, feedsDigest:"d", maxListAgeSecs:259200,
+                    consentTextId:"threat-feeds-v1", refreshIntervalSecs:21600, feeds:[
+                    {id:"a", name:"Feed A", url:"https://a.example/list.txt", terms:"Terms A",
+                     entries:0, lastUpdatedMs:null, lastAttemptMs:null, lastError:null}]});
+                root.need(root.find(page, "threatFeedsReconsent").visible, "re-consent note missing");
+                root.need(root.find(page, "threatFeedsEnable").visible, "enable must be offered again");
+                root.need(root.count(page, "threatFeedsUrl") === 1, "the new list must be shown");
+
+                // An expired list says so, and is not "still in use".
+                threatController.statusJson = JSON.stringify({enabled:true, persistent:true,
+                    reconsentRequired:false, maxListAgeSecs:259200,
+                    consentTextId:"threat-feeds-v1", refreshIntervalSecs:21600, feeds:[
+                    {id:"a", name:"Feed A", url:"https://a.example/list.txt", terms:"Terms A",
+                     entries:0, expired:true, lastUpdatedMs:1700000000000, lastAttemptMs:1700000000000,
+                     lastError:"Couldn't download the list"},
+                    {id:"b", name:"Feed B", url:"https://b.example/drop.json", terms:"Terms B",
+                     entries:0, expired:false, lastUpdatedMs:1700000000000, lastAttemptMs:1700000000000,
+                     lastError:null}]});
+                root.need(!root.find(page, "threatFeedsReconsent").visible, "re-consent note while on");
+                const aged = [];
+                (function walk(item) {
+                    if (item.objectName === "threatFeedsFeedLine") aged.push(item.text);
+                    for (const child of item.children) walk(child);
+                })(page);
+                root.need(aged[0].indexOf("older than 3 days and is not being used") >= 0
+                    && aged[0].indexOf("still in use") < 0, "expired line: " + aged[0]);
+                root.need(aged[1].indexOf("0 entries") >= 0 && aged[1].indexOf("older than") < 0,
+                    "a valid empty list is not an error: " + aged[1]);
+
                 // On, nothing found yet.
                 const status = {enabled:true, persistent:true, consentTextId:"threat-feeds-v1",
                     refreshIntervalSecs:21600, feeds:[
@@ -137,7 +170,8 @@ Kirigami.ApplicationWindow {
                     feedName:"Feed A", matchedEntry:"203.0.113.77", listUpdatedMs:1700000000000,
                     firstSeenMs:1700000001000, lastSeenMs:1700000002000, count:2,
                     connection:{process:"curl", processPath:"/usr/bin/curl", dstIp:"203.0.113.77",
-                    dstHost:"<b>c2.example</b>", dstPort:443, protocol:"tcp", action:"allow"}}]});
+                    dstHost:"<b>c2.example</b>", dstPort:443, protocol:"tcp", action:"allow"},
+                    choices:{address:"203.0.113.77", network:"", networkText:""}}]});
                 root.need(root.count(page, "threatFeedsFinding") === 1, "finding not shown");
                 const card = root.find(page, "threatFeedsFinding");
                 const texts = [];
@@ -179,11 +213,16 @@ Kirigami.ApplicationWindow {
                 // A listed range: the exact address stays the default; the range
                 // says what it covers before it can be chosen.
                 const rangeFinding = function (id, ip, text) {
+                    // `choices` comes with the reply, worked out once in Rust.
                     return {id:id, feedId:"b", feedName:text, matchedEntry:"198.51.100.0/24",
                         listUpdatedMs:1700000000000, firstSeenMs:1700000001000,
                         lastSeenMs:1700000002000, count:1,
                         connection:{process:text, processPath:"", dstIp:ip, dstHost:"",
-                        dstPort:443, protocol:"tcp", action:""}};
+                        dstPort:443, protocol:"tcp", action:""},
+                        choices:{address:ip, network:"198.51.100.0/24", networkAddresses:"256",
+                        networkFindings:2, networkText:"198.51.100.0/24 covers 256 addresses. "
+                        + "2 of the findings listed here fall inside it. Nothing is blocked until "
+                        + "you save the rule in the editor."}};
                 };
                 const hostile = "<a href=\"file:///etc/passwd\">x</a><img src=\"http://x/\">";
                 threatController.findingsJson = JSON.stringify({cap:200, findings:[

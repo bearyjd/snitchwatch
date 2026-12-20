@@ -149,14 +149,69 @@ fn ndjson_does_not_treat_semicolons_or_hashes_as_comments() {
 }
 
 #[test]
-fn a_body_with_no_entries_is_garbage_not_an_empty_list() {
-    for body in [&b""[..], b"\n\n", b"# only comments\n", b"\r\n"] {
-        assert_eq!(parse(IpText, body), Err(ParseError::Empty));
+fn a_feed_with_only_comments_or_a_footer_is_a_valid_empty_list() {
+    // A real feed that has delisted everything still has its header comments
+    // or its metadata footer: that is an empty list, not a format error.
+    for body in [
+        &b"# only comments\n"[..],
+        b"# Feodo\r\n; none today\r\n",
+        b"# x\n\n",
+    ] {
+        assert_eq!(parse(IpText, body), Ok(vec![]), "{body:?}");
     }
     assert_eq!(
         parse(DropNdjson, b"{\"type\":\"metadata\",\"records\":0}\n"),
-        Err(ParseError::Empty)
+        Ok(vec![])
     );
+}
+
+#[test]
+fn a_zero_byte_or_blank_body_is_still_a_failed_transfer() {
+    for body in [&b""[..], b"\n\n", b"\r\n", b"   \n\t\n"] {
+        assert_eq!(parse(IpText, body), Err(ParseError::Empty), "{body:?}");
+        assert_eq!(parse(DropNdjson, body), Err(ParseError::Empty), "{body:?}");
+    }
+}
+
+#[test]
+fn ranges_reserved_by_iana_for_special_use_are_not_public() {
+    for bad in [
+        "192.0.0.0/24",
+        "192.0.0.170",
+        "198.18.0.0/15",
+        "198.19.255.255",
+        "198.18.0.0/16",
+    ] {
+        assert_eq!(
+            parse(IpText, format!("50.16.16.211\n{bad}\n").as_bytes()),
+            Err(ParseError::BadLine { line: 2 }),
+            "{bad} must be rejected"
+        );
+    }
+    // Their neighbours are ordinary.
+    assert!(parse(IpText, b"192.0.1.0/24\n198.17.0.0/16\n198.20.0.0/16\n").is_ok());
+}
+
+#[test]
+fn public_entry_is_the_one_check_the_gui_shares() {
+    use super::parse::public_entry;
+    assert_eq!(public_entry("1.10.16.0/20"), Some(cidr("1.10.16.0/20")));
+    assert_eq!(public_entry("50.16.16.211"), Some(cidr("50.16.16.211")));
+    for bad in [
+        "10.0.0.0/8",
+        "1.0.0.0/7",
+        "0.0.0.0/0",
+        "2000::/15",
+        "fd00::/8",
+        "192.0.0.0/24",
+        "198.18.0.0/15",
+        "1.2.3.4/24",
+        "1.2.3.0/033",
+        "garbage",
+        "",
+    ] {
+        assert_eq!(public_entry(bad), None, "{bad}");
+    }
 }
 
 #[test]

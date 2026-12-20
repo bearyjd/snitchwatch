@@ -113,3 +113,36 @@ fn len_counts_distinct_entries() {
     let m = build(&[(0, &["1.2.3.4", "5.6.7.0/24"]), (1, &["1.2.3.4"])]);
     assert_eq!(m.len(), 3);
 }
+
+#[test]
+fn nat64_and_6to4_addresses_are_looked_up_as_their_embedded_ipv4() {
+    let m = build(&[(0, &["50.16.16.211", "1.10.16.0/20"])]);
+    // 64:ff9b::/96 carries the IPv4 in the low 32 bits.
+    let hit = m.lookup_str("64:ff9b::3210:10d3").unwrap();
+    assert_eq!(hit.entry, c("50.16.16.211"));
+    assert_eq!(m.lookup_str("64:ff9b::10.20.30.40"), None);
+    assert!(m.lookup_str("64:ff9b::10a:1405").is_some());
+    // 2002::/16 carries it in bits 16..48.
+    let hit = m.lookup_str("2002:3210:10d3::1").unwrap();
+    assert_eq!(hit.entry, c("50.16.16.211"));
+    assert_eq!(m.lookup_str("2002:0a14:1e28::1"), None);
+    // Other v6 addresses next to those prefixes are not rewritten.
+    assert_eq!(m.lookup_str("64:ff9c::3210:10d3"), None);
+    assert_eq!(m.lookup_str("2003:3210:10d3::1"), None);
+    // A longer NAT64 prefix (RFC 6052) is a different network: not rewritten.
+    assert_eq!(m.lookup_str("64:ff9b:1::3210:10d3"), None);
+}
+
+#[test]
+fn a_6to4_or_nat64_address_a_v6_entry_names_still_matches() {
+    // Normalisation must not hide an IPv6 entry the list really has.
+    let m = build(&[(0, &["2002:c633:6400::/48", "64:ff9b::/96"])]);
+    assert!(m.lookup_str("2002:c633:6400::1").is_some());
+    assert!(m.lookup_str("64:ff9b::1.2.3.4").is_some());
+    // The embedded IPv4 is still tried first.
+    let m = build(&[(0, &["198.51.100.0/24", "2002::/16"])]);
+    assert_eq!(
+        m.lookup_str("2002:c633:6407::1").unwrap().entry,
+        c("198.51.100.0/24")
+    );
+}

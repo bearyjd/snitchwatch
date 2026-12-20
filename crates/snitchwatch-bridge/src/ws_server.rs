@@ -296,6 +296,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
     }
     if threat_feeds.is_some() {
         capabilities.push(crate::bridge_capabilities::THREAT_FEEDS_V1.to_owned());
+        capabilities.push(crate::bridge_capabilities::THREAT_FEEDS_CONSENT_V2.to_owned());
     }
     let authenticated = ServerMessage::Authenticated { capabilities };
     if !send_frame(
