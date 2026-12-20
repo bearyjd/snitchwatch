@@ -40,14 +40,22 @@ fn url_rules(s: &mut Scan, r: &Range<usize>) -> Result<(), RedactError> {
         .map(|p| r.start + p);
     s.tick(r.len())?;
     let mut i = r.start;
-    while i + 3 <= r.end {
-        let scheme_before = i > r.start
+    while i + 2 <= r.end {
+        let scheme = i + 3 <= r.end
+            && &b[i..i + 3] == b"://"
+            && i > r.start
             && (b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'+' | b'-' | b'.'));
-        if &b[i..i + 3] != b"://" || !scheme_before {
+        // A scheme-relative `//user:pass@host` at the start of a word or value.
+        let relative =
+            &b[i..i + 2] == b"//" && (i == r.start || matches!(b[i - 1], b'=' | b'\'' | b'"'));
+        let auth = if scheme {
+            i + 3
+        } else if relative {
+            i + 2
+        } else {
             i += 1;
             continue;
-        }
-        let auth = i + 3;
+        };
         let mut end = auth;
         while end < r.end && !matches!(b[end], b'/' | b'?' | b'#' | b'"') && !is_ws(b[end]) {
             end += 1;
@@ -63,7 +71,7 @@ fn url_rules(s: &mut Scan, r: &Range<usize>) -> Result<(), RedactError> {
             s.secret(auth, at);
             end = at;
         }
-        i = end.max(i + 3);
+        i = end.max(auth);
     }
     let Some(q) = b[r.clone()].iter().position(|&c| c == b'?' || c == b'#') else {
         return Ok(());
@@ -101,14 +109,75 @@ fn has_password_colon(b: &[u8], auth: usize, end: usize) -> bool {
         .is_some_and(|p| !b[from + p + 1..end].iter().all(u8::is_ascii_digit))
 }
 
+/// Bytes that wrap a word when an argv is written out as a list or a call:
+/// brackets, braces, parentheses, commas, quotes and the backslash of an
+/// escaped quote.
+fn is_wrapper(c: char) -> bool {
+    matches!(
+        c,
+        '[' | ']' | '(' | ')' | '{' | '}' | ',' | '\\' | '\'' | '"'
+    )
+}
+
 /// Stage 5, separated form: `--name value` and `-name value` (a dash and two or
-/// more name characters) hide the next word whole, quotes included.
+/// more name characters) hide the next word whole, quotes included. The flag
+/// may be wrapped (`["--password", "x"]`, `cmd=[--token x]`) and so may the
+/// value; the closing wrappers of the value stay.
 fn separated_flag(s: &mut Scan, flag: &Range<usize>, next: &Range<usize>) {
-    // In the plain split a quote can stay attached to the flag word.
-    let t = s.text[flag.clone()].trim_matches(['\'', '"']);
-    if t.starts_with('-') && t.len() > 2 && t.bytes().all(is_name_byte) && is_sensitive_name(t) {
-        s.secret(next.start, next.end);
+    let t = s.text[flag.clone()].trim_matches(is_wrapper);
+    // The flag is the run of name bytes at the end of the word: `cmd=[--token`.
+    let from = t
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !(c.is_ascii() && is_name_byte(c as u8)))
+        .map_or(0, |(p, c)| p + c.len_utf8());
+    let name = &t[from..];
+    if name.starts_with('-') && name.len() > 2 && is_sensitive_name(name) {
+        let value = &s.text[next.clone()];
+        let b = s.bytes;
+        let hide_to = if matches!(b[next.start], b'\'' | b'"') {
+            // A quoted value is hidden whole, whatever follows its quote.
+            next.end
+        } else {
+            // Closing wrappers stay visible (`hunter2)`, `hunter2]`).
+            let trail = value.len() - value.trim_end_matches(is_wrapper).len();
+            if trail >= value.len() {
+                next.end
+            } else {
+                next.end - trail
+            }
+        };
+        s.secret(next.start, hide_to);
     }
+}
+
+/// Words split on whitespace and on `,`, for the separated flag only: a list
+/// written without spaces (`["--password","x"]`) puts the flag and its value in
+/// one plain word.
+pub(super) fn scan_listed_flags(s: &mut Scan) -> Result<(), RedactError> {
+    let text = s.text;
+    if !text.contains(',') {
+        return Ok(());
+    }
+    s.tick(text.len())?;
+    let mut words = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, &c) in text.as_bytes().iter().enumerate() {
+        if is_ws(c) || c == b',' {
+            if let Some(st) = start.take() {
+                words.push(st..i);
+            }
+        } else {
+            start.get_or_insert(i);
+        }
+    }
+    if let Some(st) = start {
+        words.push(st..text.len());
+    }
+    for pair in words.windows(2) {
+        separated_flag(s, &pair[0], &pair[1]);
+    }
+    Ok(())
 }
 
 /// Stage 7 and the form-body rule of stage 8: `name=value` pairs anywhere in a
@@ -132,7 +201,18 @@ fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactE
             j += 1;
         }
         s.tick(j - i)?;
-        if j < r.end && b[j] == b'=' && is_sensitive_encoded(&s.text[i..j]) {
+        // `password[]=x`, `token[0]=x`: a bracket suffix does not change the name.
+        let name_end = j;
+        if j < r.end && b[j] == b'[' {
+            let reach = r.end.min(j + MAX_INDEX_BYTES + 2);
+            s.tick(reach - j)?;
+            if let Some(close) = b[j..reach].iter().position(|&c| c == b']') {
+                if b[j + 1..j + close].iter().all(|&c| is_pct_name_byte(c)) {
+                    j += close + 1;
+                }
+            }
+        }
+        if j < r.end && b[j] == b'=' && is_sensitive_encoded(&s.text[i..name_end]) {
             let flag = b[i] == b'-';
             // `name=>value` (Ruby, Perl, PHP) is one separator.
             let v = if b.get(j + 1) == Some(&b'>') && j + 1 < r.end {
@@ -152,6 +232,9 @@ fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactE
     }
     Ok(())
 }
+
+/// Longest `[...]` suffix of a field name that is looked through.
+const MAX_INDEX_BYTES: usize = 64;
 
 fn name_boundary(b: &[u8], start: usize, i: usize) -> bool {
     // Any byte that cannot continue a name starts one (`$password=`,
@@ -176,9 +259,6 @@ fn value_end(b: &[u8], v: usize, end: usize, form: bool, list: bool, flag: bool)
     if flag {
         return end;
     }
-    if matches!(b[v], b'\'' | b'"') {
-        return quoted_end(b, v, end);
-    }
     // An ODBC braced value (`PWD={a;b}`) runs to its closing brace.
     if b[v] == b'{' {
         return b[v..end]
@@ -186,14 +266,26 @@ fn value_end(b: &[u8], v: usize, end: usize, form: bool, list: bool, flag: bool)
             .position(|&c| c == b'}')
             .map_or(end, |p| v + p + 1);
     }
+    // Quoted runs, escapes and plain bytes can follow each other
+    // (`'blue'violet`, `my\ secret`): the value ends at whitespace or `;`
+    // outside all of them.
     let mut j = v;
-    while j < end
-        && !is_ws(b[j])
-        && b[j] != b';'
-        && !(form && b[j] == b'&')
-        && !(list && b[j] == b',')
-    {
-        j += 1;
+    while j < end {
+        match b[j] {
+            b'\\' => j = (j + 2).min(end),
+            b'\'' | b'"' => {
+                j = quoted_end(b, j, end);
+                // A closing quote followed by a delimiter ends the value
+                // (`{password: "x", a: 1}`).
+                if b.get(j)
+                    .is_some_and(|c| matches!(c, b',' | b'}' | b']' | b')'))
+                {
+                    break;
+                }
+            }
+            c if is_ws(c) || c == b';' || (form && c == b'&') || (list && c == b',') => break,
+            _ => j += 1,
+        }
     }
     j
 }

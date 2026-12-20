@@ -140,3 +140,26 @@ JSON keys with spaces; `token[]=` query keys; whole-component shape rule
 (`/root+x`, `/home/a+b`); `/usr/bin://home/x` is a path list; `scheme://token:pw@`
 is not a header; owner-home matching is charged. Findings still open (LOW, or
 not worth the code) are in `KNOWN_MISSES`.
+
+## Review round 3 (PR #493)
+
+Fixed, each with a failing-first row in `redact/review3_tests.rs`:
+
+- HIGH: an argv written out as a list (`["--password", "x"]`, `cmd=[--token x]`,
+  `(--password x)`) now hides the value. The separated flag is the last name run of
+  its word after trimming wrappers, the value keeps its closing wrappers, and a
+  second word list that also splits on `,` covers `["--password","x"]`.
+- Cheap MEDIUM/LOW: escaped spaces and quote runs inside an assignment value,
+  `password[]=` and `token[0]=` field names, scheme-relative `//user:pass@host`,
+  other users' homes after `..` or under ostree `/var/home`, a path after `&&`, the
+  owner-home cap applied before trimming, the redactor/store path caps tied by a test
+  in the history module.
+- Mutation checks run on every new guard (see the PR comment). The M2 backslash
+  trigger in `redact_with_limit` is now redundant for flag rows (the flag is found as
+  the last name run of a merged word); the rows stay as a pin.
+
+Left as known misses (added to `KNOWN_MISSES` where they still miss): `;` ending an
+unquoted value, ODBC braced values with spaces, `&` in header names, multi-line
+arrays/objects, JSON keys with escaped quotes or long keys, surrogate-pair keys,
+`/home/+private` with no owner home, ANSI `ESC[=h` eating a letter (it is a valid
+terminal sequence).

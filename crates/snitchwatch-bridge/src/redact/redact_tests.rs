@@ -554,6 +554,14 @@ const KNOWN_MISSES: &[(&str, &str)] = &[
     // A zero-width character is deleted so `--pass\u200bword` reads as the
     // flag; the price is that it also joins `a` and `key`.
     ("a\u{200b}key=S3cretZW", "S3cretZW"),
+    // Review round 3, kept as known misses (listed in the PR comment).
+    ("password=alpha;S3cretSC", "S3cretSC"),
+    ("PWD={blue S3cretOD};Server=db", "S3cretOD"),
+    ("X-Token&Check: S3cretHD", "S3cretHD"),
+    ("{\"password\":[\"a\",\n\"S3cretML\"]}", "S3cretML"),
+    ("{\"password\\\"hint\":\"S3cretEK\"}", "S3cretEK"),
+    ("{\"x\\ud83d\\udd11key\":\"S3cretSP\"}", "S3cretSP"),
+    ("/home/+private/docs", "private"),
 ];
 
 #[test]

@@ -22,11 +22,13 @@ const OTHER: &str = "/home/[user]";
 /// whitespace other than a plain space, no quotes, and at most
 /// [`MAX_PATH_CHARS`]. A trailing `/` is ignored.
 pub(super) fn usable_owner_home(home: Option<&str>) -> Option<&str> {
-    let home = home?.trim_end_matches('/');
-    // Reject by byte length first: a character is at most 4 bytes.
-    if home.len() > MAX_PATH_CHARS * 4 {
+    let raw = home?;
+    // Reject by byte length first: a character is at most 4 bytes. The caps
+    // apply to the value as given, before a trailing `/` run is trimmed.
+    if raw.len() > MAX_PATH_CHARS * 4 || raw.chars().count() > MAX_PATH_CHARS {
         return None;
     }
+    let home = raw.trim_end_matches('/');
     let ok_char = |c: char| {
         !c.is_control()
             && !is_display_hazard(c)
@@ -80,6 +82,7 @@ fn path_start(b: &[u8], i: usize) -> bool {
             | b'<'
             | b'>'
             | b'|'
+            | b'&'
     ) {
         return true;
     }
@@ -128,7 +131,19 @@ pub(super) fn scan(s: &mut Scan, owner_home: Option<&str>) -> Result<(), RedactE
         .collect();
     let mut work = 0;
     for i in 0..n {
-        if b[i] != b'/' || !path_start(b, i) {
+        if b[i] != b'/' {
+            continue;
+        }
+        if !path_start(b, i) {
+            // Inside a longer path only the shapes that cannot be a plain
+            // directory name count: after a `..` component, and the ostree
+            // `/var/home` and `/var/roothome` spellings.
+            if inside_path_home(b, i) {
+                if let Some(end) = shape_end(b, i) {
+                    s.mark(i, end, Kind::Home(OTHER));
+                }
+            }
+            s.tick(1)?;
             continue;
         }
         if let Some(end) = homes
@@ -143,6 +158,14 @@ pub(super) fn scan(s: &mut Scan, owner_home: Option<&str>) -> Result<(), RedactE
         s.tick(std::mem::take(&mut work))?;
     }
     Ok(())
+}
+
+/// A `/` inside a path that starts another account's home: right after a `..`
+/// component (`/usr/lib/../../home/bob`) or at `/var/home/` or `/var/roothome`
+/// (`/sysroot/ostree/deploy/default/var/home/bob`).
+fn inside_path_home(b: &[u8], i: usize) -> bool {
+    let dotdot = b[..i].ends_with(b"..") && (i == 2 || !is_user_byte(b[i - 3]));
+    dotdot || b[i..].starts_with(b"/var/home/") || b[i..].starts_with(b"/var/roothome")
 }
 
 /// Step over the separators at `pos`: repeated `/` and `.` components
