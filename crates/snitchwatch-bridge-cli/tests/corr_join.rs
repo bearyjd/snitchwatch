@@ -247,7 +247,7 @@ async fn a_rule_change_is_followed_from_its_request_id_to_the_daemons_notificati
     assert_eq!(replies[0]["fields"]["notif"], received.id);
     assert_eq!(replies[0]["fields"]["ok"], true);
     assert_eq!(replies[0]["fields"]["conn"], fields["conn"]);
-    assert!(replies[0]["fields"]["elapsed_ms"].is_u64());
+    assert!(replies[0]["fields"]["elapsedMs"].is_u64());
 }
 
 #[tokio::test]
