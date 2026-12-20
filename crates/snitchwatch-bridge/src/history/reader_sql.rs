@@ -391,7 +391,6 @@ pub(super) fn events_sql_ranged(seek: Seek, cap: usize, ranged: bool) -> String 
 /// table through the `events_ts` range (not the `history_events` view, whose
 /// duplicate lookup the match does not need). The seek's parameters come
 /// first, then the filter's.
-#[allow(dead_code)] // H03-1b runs it
 pub(super) fn window_statement(
     seek: Seek,
     after: (i64, i64),
@@ -422,7 +421,6 @@ pub(super) fn window_statement(
 /// The filtered page's second statement: the full rows of the matched ids,
 /// from the view, in page order. An id evicted since the window statement is
 /// simply absent. The caller bounds `ids` (at most the page limit plus one).
-#[allow(dead_code)] // H03-1b runs it
 pub(super) fn fetch_statement(cap: usize, ids: &[i64]) -> Statement {
     let marks: Vec<String> = (1..=ids.len()).map(|n| format!("?{n}")).collect();
     Statement {
@@ -504,6 +502,103 @@ pub(super) fn events_chunk(
         }
     }
     chunk
+}
+
+/// One row a window statement stepped: its key, and whether the filter matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stepped {
+    pub ts_ms: i64,
+    pub id: i64,
+    pub matched: bool,
+}
+
+/// What a filtered read's window statements stepped, in `(ts_ms, id)` order,
+/// and why they ended early, if they did. Rows are pushed as they are
+/// stepped, so an interruption keeps every row before it.
+pub(super) struct Window {
+    pub rows: Vec<Stepped>,
+    pub stop: Option<Stop>,
+}
+
+fn run_window(
+    conn: &Connection,
+    ctl: &Control,
+    seek: Seek,
+    after: (i64, i64),
+    n: usize,
+    scope: &Scope,
+    window: &mut Window,
+) -> Result<(), rusqlite::Error> {
+    let st = window_statement(seek, after, n, scope);
+    let mut stmt = conn.prepare(&st.sql)?;
+    ctl.begin_statement();
+    let mut rows = stmt.query(rusqlite::params_from_iter(st.params.iter()))?;
+    while let Some(row) = rows.next()? {
+        window.rows.push(Stepped {
+            ts_ms: row.get(0)?,
+            id: row.get(1)?,
+            // The expression is NULL for a NULL column: not a match.
+            matched: row.get::<_, Option<i64>>(2)? == Some(1),
+        });
+    }
+    Ok(())
+}
+
+/// Up to `n` index entries older than `after`, as [`events_chunk`] reads
+/// events: the ties at its instant, then earlier instants, each its own
+/// statement.
+pub(super) fn window_chunk(
+    conn: &Connection,
+    ctl: &Control,
+    after: Option<(i64, i64)>,
+    n: usize,
+    scope: &Scope,
+) -> Window {
+    let mut window = Window {
+        rows: Vec::new(),
+        stop: None,
+    };
+    let steps: &[Seek] = if after.is_some() {
+        &[Seek::Ties, Seek::Older]
+    } else {
+        &[Seek::Head]
+    };
+    for seek in steps {
+        let want = n - window.rows.len();
+        if want == 0 || ctl.cancelled() {
+            break;
+        }
+        let after = after.unwrap_or((0, 0));
+        if let Err(e) = run_window(conn, ctl, *seek, after, want, scope, &mut window) {
+            window.stop = Some(ctl.stop_for(&e));
+            break;
+        }
+        if !conn.is_autocommit() {
+            window.stop = Some(Stop::Fail {
+                reason: "a read transaction was left open".into(),
+                retry: false,
+            });
+            break;
+        }
+    }
+    window
+}
+
+/// The full rows of the matched `ids`, newest first. An id that is gone (an
+/// eviction since the window statement) is simply absent. A cut loses the
+/// whole statement: its rows are sorted, so none is delivered early.
+pub(super) fn fetch_events(
+    conn: &Connection,
+    ctl: &Control,
+    cap: usize,
+    ids: &[i64],
+) -> Result<Vec<EventView>, Stop> {
+    run(conn, ctl, || {
+        let st = fetch_statement(cap, ids);
+        let mut stmt = conn.prepare(&st.sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(st.params.iter()), event_from_row)?;
+        rows.collect()
+    })
 }
 
 fn finish_statement<T>(

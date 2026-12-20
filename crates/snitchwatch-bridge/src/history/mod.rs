@@ -49,7 +49,7 @@ mod reader_coverage_tests;
 mod reader_cut_tests;
 #[cfg(test)]
 mod reader_evidence_tests;
-#[allow(dead_code)] // H03-1b wires it into the reader step
+#[allow(dead_code)] // H03-2 builds a Scope from the wire
 mod reader_filter;
 #[cfg(test)]
 mod reader_filter_sql_tests;
@@ -59,6 +59,12 @@ mod reader_filter_tests;
 mod reader_fit_tests;
 #[cfg(test)]
 mod reader_fixture;
+#[cfg(test)]
+mod reader_frontier_cost_tests;
+#[cfg(test)]
+mod reader_frontier_prop_tests;
+#[cfg(test)]
+mod reader_frontier_tests;
 #[cfg(test)]
 mod reader_limits_tests;
 #[cfg(test)]

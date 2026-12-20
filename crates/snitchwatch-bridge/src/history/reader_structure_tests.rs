@@ -2,10 +2,11 @@
 //! statement that changes data, and nothing in them is compiled only for
 //! tests. A structural proof, beside the behavioural ones.
 
-const SOURCES: [(&str, &str); 7] = [
+const SOURCES: [(&str, &str); 8] = [
     ("reader.rs", include_str!("reader.rs")),
     ("reader_evidence.rs", include_str!("reader_evidence.rs")),
     ("reader_filter.rs", include_str!("reader_filter.rs")),
+    ("reader_frontier.rs", include_str!("reader_frontier.rs")),
     ("reader_open.rs", include_str!("reader_open.rs")),
     ("reader_page.rs", include_str!("reader_page.rs")),
     ("reader_size.rs", include_str!("reader_size.rs")),

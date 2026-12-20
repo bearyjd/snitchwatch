@@ -35,6 +35,11 @@ use super::{load_state_read_only, Location, State};
 mod evidence;
 pub use evidence::{read_evidence, RuleComparison, RuleEvidence};
 
+#[path = "reader_frontier.rs"]
+mod frontier;
+pub use frontier::ScanView;
+pub(super) use frontier::{Scan, Scoped};
+
 /// The safety bounds (D8). Constants, not settings (Decision 6): a struct
 /// whose `Default` is production, so a test can shrink a budget without a
 /// test-only branch in the read path.
@@ -199,6 +204,10 @@ pub enum End {
     RetentionFloor,
     /// The oldest recorded event; nothing older was ever recorded.
     OldestRecorded,
+    /// A request with a time range examined everything down to the range's
+    /// start (H03). Sent on the last page of a ranged read only; a read with
+    /// no range never ends this way.
+    RangeStart,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -218,6 +227,10 @@ pub struct Page {
     pub next_cursor: Option<Cursor>,
     pub summary: SummaryView,
     pub bytes: usize,
+    /// What a filtered or ranged read examined; absent (and not serialised)
+    /// on every other page, which is byte for byte what it always was.
+    #[serde(flatten)]
+    pub scan: Option<ScanView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -279,6 +292,10 @@ pub enum Outcome {
     /// delivered (G1).
     Superseded,
     Cancelled,
+    /// The cursor does not belong to this request: another filter's, one with
+    /// no filter binding on a filtered request, a binding on an unfiltered
+    /// one, or a position outside the range.
+    InvalidRequest,
 }
 
 /// One read, in stages: [`Self::open`], [`Self::load_events`],
@@ -287,6 +304,8 @@ pub enum Outcome {
 /// commit) between two of them without a hook in the read path.
 pub struct Read<'a> {
     request: Request,
+    /// A filter or range, when the read has one ([`read_page_scoped`]).
+    scoped: Option<Scoped>,
     ctx: &'a Context<'a>,
     generation: u64,
     conn: rusqlite::Connection,
@@ -303,6 +322,10 @@ struct Collect {
     statements: usize,
     scanned: usize,
     bytes: usize,
+    /// A filtered run: `after` is the scan frontier, set by the filtered step
+    /// and never by [`Read::take_rows`].
+    filtered: bool,
+    scan: frontier::Run,
 }
 
 impl Context<'_> {
@@ -397,6 +420,16 @@ impl<'a> Read<'a> {
     /// anything that is not the history database; then holds a read-only
     /// connection and no lock.
     pub fn open(request: &Request, ctx: &'a Context<'a>) -> Result<Self, Outcome> {
+        Self::open_scoped(request, None, ctx)
+    }
+
+    /// [`Self::open`] for a read that may carry a filter and a range.
+    pub(super) fn open_scoped(
+        request: &Request,
+        scoped: Option<Scoped>,
+        ctx: &'a Context<'a>,
+    ) -> Result<Self, Outcome> {
+        frontier::admit(request, scoped.as_ref())?;
         let generation = ctx.generation.current();
         if request.cursor.is_some_and(|c| c.generation != generation) {
             return Err(Outcome::StaleGeneration);
@@ -431,6 +464,7 @@ impl<'a> Read<'a> {
         let hi_ms = request.cursor.map_or(ctx.now_ms, |c| c.ts_ms);
         Ok(Self {
             request: *request,
+            scoped,
             ctx,
             generation,
             conn,
@@ -446,6 +480,9 @@ impl<'a> Read<'a> {
     /// Up to a page of events, newest first, as short statements.
     pub fn load_events(&mut self) -> Result<(), Outcome> {
         self.check()?;
+        if self.scoped.as_ref().is_some_and(Scoped::is_filtered) {
+            return self.load_filtered();
+        }
         let limit = self
             .request
             .limit
@@ -534,7 +571,9 @@ impl<'a> Read<'a> {
             if run.bytes > room {
                 return Ok(false);
             }
-            run.after = Some((row.ts_ms, row.id));
+            if !run.filtered {
+                run.after = Some((row.ts_ms, row.id));
+            }
             run.rows.push(row);
         }
         Ok(true)
@@ -569,7 +608,9 @@ impl<'a> Read<'a> {
         }
         match read_ledger(&self.conn, &self.control, loaded) {
             Ok(()) => {}
-            Err(Stop::Statement | Stop::Deadline) if !loaded.events.is_empty() => {
+            Err(Stop::Statement | Stop::Deadline)
+                if !loaded.events.is_empty() || loaded.scan_moved(self.request.cursor) =>
+            {
                 loaded.ledger_unknown = true;
                 loaded.partial = Some(Partial::Time);
                 loaded.more = true;
@@ -650,7 +691,18 @@ fn read_ledger(
 }
 
 pub fn read_page(request: &Request, ctx: &Context<'_>) -> Outcome {
-    let mut read = match Read::open(request, ctx) {
+    read_scoped(request, None, ctx)
+}
+
+/// [`read_page`] with a filter and a time range (H03-1b). Nothing outside the
+/// tests calls it before the wire does (H03-2).
+#[allow(dead_code)]
+pub(super) fn read_page_scoped(request: &Request, scoped: Scoped, ctx: &Context<'_>) -> Outcome {
+    read_scoped(request, Some(scoped), ctx)
+}
+
+fn read_scoped(request: &Request, scoped: Option<Scoped>, ctx: &Context<'_>) -> Outcome {
+    let mut read = match Read::open_scoped(request, scoped, ctx) {
         Ok(read) => read,
         Err(outcome) => return outcome,
     };
