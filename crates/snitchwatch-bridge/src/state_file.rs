@@ -163,7 +163,7 @@ pub(crate) fn check_facts(facts: &Facts, euid: u32, max_bytes: u64) -> io::Resul
     Ok(())
 }
 
-fn effective_uid() -> u32 {
+pub(crate) fn effective_uid() -> u32 {
     // SAFETY: geteuid takes no arguments, touches no memory and always
     // succeeds.
     unsafe { libc::geteuid() }
