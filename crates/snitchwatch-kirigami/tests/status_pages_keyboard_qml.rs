@@ -99,7 +99,7 @@ const ITINERARIES: &[(&str, &str)] = &[
     ),
     (
         "DIAGNOSTICS",
-        r#"["Download optional DB-IP City Lite…", "Download DB-IP Country Lite…", "MaxMind downloads…", "Import Country database…", "Import optional City database…", "Launch at login", "Online research (RDAP) in decision dialog", "Allow remembers for: Forever", "New connections: Ask me (alerts)", "Check again", "Refresh", "Crash log", "Start here"]"#,
+        r#"["Download optional DB-IP City Lite…", "Download DB-IP Country Lite…", "MaxMind downloads…", "Import Country database…", "Import optional City database…", "Launch at login", "Online research (RDAP) in decision dialog", "Enable browser research with Hurricane Electric", "Enable browser research with AbuseIPDB", "Enable browser research with rdap.org (intermediary)", "Custom research provider ID", "Custom research provider name", "Custom research provider HTTPS URL template", "Allow remembers for: Forever", "New connections: Ask me (alerts)", "Check again", "Refresh", "Crash log", "Start here"]"#,
     ),
     (
         "GEO_SETUP",

@@ -302,16 +302,24 @@ fn the_new_components_and_swapped_sites_are_big_rounded_and_show_a_focus_ring() 
     // The visuals (box, tick, chevron, surface) are role-less: no extra stop.
     assert_eq!(v["fixtureTabStops"], 6, "extra Tab stops: {line}");
 
-    // Diagnostics (with no controller): 5 geo buttons, 2 switches, 2 selectors,
-    // Check again, Refresh. Daemon Health / Deny status need a live model, so
-    // their two swapped buttons are covered by the source guard below and by
-    // the drawer keyboard probe.
+    // Diagnostics (with no controller): 5 geo buttons, 2 existing switches,
+    // 3 browser-provider switches, Add provider, 2 selectors, Check again,
+    // Refresh. Daemon Health / Deny status need a live model, so their two
+    // swapped buttons are covered by the source guard and drawer keyboard probe.
     let diagnostics = v["pages"][0].as_array().unwrap();
-    assert_eq!(diagnostics.len(), 11, "Diagnostics controls: {line}");
+    assert_eq!(diagnostics.len(), 15, "Diagnostics controls: {line}");
     for c in diagnostics {
         assert_hit(c, &line);
     }
-    for name in ["Check again", "Refresh", "Allow remembers for: Once"] {
+    for name in [
+        "Check again",
+        "Refresh",
+        "Allow remembers for: Once",
+        "Enable browser research with Hurricane Electric",
+        "Enable browser research with AbuseIPDB",
+        "Enable browser research with rdap.org (intermediary)",
+        "Add custom research provider",
+    ] {
         assert!(
             diagnostics.iter().any(|c| c["name"] == name),
             "{name} missing: {line}"

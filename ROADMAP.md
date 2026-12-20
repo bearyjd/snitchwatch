@@ -1,6 +1,7 @@
 # Snitchwatch roadmap
 
-Status as of 2026-12-19, based on main at [`40442dc7`](https://github.com/bearyjd/snitchwatch/commit/40442dc7).
+The 2026-12-20 snapshot of merged work covers main through [`43b22051`](https://github.com/bearyjd/snitchwatch/commit/43b22051).
+The Connections section also covers IP research in the r17 source.
 See the [changelog](CHANGELOG.md) for published release history.
 
 ## Publication and deployment
@@ -13,10 +14,21 @@ See the [changelog](CHANGELOG.md) for published release history.
   zones and preview and apply service and port edits to Live or Saved settings.
   Availability and authorization come from the host's firewalld.
 - The Bazzite Tower system image uses a separately reviewed source pin for
-  the bridge. The Tower pin PR records the move to `b69e0429`. The GUI
-  Flatpak has its own build and release process. [Tower source pin](https://github.com/bearyjd/bazzite-tower/pull/318)
+  the bridge. The accepted pin is `468425c1`. The GUI Flatpak has its own
+  build and release process. [Tower source pin](https://github.com/bearyjd/bazzite-tower/commit/7e81ad4e1f9e40b2e50fcd4bc78dcaa0d9388a34)
 - The root-only daemon socket is deployed and verified. Loopback TCP remains
   available for local development behind `SNITCHWATCH_DEV_TCP=1`. [#35](https://github.com/bearyjd/snitchwatch/issues/35)
+
+## Connections in r17 source
+
+- In grouped results, collapsing a group keeps it closed while the filter
+  stays the same. Changing the filter can expand matching groups. A matching
+  pending decision can expand its host under open parent groups.
+  [#503](https://github.com/bearyjd/snitchwatch/pull/503)
+- **Research…** previews a lookup for a concrete public IPv4 connection.
+  All providers start off. Enabled built-ins remain preview-only pending
+  browser route verification. An enabled custom provider requires an
+  explicit **Open in browser** click in the preview. [IP research](README.md#privacy)
 
 ## Connection history
 
@@ -34,12 +46,17 @@ See the [changelog](CHANGELOG.md) for published release history.
   ([#477](https://github.com/bearyjd/snitchwatch/pull/477), hardened in
   [#481](https://github.com/bearyjd/snitchwatch/pull/481)). The desktop does
   not use these requests yet, and reducing the storage budget stays refused.
+- The bridge advertises `historyFilterV1` for server-side filtering and time
+  ranges. The desktop parser and paging controller are merged. Connecting
+  the History page to this search remains open.
+  [#499](https://github.com/bearyjd/snitchwatch/pull/499) · [#500](https://github.com/bearyjd/snitchwatch/pull/500) · [#501](https://github.com/bearyjd/snitchwatch/pull/501)
 - The r17 source adds `historyV1` status, consent, paging, and selected-event rule
   evidence. The desktop shows redacted recorded and current rule snapshots,
   supports page filters and bounded older-page search, and labels gap loss
   totals as estimates. Plain-language gap-cause labels, a Clear action with a
   preview, and a raise-only retention picker are also in the source; shortening
-  retention is not in the GUI. Tower needs a new bridge pin to ship this protocol.
+  retention stays in the bridge interface. Tower's accepted pin supports
+  `historyV1`. Scoped deletion and server-side filtering need a later pin.
   [Connection-history implementation plan](docs/superpowers/plans/2026-10-28-connection-history-implementation.md)
 - The r17 Host Firewall comparison uses the Live and explicitly loaded Saved
   snapshots to show differences in services, ports, and one-sided zones.
@@ -53,9 +70,20 @@ See the [changelog](CHANGELOG.md) for published release history.
   address or range, and one rate-limited notice is posted. Nothing is blocked
   automatically. [#484](https://github.com/bearyjd/snitchwatch/pull/484) ·
   [#486](https://github.com/bearyjd/snitchwatch/pull/486)
+- With `threatFeedsConsentV2`, consent is tied to the displayed feed list.
+  Changing the set of feeds requires renewed consent. Lists expire
+  after three days. [#489](https://github.com/bearyjd/snitchwatch/pull/489)
 - Not yet decided or verified: the Spamhaus terms for this use and the 6 hour
   refresh interval, and a download from the real hosts. Tower needs a new
   bridge pin to ship it.
+
+## Profile audit and process details
+
+- Caller identification, bounded audit storage and the writer are merged.
+  The profile audit interface remains open.
+  [#491](https://github.com/bearyjd/snitchwatch/pull/491) · [#494](https://github.com/bearyjd/snitchwatch/pull/494) · [#496](https://github.com/bearyjd/snitchwatch/pull/496)
+- Text redaction routines are merged. Process details still need integration
+  and a desktop interface. [#493](https://github.com/bearyjd/snitchwatch/pull/493)
 
 ## Work that depends on the daemon or Tower
 

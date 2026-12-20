@@ -43,6 +43,33 @@ inspected firewalld default zone as current context.
 
 `ThreatFeedsPage.qml` and `threat_feeds_controller.rs` (capability `threatFeedsV1`; `threatFeedsConsentV2` adds the feed-list digest). Off until the user enables; the enable request names the digest of the list the page rendered (`rendered_digest`), only on a session that advertised V2. `interpret` cleans every string (`threat_deny::clean`, the bridge's `strip_display_hazards`), keeps at most 200 findings and attaches each finding's deny `choices` once. `threat_deny.rs` builds the rule draft (a range must pass the bridge's `public_entry`); `threat_watch.rs` posts at most one notification per window. Findings are never exported.
 
+### IP research
+
+`ConnectionActions.qml` captures a concrete connection using its existing
+snapshot/lifetime checks; `IpResearchDialog.qml` owns the provider chooser and
+mandatory preview outside recycled row delegates. `src/ip_research_model.rs`
+reads the authoritative stored IP, prepares an exact URL, and revalidates the
+row, session, provider configuration, and single-use preparation on `confirm()`.
+An enabled built-in provider can preview its URL while verification is pending.
+The preview shows the verification status and exposes **Open in browser** once
+the route is verified. Enabled custom routes can launch from their preview.
+Only an explicit **Open in browser** click dispatches that returned URL through
+the injectable launcher (`Qt.openUrlExternally` by default). Passive interaction
+and provider enablement send nothing. Failed dispatch keeps the target and URL
+for copy and explicit retry. `ClipboardCopy.qml` / `src/clipboard.rs` remain
+the shared local copy path.
+
+`IpResearchSettings.qml`, surfaced separately in `DiagnosticsPage.qml`, provides
+per-provider switches and minimal custom-provider add/remove with model
+validation errors. Every provider defaults off; these preferences are independent
+of pending-dialog `rdap_enabled`. `src/ip_research/` owns public-unicast
+classification, the Hurricane Electric / AbuseIPDB / rdap.org intermediary
+catalog, and HTTPS template validation. Hostnames are copy-only; all MVP IPv6
+provider capability flags are false because their browser routes are unverified.
+No HTTP client, API keys, or Flatpak permission changes are part of this feature.
+`tests/ip_research_qml.rs` and `tests/probes/ip_research_probe.qml` exercise the
+real QML with an injected launcher, including consent and stale-target gates.
+
 ### Tray, notifications, modes
 `TrayController` (`src/tray_controller.rs`) feeds `TrayMenu.qml`; `src/tray.rs` derives tooltip/menu label from bridge `TrayState`. `settings.rs:20` `SilentMode {Off, Allow, Deny}`; `silent_mode.rs` answers new rows once-only. Learning mode records via `learned/` (`shared.rs:77`; stale file discarded after 30 days, `store.rs:229`).
 

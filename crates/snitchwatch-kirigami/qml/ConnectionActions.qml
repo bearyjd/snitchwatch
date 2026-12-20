@@ -9,6 +9,8 @@ Item {
     property var page
     property var target: null
     property alias menu: menu
+    property alias researchDialog: researchDialog
+    property alias researchModel: researchModel
     property bool rulesOnly: false
     property bool submitted: false
     readonly property bool connected: actions.page.bridgeFeed !== null
@@ -18,6 +20,13 @@ Item {
 
     ClipboardCopy { id: clipboard }
     RuleScopePreview { id: scopePreview }
+    IpResearchModel { id: researchModel }
+    IpResearchDialog {
+        id: researchDialog
+        model: researchModel
+        connectionPage: actions.page
+    }
+    Component.onCompleted: researchModel.attachConnections(actions.page.model)
 
     function snapshot(row) {
         let details = ({});
@@ -32,7 +41,11 @@ Item {
             ? (row.groupLevel === 1 ? { kind: "domain", key: row.groupKey }
                : row.groupLevel === 2 ? { kind: "host", key: row.groupKey } : { kind: "", key: "" })
             : { kind: details.hostKey ? "host" : "", key: details.hostKey || "" };
-        return { details: details, destKind: dest.kind, destKey: dest.key, durationToken: duration, decisionDefault: Durations.defaultToken,
+        let research = { eligible: false, reason: "Choose a connection to research: program, domain, and host headers do not identify one connection." };
+        if (!row.isGroupHeader) {
+            try { research = JSON.parse(researchModel.researchTargetFor(row.rowId)); } catch (e) {}
+        }
+        return { details: details, research: research, destKind: dest.kind, destKey: dest.key, durationToken: duration, decisionDefault: Durations.defaultToken,
             allowPayload: allowPayload, denyPayload: denyPayload,
             scopeText: row.isGroupHeader ? scopePreview.describe(actions.page.levelRules.model, row.groupLevel, row.ruleProgram, row.ruleKey, duration)
                 : actions.page.inlineVerdicts.scopeFor(allowPayload),
@@ -102,6 +115,12 @@ Item {
     function close() {
         menu.close();
         actions.target = null;
+    }
+
+    function research() {
+        if (!actions.valid() || actions.rulesOnly || actions.target.header
+                || !actions.target.research || !actions.target.research.eligible) return;
+        researchDialog.showTarget(actions.target);
     }
 
     function valid() {
@@ -181,8 +200,12 @@ Item {
     }
     Connections {
         target: actions.page
-        function onBridgeFeedChanged() { actions.close(); }
-        function onModelChanged() { actions.close(); }
+        function onBridgeFeedChanged() { actions.close(); researchDialog.close(); }
+        function onModelChanged() {
+            actions.close();
+            researchDialog.close();
+            researchModel.attachConnections(actions.page.model);
+        }
     }
     onConnectedChanged: if (!connected) actions.close()
 
@@ -221,6 +244,26 @@ Item {
                 enabled: actions.valid() && value !== undefined && value !== null && String(value) !== "" && (modelData.key !== "dstPort" || String(value) !== "0")
                 onTriggered: if (actions.valid()) clipboard.copy(String(value))
             }
+        }
+        GuardedMenuItem {
+            objectName: "researchConnection"
+            text: "Research…"
+            Accessible.name: "Research this connection's IP"
+            visible: !actions.rulesOnly && !!actions.target && !actions.target.header
+                && !!actions.target.research && actions.target.research.eligible
+            height: visible ? implicitHeight : 0
+            enabled: actions.valid()
+            onTriggered: actions.research()
+        }
+        Controls.MenuItem {
+            objectName: "researchUnavailable"
+            visible: !actions.rulesOnly && !!actions.target
+                && (!actions.target.research || !actions.target.research.eligible)
+            height: visible ? implicitHeight : 0
+            enabled: false
+            text: actions.target && actions.target.research ? actions.target.research.reason : "Research unavailable"
+            Accessible.name: text
+            contentItem: Controls.Label { text: parent.text; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
         }
         // Every text of the row, captured when the menu opened (batch 8).
         GuardedMenuItem {

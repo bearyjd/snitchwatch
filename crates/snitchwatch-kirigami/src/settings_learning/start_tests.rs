@@ -106,7 +106,7 @@ fn start_does_not_start_while_the_settings_file_cannot_be_written() {
     let real = dir.path().join("real.json");
     let path = dir.path().join("settings.json");
     write_settings(&real, &Settings::default()).unwrap();
-    std::os::unix::fs::symlink(&real, &path).unwrap();
+    std::fs::hard_link(&real, &path).unwrap();
     let store = SettingsStore::new();
     // A write that fails sets the override ...
     store.transact(&path, NOW, Some(SilentMode::Deny), |_| {});
@@ -208,7 +208,7 @@ fn a_start_whose_write_fails_is_not_reported_as_started() {
     let real = dir.path().join("real.json");
     let path = dir.path().join("settings.json");
     write_settings(&real, &Settings::default()).unwrap();
-    std::os::unix::fs::symlink(&real, &path).unwrap();
+    std::fs::hard_link(&real, &path).unwrap();
     let store = SettingsStore::new();
     assert!(!store.write_failed());
     assert_eq!(
@@ -233,7 +233,7 @@ fn a_failed_start_over_an_old_window_is_not_mistaken_for_the_new_one() {
     }
     std::fs::copy(&path, &real).unwrap();
     std::fs::remove_file(&path).unwrap();
-    std::os::unix::fs::symlink(&real, &path).unwrap();
+    std::fs::hard_link(&real, &path).unwrap();
     let store = SettingsStore::new();
     assert_eq!(
         start(&store, &path, &Clock::at(NOW + 120_000), 60_000).unwrap_err(),

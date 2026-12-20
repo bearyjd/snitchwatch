@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_common as common;
 use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 use std::{
     sync::{
@@ -7,8 +8,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-#[path = "../../tests/common/mod.rs"]
-mod common;
 #[path = "../analysis_export_native_test.rs"]
 mod native;
 

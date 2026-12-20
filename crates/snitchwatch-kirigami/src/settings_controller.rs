@@ -20,7 +20,7 @@ use crate::coexistence::check_coexistence;
 use crate::crash_log::read_crash_log_tail;
 use crate::learning::{self, Clocks, SystemClocks, Ticker};
 use crate::paths::{autostart_path, crash_log_path, learned_path, settings_path};
-use crate::settings::{read_settings, Settings, SilentMode};
+use crate::settings::{read_settings, IpResearchSettings, Settings, SilentMode};
 use crate::settings_learning::{self, Applied, SettingsStore};
 
 const CRASH_LOG_TAIL_LINES: usize = 200;
@@ -327,6 +327,10 @@ impl qobject::SettingsController {
     }
 
     fn refresh_preferences(self: Pin<&mut Self>) {
+        // This controller owns the application's preference properties. Keep
+        // a guarded queue handle so research writes can publish their complete
+        // transaction outcome here too, including an ended learning window.
+        *PREFERENCES_THREAD.lock().unwrap_or_else(|p| p.into_inner()) = Some(self.qt_thread());
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
             // Demo mode (screenshots) must not depend on this machine's file.
@@ -354,6 +358,9 @@ impl qobject::SettingsController {
                 push_forced_state(&settings);
                 Some(settings)
             };
+            if !crate::demo::enabled() && !cfg!(test) {
+                refresh_ip_research_from_disk();
+            }
             let _ = qt_thread.queue(move |qobject| match applied {
                 Some(applied) => qobject.apply_if_newest(&applied),
                 None => qobject.apply_preferences(&Settings::default()),
@@ -486,6 +493,180 @@ impl qobject::SettingsController {
 /// it, so a failed restore of a learning window cannot leave Allow applied.
 pub(crate) static SETTINGS_WRITE: SettingsStore = SettingsStore::new();
 
+static PREFERENCES_THREAD: std::sync::Mutex<
+    Option<cxx_qt::CxxQtThread<qobject::SettingsController>>,
+> = std::sync::Mutex::new(None);
+
+/// Shared across research QObjects. A disable/re-enable or template edit must
+/// invalidate every open preview, including previews held by another instance.
+static IP_RESEARCH_STATE: std::sync::Mutex<ResearchPreferences> =
+    std::sync::Mutex::new(ResearchPreferences::new());
+
+#[derive(Clone)]
+struct ResearchPreferences {
+    settings: Option<IpResearchSettings>,
+    generation: u64,
+}
+
+impl ResearchPreferences {
+    const fn new() -> Self {
+        Self {
+            settings: None,
+            generation: 0,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        settings: IpResearchSettings,
+        changed: bool,
+    ) -> (IpResearchSettings, u64) {
+        if changed || self.settings.as_ref() != Some(&settings) {
+            self.generation = self.generation.saturating_add(1);
+        }
+        // Exhaustion is unreachable in normal use, but must never reuse a
+        // generation while continuing to offer enabled providers.
+        let settings = if self.generation == u64::MAX {
+            IpResearchSettings::default()
+        } else {
+            settings
+        };
+        self.settings = Some(settings.clone());
+        (settings, self.generation)
+    }
+
+    fn mutate(
+        &mut self,
+        store: &SettingsStore,
+        path: &std::path::Path,
+        now_ms: i64,
+        change: impl FnOnce(&mut IpResearchSettings) -> Result<(), String>,
+    ) -> (Applied, Result<(IpResearchSettings, u64), String>) {
+        let mut requested = None;
+        let mut error = None;
+        let actual = store.transact(path, now_ms, None, |settings| {
+            let mut research = settings.ip_research.clone();
+            match change(&mut research) {
+                Ok(()) => {
+                    research = research.sanitized();
+                    requested = Some(research.clone());
+                    settings.ip_research = research;
+                }
+                Err(reason) => error = Some(reason),
+            }
+        });
+        let observed = self.observe(actual.settings.ip_research.clone(), requested.is_some());
+        let result = if let Some(reason) = error {
+            Err(reason)
+        } else if self.generation == u64::MAX {
+            Err("Research unavailable: settings generation exhausted.".to_string())
+        } else if requested.as_ref() != Some(&actual.settings.ip_research) {
+            Err("Research settings could not be saved.".to_string())
+        } else {
+            Ok(observed)
+        };
+        (actual, result)
+    }
+}
+
+// Serialize refreshes with persisted mutations, but never hold the snapshot
+// mutex over I/O: a slow filesystem must not stall a context-menu read.
+static IP_RESEARCH_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static IP_RESEARCH_REFRESHING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn refresh_ip_research_from_disk() -> (IpResearchSettings, u64) {
+    let _io = IP_RESEARCH_IO.lock().unwrap_or_else(|p| p.into_inner());
+    let settings = read_settings(&settings_path()).ip_research;
+    IP_RESEARCH_STATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .observe(settings, false)
+}
+
+/// Request a coalesced background refresh. Until the first read completes the
+/// cache is disabled by default. A failed read also publishes disabled defaults.
+fn request_ip_research_refresh() {
+    use std::sync::atomic::Ordering;
+    if IP_RESEARCH_REFRESHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if std::thread::Builder::new()
+        .name("research-settings".into())
+        .spawn(|| {
+            refresh_ip_research_from_disk();
+            IP_RESEARCH_REFRESHING.store(false, Ordering::Release);
+        })
+        .is_err()
+    {
+        IP_RESEARCH_REFRESHING.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn refresh_ip_research_for_test() {
+    refresh_ip_research_from_disk();
+}
+
+/// Memory-only snapshot on the GUI path. Observed background file changes
+/// advance the generation and invalidate previously prepared browser launches.
+pub(crate) fn ip_research_snapshot() -> (IpResearchSettings, u64) {
+    if crate::demo::enabled() {
+        return (IpResearchSettings::default(), 0);
+    }
+    request_ip_research_refresh();
+    let state = IP_RESEARCH_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    (state.settings.clone().unwrap_or_default(), state.generation)
+}
+
+/// Explicit preview/confirmation retains fresh-file revocation checks. This is
+/// separate from menu discovery so merely opening a row menu never performs I/O.
+/// Reads are bounded and reject FIFOs and other special files before reading.
+pub(crate) fn ip_research_fresh_snapshot() -> (IpResearchSettings, u64) {
+    if crate::demo::enabled() {
+        (IpResearchSettings::default(), 0)
+    } else {
+        refresh_ip_research_from_disk()
+    }
+}
+
+/// Preserve every unrelated preference using the same transaction as the
+/// existing controller. No network work or indicator logging occurs here.
+/// This MVP deliberately retains synchronous disk I/O for research mutations:
+/// the invokable returns the persisted result immediately, so enabling a
+/// provider cannot report success before its write succeeds. Unlike ordinary
+/// preference writes this can block on a slow filesystem. An asynchronous
+/// research settings UI needs a completion/error contract before offloading it.
+pub(crate) fn mutate_ip_research(
+    change: impl FnOnce(&mut IpResearchSettings) -> Result<(), String>,
+) -> Result<(IpResearchSettings, u64), String> {
+    if crate::demo::enabled() {
+        return Err("Research settings cannot be changed in demo mode.".to_string());
+    }
+    let io = IP_RESEARCH_IO.lock().unwrap_or_else(|p| p.into_inner());
+    let mut state = IP_RESEARCH_STATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let (actual, result) = state.mutate(
+        &SETTINGS_WRITE,
+        &settings_path(),
+        SystemClocks.wall_ms(),
+        change,
+    );
+    *IP_RESEARCH_STATE.lock().unwrap_or_else(|p| p.into_inner()) = state;
+    drop(io);
+    push_forced_state(&actual);
+    if let Some(qt_thread) = PREFERENCES_THREAD
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
+        let _ = qt_thread.queue(move |qobject| qobject.apply_if_newest(&actual));
+    }
+    result
+}
+
 /// Running time of the GUI since the last learning tick.
 static TICKER: std::sync::Mutex<Ticker> = std::sync::Mutex::new(Ticker::new());
 
@@ -596,5 +777,149 @@ impl qobject::SettingsController {
         self.as_mut()
             .set_autostart_error(QString::from(&error.unwrap_or_default()));
         self.as_mut().set_busy(false);
+    }
+}
+
+#[cfg(test)]
+mod ip_research_tests {
+    use super::*;
+
+    #[test]
+    fn ip_research_menu_snapshot_does_not_wait_for_disk_work() {
+        let _test = crate::learned::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        std::env::remove_var(crate::demo::ENV_DEMO);
+        let io = IP_RESEARCH_IO.lock().unwrap_or_else(|p| p.into_inner());
+        let expected = {
+            let state = IP_RESEARCH_STATE.lock().unwrap_or_else(|p| p.into_inner());
+            (state.settings.clone().unwrap_or_default(), state.generation)
+        };
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(ip_research_snapshot());
+        });
+        let result = recv.recv_timeout(std::time::Duration::from_secs(2));
+        drop(io);
+        assert_eq!(
+            result.expect("menu snapshot waited for filesystem work"),
+            expected
+        );
+    }
+
+    #[test]
+    fn ip_research_fresh_confirmation_snapshot_observes_external_revocation() {
+        let _test = crate::learned::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        std::env::remove_var(crate::demo::ENV_DEMO);
+        let path = settings_path();
+        struct Restore(std::path::PathBuf, Settings);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::settings::write_settings(&self.0, &self.1).unwrap();
+                refresh_ip_research_for_test();
+            }
+        }
+        let _restore = Restore(path.clone(), read_settings(&path));
+        let mut settings = Settings::default();
+        settings
+            .ip_research
+            .enabled_provider_ids
+            .push("abuseipdb".into());
+        crate::settings::write_settings(&path, &settings).unwrap();
+        let (enabled, initial_generation) = ip_research_fresh_snapshot();
+        assert_eq!(enabled.enabled_provider_ids, ["abuseipdb"]);
+        settings.ip_research.enabled_provider_ids.clear();
+        crate::settings::write_settings(&path, &settings).unwrap();
+        let (disabled, disabled_generation) = ip_research_fresh_snapshot();
+        assert!(disabled.enabled_provider_ids.is_empty());
+        assert!(disabled_generation > initial_generation);
+        settings
+            .ip_research
+            .enabled_provider_ids
+            .push("abuseipdb".into());
+        crate::settings::write_settings(&path, &settings).unwrap();
+        let (_, reenabled_generation) = ip_research_fresh_snapshot();
+        std::fs::write(&path, "invalid JSON").unwrap();
+        let (failed, failed_generation) = ip_research_fresh_snapshot();
+        assert!(failed.enabled_provider_ids.is_empty());
+        assert!(failed_generation > reenabled_generation);
+    }
+
+    #[test]
+    fn ip_research_transactions_preserve_preferences_and_invalidate_reenabled_previews() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        crate::settings::write_settings(
+            &path,
+            &Settings {
+                rdap_enabled: true,
+                default_duration: "until_restart".into(),
+                silent_mode: Some(SilentMode::Deny),
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        let store = SettingsStore::new();
+        let mut state = ResearchPreferences::new();
+        let enable = |settings: &mut IpResearchSettings| {
+            settings.enabled_provider_ids = vec!["abuseipdb".into()];
+            Ok(())
+        };
+        let (_, first) = state.mutate(&store, &path, 0, enable);
+        let (enabled, first_generation) = first.unwrap();
+        assert_eq!(enabled.enabled_provider_ids, ["abuseipdb"]);
+        let (_, disabled) = state.mutate(&store, &path, 0, |settings| {
+            settings.enabled_provider_ids.clear();
+            Ok(())
+        });
+        let (_, disabled_generation) = disabled.unwrap();
+        let (_, reenabled) = state.mutate(&store, &path, 0, enable);
+        let (reenabled, reenabled_generation) = reenabled.unwrap();
+        assert_eq!(reenabled, enabled);
+        assert!(first_generation < disabled_generation);
+        assert!(disabled_generation < reenabled_generation);
+        let persisted = read_settings(&path);
+        assert!(persisted.rdap_enabled);
+        assert_eq!(persisted.default_duration, "until_restart");
+        assert_eq!(persisted.silent_mode, Some(SilentMode::Deny));
+    }
+
+    #[test]
+    fn ip_research_failed_save_cannot_enable_a_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("actual.json");
+        crate::settings::write_settings(&target, &Settings::default()).unwrap();
+        let path = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let store = SettingsStore::new();
+        let mut state = ResearchPreferences::new();
+        let (_, result) = state.mutate(&store, &path, 0, |settings| {
+            settings.enabled_provider_ids.push("abuseipdb".into());
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(read_settings(&target)
+            .ip_research
+            .enabled_provider_ids
+            .is_empty());
+        assert!(state.settings.unwrap().enabled_provider_ids.is_empty());
+    }
+
+    #[test]
+    fn ip_research_observed_file_edits_and_generation_exhaustion_fail_closed() {
+        let mut state = ResearchPreferences::new();
+        let mut settings = IpResearchSettings::default();
+        let (_, first) = state.observe(settings.clone(), false);
+        let (_, unchanged) = state.observe(settings.clone(), false);
+        assert_eq!(first, unchanged);
+        settings.enabled_provider_ids.push("abuseipdb".into());
+        let (_, changed) = state.observe(settings.clone(), false);
+        assert!(changed > first);
+        state.generation = u64::MAX - 1;
+        let (settings, generation) = state.observe(settings, true);
+        assert_eq!(generation, u64::MAX);
+        assert!(settings.enabled_provider_ids.is_empty());
     }
 }

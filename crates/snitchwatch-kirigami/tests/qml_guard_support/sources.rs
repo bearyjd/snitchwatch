@@ -212,6 +212,14 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/InspectorState.qml"),
     ),
     (
+        "IpResearchDialog.qml",
+        include_str!("../../qml/IpResearchDialog.qml"),
+    ),
+    (
+        "IpResearchSettings.qml",
+        include_str!("../../qml/IpResearchSettings.qml"),
+    ),
+    (
         "LearningBanner.qml",
         include_str!("../../qml/LearningBanner.qml"),
     ),

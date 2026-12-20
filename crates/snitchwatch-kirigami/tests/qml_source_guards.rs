@@ -520,7 +520,11 @@ fn the_learning_end_stays_wired_into_the_silent_state_push() {
             && push.find("forced_or(mode)") < push.find("silent_mode::set_state"),
         "set_silent_state must apply the forced-mode override before setting the state"
     );
-    let controller = include_str!("../src/settings_controller.rs");
+    // Unit fixtures deliberately seed files directly; production writes must
+    // still use the shared transaction, including research's delegated path.
+    let (controller, _) = include_str!("../src/settings_controller.rs")
+        .split_once("\n#[cfg(test)]\nmod ip_research_tests {")
+        .expect("settings_controller.rs lost its research test module boundary");
     for needed in [
         "settings_learning::startup(",
         "SETTINGS_WRITE.transact(",
@@ -538,5 +542,26 @@ fn the_learning_end_stays_wired_into_the_silent_state_push() {
     assert!(
         !controller.contains("write_settings("),
         "every settings write must go through the SETTINGS_WRITE transaction"
+    );
+    let research = controller
+        .split("pub(crate) fn mutate_ip_research(")
+        .nth(1)
+        .and_then(|rest| rest.split("static TICKER:").next())
+        .expect("settings_controller.rs lost mutate_ip_research");
+    assert!(
+        research.contains("state.mutate(\n        &SETTINGS_WRITE,")
+            && research.contains("push_forced_state(&actual)")
+            && research.contains("qobject.apply_if_newest(&actual)"),
+        "research mutations must use the shared settings lock and publish the transaction outcome"
+    );
+    let preferences = controller
+        .split("impl ResearchPreferences {")
+        .nth(1)
+        .and_then(|rest| rest.split("pub(crate) fn ip_research_snapshot").next())
+        .expect("settings_controller.rs lost ResearchPreferences");
+    assert!(
+        preferences.contains("store: &SettingsStore")
+            && preferences.contains("let actual = store.transact(path, now_ms, None, |settings| {"),
+        "research settings must be modified inside the supplied SettingsStore transaction"
     );
 }

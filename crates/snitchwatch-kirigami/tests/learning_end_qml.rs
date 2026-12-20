@@ -4,8 +4,8 @@
 //! when the restore cannot be written, and the first working write afterwards
 //! puts the restored mode on disk and clears the notice.
 //!
-//! The settings file is a symlink (readable, but `write_settings` refuses it,
-//! whatever the uid). A helper thread, armed when the QML root is created,
+//! The settings file has two hard links. The reader accepts the regular file,
+//! and `write_settings` refuses its link count. A helper thread, armed when the QML root is created,
 //! waits for the controller to report the failed restore and only then swaps in
 //! a regular file; the probe retries an unrelated write until it works. Nothing
 //! is sequenced by a fixed delay: only the overall deadline is a clock. Run
@@ -47,7 +47,7 @@ fn an_expired_window_never_leaves_allow_applied_even_when_the_restore_fails() {
         ..Settings::default()
     };
     write_settings(&real, &expired).unwrap();
-    std::os::unix::fs::symlink(&real, &settings_file).unwrap();
+    std::fs::hard_link(&real, &settings_file).unwrap();
 
     // Armed from the engine's object-created callback (the Qt thread, once the
     // root exists). It swaps the file after the failed restore is reported.
