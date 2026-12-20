@@ -168,7 +168,11 @@ impl Command {
         };
         match self {
             Self::Read(before_seq, limit) => writer.read(before_seq, limit).map(Submitted::Read),
-            Self::Clear(uid) => writer.clear(uid).map(Submitted::Clear),
+            Self::Clear(uid) => {
+                let pending = writer.clear(uid)?;
+                profiles.cancel_enforcement_audit();
+                Ok(Submitted::Clear(pending))
+            }
             Self::Networks(uid, true) => writer
                 .enable_networks(uid, PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID)
                 .map(Submitted::Networks),

@@ -108,9 +108,16 @@ async fn profile_audit_replies_are_private_and_writer_backed() {
     );
     assert_eq!(enabled["consent"]["acceptedByUid"], owner_uid);
     assert!(enabled["erased"].is_null());
-    let informed = request(&mut second, json!({"action": "profileAudit", "requestId": "consent"})).await;
+    let informed = request(
+        &mut second,
+        json!({"action": "profileAudit", "requestId": "consent"}),
+    )
+    .await;
     assert_eq!(informed["networkSettings"]["enabled"], true);
-    assert_eq!(informed["networkSettings"]["consent"]["acceptedByUid"], owner_uid);
+    assert_eq!(
+        informed["networkSettings"]["consent"]["acceptedByUid"],
+        owner_uid
+    );
 
     let disabled = request(
         &mut first,
@@ -175,6 +182,7 @@ async fn profile_audit_records_restored_startup_and_manual_switches() {
     assert_eq!(records[0]["to"], json!({"id": "home", "name": "Home"}));
     assert_eq!(records[0]["actorUid"], Value::Null);
     assert_eq!(records[0]["network"], Value::Null);
+    let startup_record = &records[0];
 
     for id in ["office", "office"] {
         ws.send(Message::Text(
@@ -202,11 +210,32 @@ async fn profile_audit_records_restored_startup_and_manual_switches() {
     )
     .await;
     let records = page["records"].as_array().unwrap();
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0]["kind"], "activated");
-    assert_eq!(records[0]["trigger"], "manual");
-    assert_eq!(records[0]["actorUid"], uid);
-    assert_eq!(records[0]["from"], json!({"id": "home", "name": "Home"}));
-    assert_eq!(records[0]["to"], json!({"id": "office", "name": "Office"}));
+    let (summaries, transitions): (Vec<_>, Vec<_>) = records
+        .iter()
+        .partition(|record| record["kind"] == "enforced");
+    assert_eq!(transitions.len(), 2);
+    let activated = transitions[0];
+    assert_eq!(activated["kind"], "activated");
+    assert_eq!(activated["trigger"], "manual");
+    assert_eq!(activated["actorUid"], uid);
+    assert_eq!(activated["from"], json!({"id": "home", "name": "Home"}));
+    assert_eq!(activated["to"], json!({"id": "office", "name": "Office"}));
+    assert_eq!(transitions[1], startup_record);
+    assert!(activated["seq"].as_u64().unwrap() > startup_record["seq"].as_u64().unwrap());
+
+    // The profile's rule list is empty, so a pass can settle before this
+    // read. Re-activation must not add another activation or summary.
+    assert!(summaries.len() <= 1);
+    if let Some(summary) = summaries.first() {
+        assert!(summary["seq"].as_u64().unwrap() > activated["seq"].as_u64().unwrap());
+        assert_eq!(summary["trigger"], "enforcement");
+        assert_eq!(summary["to"], activated["to"]);
+        assert_eq!(
+            summary["enforcement"],
+            json!({
+                "installed": 0, "notEnforced": 0, "pending": 0
+            })
+        );
+    }
     bridge.shutdown();
 }
