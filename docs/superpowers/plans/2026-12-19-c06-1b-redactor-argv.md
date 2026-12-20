@@ -1,0 +1,96 @@
+# C06-1b: redactor argv path (stage 3, stage 6, `redact_argv`)
+
+Spec: `docs/superpowers/specs/2026-12-19-c06-process-tree-and-args.md` (stages 2 to 10,
+"Nesting caps", "Entry points", test plan item 1 "Shape corpus", 2 and 3).
+Builds on C06-1a (`redact.rs`, `DepthBudget`, the leaf rules). No wiring, store,
+settings, wire message, capability, gRPC or translator change: nothing here is
+reachable from a running bridge yet.
+
+## Goal
+
+The second public entry point, `redact_argv(argv, owner_home) -> Redacted`:
+stages 1 to 10 on an argv. It adds stage 3 (wrappers, shell strings, command
+splitting, the "table applies from every place" rule, leftover rescan) and
+stage 6 (the small per-program flag table).
+
+## Design
+
+One `Scan` over all kept elements joined with `\n`, plus one range per element.
+This reuses `scan_words`, the whole-line rules, `tokens::scan` and `home::scan`
+unchanged. `\n` ends the header and JSON rules at an element boundary.
+
+- Stage 1 first: keep `MAX_ARGS` elements (the rest count in `args_omitted`),
+  then `bound_input` and the hazard strip per element. A cut token is marked.
+- The quote-aware split never runs over the joined text (a stray quote in one
+  element would swallow the others). Top-level words are the element ranges.
+  Quote-aware splitting is used only on command strings and leftover elements.
+- `spans.rs` gets `render_segments`: merged spans are clipped to each element
+  range, so output elements always line up with input elements.
+- Stage 2 step 3 is done after rendering, per element: a command string maps
+  each control whitespace char to one space; any other element collapses each
+  run of control whitespace to one space.
+- Output caps after rendering: 1024 chars per argument (`…`, `args_truncated`),
+  8192 total (later arguments are omitted and counted), final
+  `strip_display_hazards`.
+- A stage error returns no args and `withheld: ["args:redactionFailed"]`
+  (`try_redact_argv` exposes the error and the step counter).
+
+New modules under `crates/snitchwatch-bridge/src/redact/`:
+
+| file | content |
+|---|---|
+| `argv.rs` | entry points, joined text, output assembly |
+| `command.rs` | stage 3 walk: rows from every table word, shells, wrappers, leftovers, caps |
+| `wrappers.rs` | the fixed wrapper option/value table and the program identification |
+| `shell.rs` | shell option parsing, the command splitter, unquote |
+| `programs.rs` | the stage 6 table |
+
+Tests: `argv_tests.rs` (shape corpus, spec test 1), `argv_robust_tests.rs`
+(canary property, fuzz, caps; spec tests 2 and 3).
+
+## Readings chosen where the spec is open (also in the PR body)
+
+- **"The program cannot be identified"** (the every-row fallback): after skipping
+  wrappers, their options and `NAME=value` words, there is no program word, or
+  the first word left starts with `-`, or the wrapper cap was hit. A plain first
+  word that is not in the table (`ls -p x`) is an identified program: no row.
+  The fallback also never fires when any word is in the table.
+- **Rows, linear time.** Walking words left to right, each table word turns its
+  row on until the next command separator word; every active row looks at each
+  word. This is the spec's "from each place" rule without quadratic cost.
+- **`ssh HOST STRING...`**: each word after the host is processed both as a
+  command string and as part of an argv (no joined copy: spans need ranges into
+  the real text).
+- **Quote-or-backslash union for shell strings**: the plain split is scanned with
+  stages 4, 5, 7, 8, 9 and the table-anywhere rule; the every-row scan is only
+  for a splitter failure (an unbalanced quote) and for a cap hit.
+- **Header across argv words** (#485 LOW): an element that ends in a sensitive
+  header name and a colon hides the following words of the same command.
+- **Table word detection** trims leading `"'$(\`{` and trailing `)"'` so the
+  plain split sees `"$(mysql`.
+- **Spec fix, OD6**: it said the table applies "from the first listed program";
+  stage 3 says "from every word, each its own row". OD6 is amended.
+- Spec amendment for #485 LOW: `fish -c` takes an argument, a cluster ending in
+  `o`/`O` takes the next word, and the header rule is scoped across argv words.
+
+## Risks
+
+- Nested scans multiply work (shell 3, rescan 2, plus quote and plain passes).
+  Mitigation: a step counter, fail closed, a test that a maximally nested
+  legitimate argv stays under budget.
+- Over-redaction by design (every-row fallback, `-p` after `login`).
+- `$(` inside double quotes is not split (no expansion); a plain-split word
+  `"$(mysql` still reaches the table through the trim rule. Anything else is a
+  `KNOWN_MISSES` entry.
+
+## Wire and capability impact
+
+None. Pure module, no I/O. `lib.rs` is untouched (the module already exists).
+
+## Test plan and mutation checks
+
+Failing tests first (a stub `redact_argv` returns the args unchanged). Then each
+new guard is flipped by hand and the failing test names are recorded in the PR:
+a wrapper row, `-c` takes no argument, each `DepthBudget` call site, the run
+collapse, the per-element quote split, the cut marker, the table-anywhere rule,
+the every-row fallback condition.
