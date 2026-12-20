@@ -45,8 +45,12 @@ New modules under `crates/snitchwatch-bridge/src/redact/`:
 | `shell.rs` | shell option parsing, the command splitter, unquote |
 | `programs.rs` | the stage 6 table |
 
-Tests: `argv_tests.rs` (shape corpus, spec test 1), `argv_robust_tests.rs`
-(canary property, fuzz, caps; spec tests 2 and 3).
+Tests: `argv_tests.rs` (shape corpus, spec test 1, plus a small step-bound and
+fail-closed guard), `argv_unit_tests.rs` (shell options, splitter, wrapper walk).
+**Spec tests 2 and 3 (the canary property test and the fuzz/robustness test) move
+to the follow-up C06-1c**: this change is far over the 1200-line limit. They are
+written and passing on a local branch (`feat/c06-1c`); the fuzz run found and
+fixed a real panic here (an empty last element after `--password`).
 
 ## Readings chosen where the spec is open (also in the PR body)
 

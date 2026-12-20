@@ -2,11 +2,14 @@
 //! shell strings, separators, separated values, bodies), exact outputs, the
 //! nesting caps, whitespace handling and the output bounds.
 
-use super::argv::try_redact_argv_with;
-use super::bounds::{MAX_ARGS, MAX_ARG_CHARS, MAX_INPUT_BYTES_PER_ARG, MAX_TOTAL_CHARS};
-use super::{redact_argv, DepthBudget, Redacted};
+use super::argv::{fail_closed, try_redact_argv_with};
+use super::bounds::{
+    MAX_ARGS, MAX_ARG_CHARS, MAX_INPUT_BYTES_PER_ARG, MAX_TOTAL_CHARS, STEP_LIMIT_BASE,
+    STEP_LIMIT_PER_BYTE,
+};
+use super::{redact_argv, try_redact_argv, DepthBudget, RedactError, Redacted};
 
-pub(super) const HOME: Option<&str> = Some("/home/me");
+const HOME: Option<&str> = Some("/home/me");
 const CANARY: &str = "S3cret";
 
 pub(super) fn run(argv: &[&str]) -> Redacted {
@@ -156,7 +159,10 @@ fn shell_strings_with_full_option_parsing() {
     // Later operands are scanned as plain words.
     must_hide(&[&["bash", "-c", "true", "x", "--password", "S3cret"]]);
     // An unbalanced quote applies every row to the plain words; a balanced one does not.
-    must_hide(&[&["sh", "-c", "x -pS3cret 'oops"], &["sh", "-c", "x -pS3cret \"oops"]]);
+    must_hide(&[
+        &["sh", "-c", "x -pS3cret 'oops"],
+        &["sh", "-c", "x -pS3cret \"oops"],
+    ]);
     // No `c` means no command string: the first operand is a script.
     assert_eq!(
         out(&["bash", "script.sh", "-c"]),
@@ -522,4 +528,50 @@ fn empty_elements_are_kept_and_harmless() {
     assert_eq!(out(&["sh", "-c", ""]), ["sh", "-c", ""]);
     assert_eq!(out(&["curl", "-u", ""]), ["curl", "-u", ""]);
     assert_eq!(out(&["mysql", "-p", ""]), ["mysql", "-p", ""]);
+}
+
+#[test]
+fn a_failed_stage_withholds_the_arguments() {
+    let argv: Vec<String> = ["curl", "-u", "me:S3cret"].map(String::from).to_vec();
+    let failed = try_redact_argv_with(&argv, HOME, DepthBudget::new(), Some(1));
+    assert_eq!(failed.as_ref().err(), Some(&RedactError::StepBudget));
+    let r = fail_closed(&argv, failed);
+    assert!(r.args.is_empty());
+    assert_eq!(r.withheld, ["args:redactionFailed"]);
+    assert_eq!(r.args_omitted, 3);
+}
+
+#[test]
+fn work_is_bounded_by_the_step_counter() {
+    // A few adversarial shapes (the full fuzz and property tests are C06-1c).
+    for unit in [
+        "curl ",
+        "sh -c ",
+        "sudo ",
+        "mysql -p ",
+        "'a' ",
+        "; ",
+        "$( ",
+        "env -S ",
+    ] {
+        let argv = vec![unit.repeat(MAX_INPUT_BYTES_PER_ARG / unit.len()); MAX_ARGS];
+        let (r, steps) = try_redact_argv(&argv, HOME).expect("within the work budget");
+        let examined = MAX_ARGS * (MAX_INPUT_BYTES_PER_ARG + 1);
+        assert!(
+            steps <= STEP_LIMIT_BASE + STEP_LIMIT_PER_BYTE * examined,
+            "{unit:?}"
+        );
+        assert!(r.args.len() <= MAX_ARGS);
+        assert!(r.args.iter().all(|a| a.chars().count() <= MAX_ARG_CHARS));
+        assert!(r.args.iter().map(|a| a.chars().count()).sum::<usize>() <= MAX_TOTAL_CHARS);
+    }
+    let two_mib = "a b ".repeat(2 * 1024 * 1024 / 4);
+    let r = run(&[&two_mib]);
+    assert!(r.args_truncated && r.args[0].chars().count() <= MAX_ARG_CHARS);
+    let many: Vec<String> = (0..100_000).map(|i| format!("--token=v{i}")).collect();
+    let r = redact_argv(&many, HOME);
+    assert_eq!(
+        (r.args.len(), r.args_omitted),
+        (MAX_ARGS, 100_000 - MAX_ARGS)
+    );
 }
