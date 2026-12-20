@@ -120,26 +120,36 @@ pub fn ansi_split(text: &str) -> Vec<Range<usize>> {
     while i < bytes.len() {
         let b = bytes[i];
         let skip = if b == b'\\' {
-            // The escape letter, then the digits it takes (`\x20`, `\040`, `\u0020`).
-            let (digits, hex) = match bytes.get(i + 1) {
-                Some(b'x') => (2, true),
-                Some(b'u') => (4, true),
-                Some(b'U') => (8, true),
-                Some(b'0'..=b'7') => (2, false),
-                _ => (0, true),
+            // The escape letter (a whole character), then what it takes: the
+            // digits of `\x20`, `\040`, `\u0020`, or the control character of `\cX`.
+            let after = &text[i + 1..];
+            let letter = after.chars().next().map_or(0, char::len_utf8);
+            let tail = &text[(i + 1 + letter).min(text.len())..];
+            let taken = match after.as_bytes().first() {
+                Some(b'c') => tail.chars().next().map_or(0, char::len_utf8),
+                Some(b'x') => tail
+                    .bytes()
+                    .take(2)
+                    .take_while(u8::is_ascii_hexdigit)
+                    .count(),
+                Some(b'u') => tail
+                    .bytes()
+                    .take(4)
+                    .take_while(u8::is_ascii_hexdigit)
+                    .count(),
+                Some(b'U') => tail
+                    .bytes()
+                    .take(8)
+                    .take_while(u8::is_ascii_hexdigit)
+                    .count(),
+                Some(b'0'..=b'7') => tail
+                    .bytes()
+                    .take(2)
+                    .take_while(|d| (b'0'..=b'7').contains(d))
+                    .count(),
+                _ => 0,
             };
-            let taken = bytes[(i + 2).min(bytes.len())..]
-                .iter()
-                .take(digits)
-                .take_while(|d| {
-                    if hex {
-                        d.is_ascii_hexdigit()
-                    } else {
-                        (b'0'..=b'7').contains(d)
-                    }
-                })
-                .count();
-            (2 + taken).min(bytes.len() - i)
+            1 + letter + taken
         } else if is_ws(b) || matches!(b, b';' | b'|' | b'&' | b'(' | b')' | b'`') {
             1
         } else {

@@ -123,7 +123,7 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
     // end the cluster: only those every program of the family agrees on
     // (`-r`, `-w`, `-T`, `-e` take none in some of them: `mysql -rpSECRET`).
     if rows & MYSQL != 0 {
-        if let Some(at) = cluster_value(ft, "p", "uhPSO").filter(|&at| at < ft.len()) {
+        if let Some(at) = cluster_value(ft, "p", "uhPS").filter(|&at| at < ft.len()) {
             s.secret(fs + at, w.end);
         }
     }

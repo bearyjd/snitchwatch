@@ -310,6 +310,8 @@ fn shell_string(
         // GNU env splits the string itself: separators and `<` `>` are ordinary
         // characters, and the trailing argv words are literal arguments.
         let mut words = env_split(text, r.clone());
+        // A standalone `;` or `|` is a literal argument to env, not a separator.
+        words.retain(|w| !is_separator(&text[w.clone()]));
         words.extend_from_slice(extra);
         process_argv(c, &words, child, Mode::Top)?;
     }

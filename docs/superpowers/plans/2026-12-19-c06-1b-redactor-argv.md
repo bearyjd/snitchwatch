@@ -173,7 +173,7 @@ the element join, `mysql "-p"`, a separator word taken as a separated value.
 - `$'...'` is not decoded. A command string that is one or holds one gets one
   more pass with every escape (`\n`, `\t`, `\xHH`, `\NNN`, `\uHHHH`) cut out as a
   word break and every row on (`split::ansi_split`).
-- `mysql` clusters end only at `u h P S O` (the letters every program of the
+- `mysql` clusters end only at `u h P S` (the letters every program of the
   family agrees on); the client family is in the table (spec amended).
 - `env -S`: its own splitter (`split::env_split`) is scanned **and** the shell
   reading, so `;` `&` `|` `>` inside a password are one word, and the trailing

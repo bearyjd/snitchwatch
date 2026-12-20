@@ -80,11 +80,24 @@ fn an_ansi_c_string_is_not_decoded_so_its_escapes_are_breaks() {
         &["bash", "-c", "sh -c $'mysql\\x20-pS3cret'"],
         &["bash", "-c", "sh -c $'mysql\\040-pS3cret'"],
         &["bash", "-c", "sh -c $'mysql\\u0020-pS3cret'"],
+        &["bash", "-c", "sh -c $'mysql\\cJ-pS3cret'"],
+        &["bash", "-c", "sh -c $'mysql\\cI-pS3cret'"],
         &["bash", "-c", "sh -c $'mysql -u root\\n-pS3cret'"],
         &["bash", "-c", "sh -c $'cd /tmp\\rcurl -u me:S3cret x'"],
         // The command string is itself the ANSI-C word.
         &["bash", "-c", "$'cd /tmp\\ncurl -u me:S3cret x'"],
     ]);
+}
+
+#[test]
+fn ansi_c_escapes_before_multibyte_text_never_split_a_character() {
+    for cmd in [
+        "sh -c $'x\\\u{e9}\\c\u{e9} y -pS3cret'",
+        "sh -c $'\\\u{1f600}\\x\u{e9}'",
+    ] {
+        let got = run(&["bash", "-c", cmd]).args.join(" ");
+        assert!(!got.contains(CANARY), "{got}");
+    }
 }
 
 #[test]
@@ -130,6 +143,8 @@ fn env_split_string_has_its_own_grammar() {
         &["env", "-S", "sshpass -p", ">S3cret"],
         &["env", "-S", "redis-cli -a >S3cret"],
         &["env", "-S", "mysql ; -pS3cret"],
+        &["env", "-S", "redis-cli x ; y -a S3cret"],
+        &["env", "-S", "redis-cli x | y -a S3cret"],
         &["env", "-S", "curl --user\\_me:S3cret x"],
         &["env", "--split-string=redis-cli -a >S3cret"],
     ]);

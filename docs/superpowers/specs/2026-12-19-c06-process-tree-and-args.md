@@ -389,7 +389,7 @@ same code. Each stage is a pure function, and stages run in order.
 
    | Program | Flags |
    |---|---|
-   | `mysql`, `mariadb`, `mysqldump`, `mysqladmin`, and the rest of the client family: `mariadb-dump`, `mariadb-admin`, `mysqlimport`, `mariadb-import`, `mysqlcheck`, `mariadb-check`, `mysqlshow`, `mariadb-show`, `mysqlsh`, `mysqlbinlog`, `mariadb-binlog`, `mysqlslap`, `mariadb-slap` (C06-1b round 9) | attached `-p<pw>`, also at the end of a short cluster (`-vp<pw>`, `-sNp<pw>`); a separated `-p` is a prompt, not a password. A cluster ends only at a letter that takes a value in **every** program of the family (`u h P S O`): `-r`, `-w`, `-T` and `-e` take none in some of them (`mysql -rp<pw>`) |
+   | `mysql`, `mariadb`, `mysqldump`, `mysqladmin`, and the rest of the client family: `mariadb-dump`, `mariadb-admin`, `mysqlimport`, `mariadb-import`, `mysqlcheck`, `mariadb-check`, `mysqlshow`, `mariadb-show`, `mysqlsh`, `mysqlbinlog`, `mariadb-binlog`, `mysqlslap`, `mariadb-slap` (C06-1b round 9) | attached `-p<pw>`, also at the end of a short cluster (`-vp<pw>`, `-sNp<pw>`); a separated `-p` is a prompt, not a password. A cluster ends only at a letter that takes a value in **every** program of the family (`u h P S`): `-r`, `-w`, `-T` and `-e` take none in some of them (`mysql -rp<pw>`) |
    | `sshpass` | `-p <pw>` and attached `-p<pw>` |
    | `redis-cli` | `-a <pw>` |
    | `ldapsearch`, `ldapmodify`, `ldapadd`, `ldapdelete`, `ldapwhoami`, `ldappasswd` | `-w <pw>` and attached `-w<pw>` |
