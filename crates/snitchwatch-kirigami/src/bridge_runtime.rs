@@ -267,15 +267,6 @@ impl BridgeHandles {
         {
             return Err(SendClientMessageError::StaleSession);
         }
-        // The id and the action name only, never the payload (O04-1): the
-        // bridge logs the same id, so one grep follows a request across both.
-        let (action, request_id) = (
-            message.action(),
-            message
-                .request_id()
-                .filter(|id| snitchwatch_bridge::ws_messages::valid_request_id(id))
-                .map(str::to_owned),
-        );
         self.inbound_tx
             .try_send(QueuedClientMessage {
                 connection_id: connection.connection_id,
@@ -284,11 +275,6 @@ impl BridgeHandles {
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => SendClientMessageError::Full,
                 mpsc::error::TrySendError::Closed(_) => SendClientMessageError::Stopped,
-            })
-            .inspect(|()| {
-                if let Some(id) = request_id {
-                    tracing::debug!(corr = %id, action, "queued a request for the bridge");
-                }
             })
     }
 }
@@ -531,11 +517,13 @@ async fn connect_and_relay(
     set_status(status, LinkState::Connected, "Connected to bridge service");
     tracing::info!(socket = %socket_path.display(), "connected to bridge service");
 
+    let mut request_log = request_log::RequestLog::default();
     loop {
         tokio::select! {
             outbound = inbound_rx.recv() => match outbound {
                 Some(queued) if is_current_connection(connection, queued.connection_id) => {
-                    ws.send(Message::Text(serde_json::to_string(&queued.message)?)).await?
+                    ws.send(Message::Text(serde_json::to_string(&queued.message)?)).await?;
+                    request_log.sent(&queued.message);
                 }
                 Some(_) => {
                     tracing::debug!("dropping client message from a stale bridge connection");
@@ -545,11 +533,7 @@ async fn connect_and_relay(
             incoming = ws.next() => match incoming {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<ServerMessage>(&text) {
                     Ok(message) => {
-                        if let ServerMessage::RuleCommandResult { request_id: id, .. } = &message {
-                            if snitchwatch_bridge::ws_messages::valid_request_id(id) {
-                                tracing::debug!(corr = %id, "bridge answered a rule request");
-                            }
-                        }
+                        request_log.received(&message);
                         pending_rows::observe(connection, connection_id, &message);
                         daemon_policy::observe(connection, connection_id, &message);
                         forward_shell_message(
@@ -840,6 +824,9 @@ fn startup_status_of(outcome: &Outcome) -> (bool, String) {
 pub use snitchwatch_bridge::filter_pause::PauseState as BridgePauseState;
 pub use snitchwatch_bridge::notice::Notice as BridgeNotice;
 pub use snitchwatch_bridge::tray_state::TrayState as BridgeTrayState;
+
+#[path = "bridge_runtime/request_log.rs"]
+mod request_log;
 
 #[path = "bridge_runtime/daemon_policy.rs"]
 mod daemon_policy;

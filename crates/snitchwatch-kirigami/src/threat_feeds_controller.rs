@@ -2,7 +2,7 @@
 //! Replies are private to this client, so they get their own channel instead
 //! of the shared live stream (like history).
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -288,7 +288,7 @@ impl qobject::ThreatFeedsController {
             return false;
         }
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        let id = format!("threat-ui-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        let id = crate::request_session::next("threat-ui", &NEXT_ID);
         wire["requestId"] = json!(id);
         let sent = serde_json::from_value::<ClientMessage>(wire)
             .is_ok_and(|msg| handles.try_send_for_session(session, msg).is_ok());

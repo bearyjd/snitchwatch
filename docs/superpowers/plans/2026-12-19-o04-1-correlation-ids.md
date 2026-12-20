@@ -53,7 +53,9 @@ through the bridge log, to the daemon's own `[notification] change rule ...
   host, path or process.
 - GUI (OD7): request ids become `<prefix>-<session>-<n>`, `<session>` a random
   32-bit hex value chosen once per GUI start. The GUI logs the corr at DEBUG
-  when it sends and when the reply arrives. No payload.
+  when the socket sends and when a reply matches a recent request sent on
+  that connection. Blocklist pages continue to use their existing stable
+  per-GUI identifier across requests.
 
 ## Files
 
