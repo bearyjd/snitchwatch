@@ -1,0 +1,95 @@
+# C06-1a: redactor core (`redact_text`, leaf rules, `DepthBudget`)
+
+Spec: [C06 process tree and args](../specs/2026-12-19-c06-process-tree-and-args.md),
+phase C06-1. Issue #485 (items M2 and M3). This is the first half of C06-1; the
+second half (C06-1b) adds `redact_argv`, the stage 3 command splitter and the
+stage 6 per-program table.
+
+## Goal
+
+A pure module `snitchwatch_bridge::redact` with no I/O that hides common secrets
+in free text, plus the pure `DepthBudget` type that C06-1b will use to bound
+stage 3 nesting. Nothing is wired: no wire message, no capability, no GUI, no
+caller outside tests. `redact_text` is what O04 (support bundle) will call.
+
+## Owner decisions taken (spec recommendations)
+
+OD4 entropy rule **on** (24+ chars of `[A-Za-z0-9+/_=-]` at >= 4.0 bits/char,
+plus a fixed rule for hex runs of 32+). OD6 wrapper/flag tables are 1b. OD9 the
+module is the single shared pipeline. No other decision affects this PR.
+
+## Design decisions made here
+
+1. **Rules emit spans, not strings.** Every stage reports byte ranges into one
+   canonical string (the hazard-stripped input), each with a replacement. The
+   ranges are merged (overlaps and touching ranges become one; a secret marker
+   beats a home rewrite) and the line is rendered once. This makes the M2 union
+   over two splits trivial: both word lists add spans to the same set.
+2. **Hazard strip comes first, on the whole line** (`strip_hazards_keep_whitespace`).
+   It keeps `\n \r \t \v \f`, so it cannot glue words, and it makes
+   `Author\u200bization: Basic ...` visible to the header rule. The spec text
+   ordered the header rule before the per-word strip; the whole-line strip is
+   strictly safer and the spec is amended to say so.
+3. **M2.** The quote-aware splitter never fails: an unclosed quote runs to the
+   end of the text and the result reports `balanced: false`. `redact_text` runs
+   the leaf stages over the quote-aware words **and** over a plain whitespace
+   split, whenever the text holds a quote character. The union of spans is
+   used. Running both on balanced text too is a small deliberate extension of
+   the spec (M2 asked only for the failure case): two stray apostrophes
+   (`couldn't ... don't`) pair up and swallow the middle of the line without
+   any failure. Cost: two linear passes.
+4. **M3.** `DepthBudget` is a `Copy` value with three independent counters
+   (wrapper 4, shell string 3, leftover rescan 2). `enter_*(self)` returns the
+   child budget or `CapHit { scope }`. Entering one scope never touches the
+   others. The stage 3 splitter that uses it lands in 1b.
+5. **Output of `redact_text`.** Control whitespace characters become one space
+   each (words are separated, never glued); the result is capped at 8192
+   characters (the total bound) with `…`. The per-argument 1024 cap is for argv
+   and is a constant here only.
+6. **Fail closed.** `try_redact_text` returns `Result<_, RedactError>` (a step
+   budget guards against accidental super-linear work); `redact_text` turns an
+   error into the fixed `[redacted: redaction failed]`. No panics: span ends
+   are snapped to char boundaries.
+7. `is_display_hazard` in `translator/display.rs` becomes `pub(crate)` (one
+   word) so the keep-whitespace strip reuses the table instead of copying it.
+   `MAX_PATH_CHARS` aliases `history::caps::PROCESS_PATH`.
+
+## Files
+
+- new `crates/snitchwatch-bridge/src/redact.rs` (API, types, constants),
+  `redact/{bounds,hazards,names,split,spans,stages,tokens,home,depth}.rs`,
+  tests `redact/redact_tests.rs` (+ `redact_corpus_tests.rs` if needed).
+- `lib.rs`: one `pub mod redact;`. `translator/display.rs`: one visibility word.
+- spec amendment (M2, M3, #485 cross reference, phased table split).
+
+## Tests (TDD, failing first against a pass-through stub)
+
+Table corpus per leaf rule in attached and separated form; negatives (`ssh -p 22`,
+`--keyboard`, `--passive`, `--author`, `/home/<self>` vs another home, owner_home
+`None`); the spec's `redact_text` table (credentials URL, `token=`, JWT, 32-hex,
+`/home/other/x` hidden; host, IP, non-home path survive; newline/tab separate;
+`Authorization: Basic dXNlcjpTM2NyZXQ=` and `connect password='a b' host=h`);
+the zero-width header case; the M2 cases (`couldn't auth <token>`,
+`couldn't auth token=S3cret`, stray `"` before `https://me:pw@h`, two stray
+apostrophes); the M3 `DepthBudget` tests including the 4th-OK / 5th-CapHit
+boundary and counter independence; stage 1 cut cases (touching token, cut on
+whitespace, multibyte char straddling byte 16384); `KNOWN_MISSES` that fails if
+a listed miss starts being redacted; proptest no-panic and a step-counter bound
+(2 MiB single argument, 100,000 words).
+
+Each new guard gets a mutation check, reported in the PR.
+
+## Risks
+
+- **Entropy rule over-redaction.** The character class includes `/` and `-`, so
+  a long path is one run and may pass 4.0 bits/char. Runs are maximal (no sliding
+  windows, keeping it linear). Accepted by OD4; the "non-home path survives" test
+  uses a short path and the entropy of long realistic paths is measured in a test.
+- **False negatives** remain (the `KNOWN_MISSES` list is the honest record).
+- A `sensitive-name:` colon rule hides the rest of the line (spec: value to end
+  of line); log lines with `session: started ...` lose their tail. Accepted.
+
+## Wire / capability impact
+
+None. No message, no capability string, no GUI state, no history change, no
+consent-text change, no `Cargo.lock` change.
