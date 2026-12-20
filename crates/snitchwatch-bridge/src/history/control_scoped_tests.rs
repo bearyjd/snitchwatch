@@ -288,18 +288,36 @@ fn a_leftover_journal_refuses_and_leaves_the_files_alone() {
     assert!(rig.gate.slot().get().is_some(), "recording restarted");
 }
 
+/// Seed 100 recent victims and a survivor at the exclusive upper bound.
+fn seed_chunked_range(rig: &GateRig) -> i64 {
+    let to = now_ms();
+    let mut events: Vec<_> = (0..100)
+        .map(|i| {
+            let mut target = event("/usr/bin/curl", &format!("h{i}"), to - 100 + i);
+            target.rule = Some(rule(&format!("rule-h{i}"), "allow"));
+            target
+        })
+        .collect();
+    // The victims fill curl's per-process burst. Use a separate process so
+    // the survivor does not depend on a token refilling between submissions.
+    let mut survivor = event("/usr/bin/wget", "kept", to);
+    survivor.rule = Some(rule("rule-kept", "allow"));
+    events.push(survivor);
+    let capture = rig.gate.slot().get().expect("recording");
+    capture.observe(&events.iter().collect::<Vec<_>>());
+    wait_for("the rows", || rows(rig) == 101);
+    to
+}
+
 #[test]
 fn removal_is_chunked_with_a_marker_and_stops_at_its_time_limit() {
     let rig = gate_rig(Limits {
         removal: Duration::ZERO,
         ..Limits::default()
     });
-    let many: Vec<(String, i64)> = (0..100).map(|i| (format!("h{i}"), 1_000 + i)).collect();
-    let many: Vec<(&str, i64)> = many.iter().map(|(h, t)| (h.as_str(), *t)).collect();
-    seed(&rig, &many);
-    seed(&rig, &[("kept", 10_000)]);
+    let to = seed_chunked_range(&rig);
     let client = rig.gate.preview_client();
-    let token = client.preview_range(0, 10_000).unwrap().token;
+    let token = client.preview_range(0, to).unwrap().token;
     let chunks = RefCell::new(0);
     let result = client.delete_range_observed(token, &|step| {
         if matches!(step, ScopedStep::Chunk(_)) {
@@ -339,12 +357,9 @@ fn a_set_that_fits_one_chunk_is_not_called_partial_when_time_is_spent() {
 #[test]
 fn a_full_removal_takes_every_chunk_with_its_marker() {
     let rig = gate_rig(Limits::default());
-    let many: Vec<(String, i64)> = (0..100).map(|i| (format!("h{i}"), 1_000 + i)).collect();
-    let many: Vec<(&str, i64)> = many.iter().map(|(h, t)| (h.as_str(), *t)).collect();
-    seed(&rig, &many);
-    seed(&rig, &[("kept", 10_000)]);
+    let to = seed_chunked_range(&rig);
     let client = rig.gate.preview_client();
-    let token = client.preview_range(0, 10_000).unwrap().token;
+    let token = client.preview_range(0, to).unwrap().token;
     let chunks = RefCell::new(0);
     assert_eq!(
         client.delete_range_observed(token, &|step| {
