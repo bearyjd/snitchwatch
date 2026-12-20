@@ -83,6 +83,13 @@ impl StringIndex {
         if w == "--" || w == "-" {
             return done(j + 1, has_c);
         }
+        // fish: `--command STRING` is `-c STRING`, `--command=STRING` is attached.
+        if fish && w == "--command" {
+            return done(j + 1, true);
+        }
+        if fish && w.starts_with("--command=") {
+            return done(j, true);
+        }
         if w.starts_with("--") {
             let skip = if matches!(w, "--rcfile" | "--init-file") {
                 2
@@ -121,13 +128,18 @@ pub(super) struct Commands {
 /// and `balanced` is false.
 #[cfg(test)]
 pub(super) fn split_commands(text: &str, r: Range<usize>) -> Commands {
-    split_commands_with(text, r, false)
+    split_commands_with(text, r, None)
 }
 
-/// [`split_commands`], optionally reading a newline as a space: the joined
-/// words of `ssh HOST WORD...` are separated by the `\n` that joins argv elements,
-/// and the remote shell sees a space there.
-pub(super) fn split_commands_with(text: &str, r: Range<usize>, newline_is_space: bool) -> Commands {
+/// [`split_commands`], optionally reading the newline after each of `joins` (the
+/// element ranges) as a space: the joined words of `ssh HOST WORD...` are
+/// separated by the `\n` that joins argv elements, and the remote shell sees a
+/// space there. A newline inside an element still ends the command.
+pub(super) fn split_commands_with(
+    text: &str,
+    r: Range<usize>,
+    joins: Option<&[Range<usize>]>,
+) -> Commands {
     let b = text.as_bytes();
     let n = r.end;
     let mut out = Commands {
@@ -166,12 +178,27 @@ pub(super) fn split_commands_with(text: &str, r: Range<usize>, newline_is_space:
                 end_command(&mut out, &mut cur);
                 i += 2;
             }
-            b'&' if is_redirect_amp(b, i) => {
+            b'\n' if joins.is_some_and(|j| j.binary_search_by_key(&i, |g| g.end).is_ok()) => {
+                end_word(&mut cur, &mut start, i);
+                i += 1;
+            }
+            // `>|` (clobber) is a redirection, not a pipe.
+            b'|' if i > 0 && b[i - 1] == b'>' => {
                 start.get_or_insert(i);
                 i += 1;
             }
-            b'\n' if newline_is_space => {
-                end_word(&mut cur, &mut start, i);
+            // A redirection starts its own word (`curl>out`, `mysql<in`), so the
+            // program word in front of it stays a program word. Digits before it
+            // are its file descriptor (`2>out`).
+            b'<' | b'>' | b'&' if starts_redirect(b, i, start.map(|s| &b[s..i])) => {
+                if start.is_some_and(|s| !b[s..i].iter().all(u8::is_ascii_digit)) {
+                    end_word(&mut cur, &mut start, i);
+                }
+                start.get_or_insert(i);
+                i += 1;
+            }
+            b'&' if is_redirect_amp(b, i) => {
+                start.get_or_insert(i);
                 i += 1;
             }
             b'\n' | b';' | b'|' | b'&' | b'(' | b')' | b'`' => {
@@ -194,6 +221,18 @@ pub(super) fn split_commands_with(text: &str, r: Range<usize>, newline_is_space:
     }
     end_command(&mut out, &mut cur);
     out
+}
+
+/// A `<`, `>` or the `&` of `&>` at `i` that begins a redirection operator, not
+/// one that continues it (`>>`, `>&`, `&>`). `word` is the word so far.
+pub(super) fn starts_redirect(b: &[u8], i: usize, word: Option<&[u8]>) -> bool {
+    if word.is_some_and(|w| matches!(w.last(), Some(b'<' | b'>' | b'&'))) {
+        return false;
+    }
+    match b[i] {
+        b'&' => b.get(i + 1) == Some(&b'>'),
+        _ => true,
+    }
 }
 
 /// An `&` that is part of a redirection (`2>&1`, `>&2`, `<&3`, `&>file`,

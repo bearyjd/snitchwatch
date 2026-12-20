@@ -118,3 +118,28 @@ new guard is flipped by hand and the failing test names are recorded in the PR:
 a wrapper row, `-c` takes no argument, each `DepthBudget` call site, the run
 collapse, the per-element quote split, the cut marker, the table-anywhere rule,
 the every-row fallback condition.
+
+## Review round 7 (adversarial and Codex findings on the PR head)
+
+Fixed, each with a failing row first in `redact/review7_tests.rs`:
+- `rescan` also scans the element with the command separators cut out
+  (`shell_plain_split`), still without the every-row fallback: `watch
+  'true;mysql -p...'`, `gcloud ... --command=cd /app;mysql -p...`, `pssh`.
+- A wrapper cap hit scans each over-deep element with whitespace as free text
+  (stages 4 to 9, every row), as the spec says.
+- `runuser --user U` and `--user=U` set the user flag like `-u`.
+- A login shell's `argv[0]` (`-bash`) is a shell and is not "unidentified".
+- fish `--command STRING` and `--command=STRING`.
+- A redirection (`curl>out`, `mysql<in`, `&>f`, `>|f`) starts its own word and
+  `>|` is not a pipe, in both splitters.
+- The header-name-across-words rule accepts spaces around the colon; curl's `#`
+  flag does not end a cluster.
+- Only the newline that joins `ssh` words reads as a space; every element of
+  the joined command keeps its whitespace; a clipped empty element is neither
+  rewritten nor counted.
+
+Not fixed here (listed in the PR comment): quote removal before flag matching
+(`curl -'u'`), getopt abbreviations, `Authorization: Bearer` scheme extension
+across elements, the `ssh` remote budget (charging it once deepens the
+adversarial worst case to about 0.63 of the step limit), the JSON rule across
+the element join, `mysql "-p"`, a separator word taken as a separated value.

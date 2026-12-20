@@ -111,6 +111,12 @@ fn command(
     let mut index: Option<shell::StringIndex> = None;
     for (j, name) in names.iter().enumerate() {
         let shell = basename(name);
+        // A login shell's argv[0] has a leading dash (`su -l u -c CMD`).
+        let shell = if j == 0 {
+            shell.trim_start_matches('-')
+        } else {
+            shell
+        };
         if shell::is_shell(shell) {
             let index = index.get_or_insert_with(|| shell::StringIndex::new(names.len()));
             let before = index.visited;
@@ -163,10 +169,18 @@ fn command(
     // there is none).
     if let Some(at) = walk.cap_hit {
         programs::rows_pass(c.s, &words[at..], &names[at..], true)?;
+        // The over-deep string is free text: an element with whitespace holds
+        // words of its own (`x -pS3cret`, `cd /;mysql -pS3cret`).
+        for w in &words[at..] {
+            if text.as_bytes()[w.clone()].iter().any(|&b| is_ws(b)) {
+                free_text(c, w.clone())?;
+            }
+        }
     } else if mode == Mode::Top && !any_table && !walk.no_program {
-        let unidentified = walk
-            .program
-            .is_none_or(|p| names[p].trim_start_matches(['\'', '"']).starts_with('-'));
+        let unidentified = walk.program.is_none_or(|p| {
+            names[p].trim_start_matches(['\'', '"']).starts_with('-')
+                && !(p == 0 && shell::is_shell(basename(&names[p]).trim_start_matches('-')))
+        });
         if unidentified {
             programs::rows_pass(c.s, &words[walk.end..], &names[walk.end..], true)?;
         }
@@ -195,13 +209,19 @@ fn attached_start(
         .map(|(end, _)| end))
 }
 
+/// Mark every element the range touches (a joined `ssh` command spans several).
 fn mark_command(c: &mut Ctx, r: &Range<usize>) {
-    let i = c
+    let first = c
         .segs
         .partition_point(|s| s.start <= r.start)
         .saturating_sub(1);
-    if let Some(flag) = c.cmd_elem.get_mut(i) {
-        *flag = true;
+    for (i, seg) in c.segs.iter().enumerate().skip(first) {
+        if i > first && seg.start >= r.end {
+            break;
+        }
+        if let Some(flag) = c.cmd_elem.get_mut(i) {
+            *flag = true;
+        }
     }
 }
 
@@ -220,7 +240,7 @@ fn shell_string(
     mark_command(c, &r);
     let text = c.s.text;
     c.s.tick(r.len() + 1)?;
-    let parsed = split_commands_with(text, r.clone(), newline_is_space);
+    let parsed = split_commands_with(text, r.clone(), newline_is_space.then_some(c.segs));
     for cmd in &parsed.commands {
         process_argv(c, cmd, child, Mode::Top)?;
     }
@@ -230,8 +250,7 @@ fn shell_string(
         // `;curl` glued to a word inside two stray apostrophes).
         let plain = shift(plain_split(&text[r.clone()]), r.start);
         scan_plain(c, &plain, !parsed.balanced)?;
-        let cut = shift(shell_plain_split(&text[r.clone()]), r.start);
-        scan_plain(c, &cut, !parsed.balanced)?;
+        scan_cut(c, &r, !parsed.balanced)?;
     }
     Ok(())
 }
@@ -274,7 +293,8 @@ fn rescan(c: &mut Ctx, mut r: Range<usize>, budget: DepthBudget) -> Result<(), R
             if inner == r || inner.is_empty() {
                 // Whitespace only inside quotes in the middle of the word.
                 let plain = shift(plain_split(&text[r.clone()]), r.start);
-                return scan_plain(c, &plain, false);
+                scan_plain(c, &plain, false)?;
+                return scan_cut(c, &r, false);
             }
             r = inner;
             continue;
@@ -286,5 +306,19 @@ fn rescan(c: &mut Ctx, mut r: Range<usize>, budget: DepthBudget) -> Result<(), R
         let plain = shift(plain_split(&text[r.clone()]), r.start);
         scan_plain(c, &plain, false)?;
     }
-    Ok(())
+    // A separator glued to a word (`true;mysql -p...`) hides the table word
+    // from the split above: cut it out and scan again, still without the
+    // every-row fallback.
+    scan_cut(c, &r, false)
+}
+
+/// The plain split with the command separators cut out, scanned as words.
+/// Nothing to cut when the text holds none of those bytes.
+fn scan_cut(c: &mut Ctx, r: &Range<usize>, every: bool) -> Result<(), RedactError> {
+    let cuts = |b: &u8| matches!(b, b';' | b'|' | b'&' | b'(' | b')' | b'`' | b'<' | b'>');
+    if !c.s.text.as_bytes()[r.clone()].iter().any(cuts) {
+        return Ok(());
+    }
+    let cut = shift(shell_plain_split(&c.s.text[r.clone()]), r.start);
+    scan_plain(c, &cut, every)
 }

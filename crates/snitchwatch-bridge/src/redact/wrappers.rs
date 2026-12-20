@@ -284,6 +284,7 @@ fn skip_options(w: &Wrapper, names: &[String], from: usize, out: &mut Walk) -> (
                 None => (long, false),
             };
             let key = format!("--{key}");
+            user_flag |= key == "--user" && w.kind == Kind::Login;
             if w.cmd_long.contains(&key.as_str()) {
                 if attached {
                     let offset = key.len() + 1;

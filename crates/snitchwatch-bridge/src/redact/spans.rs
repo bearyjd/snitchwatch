@@ -150,6 +150,10 @@ impl<'a> Scan<'a> {
             let (mut out, mut count, mut pos) = (String::new(), 0, seg.start);
             for s in merged[first..].iter().take_while(|s| s.start < seg.end) {
                 let (a, b) = (s.start.max(seg.start), s.end.min(seg.end));
+                if a >= b {
+                    // The span only touches this element (an empty one).
+                    continue;
+                }
                 out.push_str(self.text.get(pos..a).ok_or(RedactError::Internal)?);
                 out.push_str(s.kind.text());
                 count += usize::from(!matches!(s.kind, Kind::Home(_)));

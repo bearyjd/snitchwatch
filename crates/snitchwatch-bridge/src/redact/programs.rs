@@ -6,6 +6,7 @@
 //! `ssh`, `scp`, `nc` and others. Hiding never reaches before the flag, so a
 //! quote in the middle of a word can only over-hide.
 
+use super::hazards::is_ws;
 use super::headers::is_name_byte;
 use super::shell::basename;
 use super::spans::Scan;
@@ -208,7 +209,7 @@ fn cluster_value(ft: &str, flags: &str, takes_value: &str) -> Option<usize> {
         if flags.contains(ch) {
             return Some(1 + i + ch.len_utf8());
         }
-        if takes_value.contains(ch) || !ch.is_ascii_alphanumeric() {
+        if takes_value.contains(ch) || !(ch.is_ascii_alphanumeric() || ch == '#') {
             return None;
         }
     }
@@ -223,9 +224,11 @@ fn hide_after(s: &mut Scan, r: Range<usize>, delim: char) {
 }
 
 /// The name before a trailing `:` in an element that ends with it
-/// (`Authorization:`), when the colon is the last byte (quotes aside).
+/// (`Authorization:`), when the colon is the last byte (quotes and spaces aside).
 pub(super) fn header_name_before_colon(word: &str) -> Option<&str> {
-    let h = word.trim_end_matches(['\'', '"']).strip_suffix(':')?;
+    let ws = |c: char| c.is_ascii() && is_ws(c as u8);
+    let h = word.trim_end_matches(['\'', '"']).trim_end_matches(ws);
+    let h = h.strip_suffix(':')?.trim_end_matches(ws);
     let start = h
         .bytes()
         .rposition(|b| !is_name_byte(b))
