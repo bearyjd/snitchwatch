@@ -199,6 +199,7 @@ impl Shared {
         Pending::Shared(rx)
     }
 
+    #[cfg(test)]
     pub(crate) fn waiter_count(&self) -> usize {
         lock(&self.waiters).len()
     }
@@ -738,8 +739,8 @@ impl Writer {
 }
 
 #[cfg(test)]
-#[path = "audit_writer_tests.rs"]
-mod tests;
-#[cfg(test)]
 #[path = "audit_writer_task_tests.rs"]
 mod task_tests;
+#[cfg(test)]
+#[path = "audit_writer_tests.rs"]
+mod tests;

@@ -78,7 +78,12 @@ fn seed(path: &Path, networks: &[Option<&str>]) {
 }
 
 fn networks_of(reply: &PageReply) -> Vec<Option<String>> {
-    reply.page.records.iter().map(|r| r.network.clone()).collect()
+    reply
+        .page
+        .records
+        .iter()
+        .map(|r| r.network.clone())
+        .collect()
 }
 
 #[tokio::test]
@@ -148,7 +153,10 @@ async fn an_enable_is_written_with_its_consent_and_flips_the_mirror_once_queued(
     stop(handle, join).await;
     let saved = ring_of(&path);
     assert!(saved.network_ids().enabled);
-    assert_eq!(saved.network_ids().consent_text_id.as_deref(), Some(CONSENT));
+    assert_eq!(
+        saved.network_ids().consent_text_id.as_deref(),
+        Some(CONSENT)
+    );
 }
 
 #[tokio::test]
@@ -231,7 +239,10 @@ async fn a_disable_erases_the_canary_from_the_ring_the_page_and_the_file_and_kee
     assert!(handle.network_mirror());
     handle.record(rec(Kind::Activated, Some(CANARY))).unwrap();
     let before = page(&handle).await;
-    assert!(networks_of(&before).contains(&Some(CANARY.to_string())), "control");
+    assert!(
+        networks_of(&before).contains(&Some(CANARY.to_string())),
+        "control"
+    );
 
     let disabled = within(handle.disable_networks(Some(5)).unwrap().wait())
         .await
@@ -279,7 +290,9 @@ async fn a_record_built_after_a_disable_but_read_before_it_is_still_stripped() {
     after_read.open();
 
     assert_eq!(within(disable.wait()).await.unwrap().erased, Some(true));
-    assert!(networks_of(&page(&handle).await).iter().all(Option::is_none));
+    assert!(networks_of(&page(&handle).await)
+        .iter()
+        .all(Option::is_none));
     stop(handle, join).await;
     assert!(!text_of(&path).contains(CANARY));
 }
@@ -325,7 +338,11 @@ async fn a_record_built_after_a_clear_and_read_before_it_survives_after_the_clea
     handle.record(rec(Kind::Activated, None)).unwrap();
     after_read.arrived().await;
     after_read.grant(1);
-    assert_eq!(page(&handle).await.page.records.len(), 1, "flushed to the ring");
+    assert_eq!(
+        page(&handle).await.page.records.len(),
+        1,
+        "flushed to the ring"
+    );
 
     handle.record(rec(Kind::Deactivated, None)).unwrap(); // built before the bump
     after_read.arrived().await; // the writer holds it
@@ -362,8 +379,15 @@ async fn two_concurrent_clears_leave_one_cleared_record_the_later_one() {
             assert!(within(pending.wait()).await.unwrap().cleared);
         }
         let reply = page(&handle).await;
-        assert_eq!(reply.page.records.len(), 1, "the second clear removed the first");
-        assert_eq!(reply.page.records[0].seq, 2, "the later one, by epoch and seq");
+        assert_eq!(
+            reply.page.records.len(),
+            1,
+            "the second clear removed the first"
+        );
+        assert_eq!(
+            reply.page.records[0].seq, 2,
+            "the later one, by epoch and seq"
+        );
         stop(handle, join).await;
     }
 }
@@ -374,9 +398,15 @@ async fn a_clear_under_a_full_record_channel_still_completes_and_leaves_only_cle
     let top = Gate::closed();
     let (handle, join) = start(&path_in(&dir), gated(&top));
     for _ in 0..RECORD_CHANNEL {
-        assert_eq!(handle.record(rec(Kind::Activated, None)), Ok(Offered::Queued));
+        assert_eq!(
+            handle.record(rec(Kind::Activated, None)),
+            Ok(Offered::Queued)
+        );
     }
-    assert_eq!(handle.record(rec(Kind::Activated, None)), Ok(Offered::Dropped));
+    assert_eq!(
+        handle.record(rec(Kind::Activated, None)),
+        Ok(Offered::Dropped)
+    );
     let clear = handle.clear(Some(1)).unwrap();
     top.open();
     assert!(within(clear.wait()).await.unwrap().cleared);
@@ -417,7 +447,10 @@ async fn a_stalled_writer_drops_the_excess_and_the_next_record_carries_the_count
             ..Default::default()
         },
     );
-    assert_eq!(handle.record(rec(Kind::Activated, None)), Ok(Offered::Queued));
+    assert_eq!(
+        handle.record(rec(Kind::Activated, None)),
+        Ok(Offered::Queued)
+    );
     write.arrived().await; // the writer holds record 1, inside its first write
     let outcomes: Vec<_> = (0..39)
         .map(|_| handle.record(rec(Kind::Activated, None)).unwrap())
@@ -429,17 +462,27 @@ async fn a_stalled_writer_drops_the_excess_and_the_next_record_carries_the_count
     write.open();
 
     assert_eq!(page(&handle).await.page.records.len(), 33);
-    assert_eq!(handle.record(rec(Kind::Activated, None)), Ok(Offered::Queued));
+    assert_eq!(
+        handle.record(rec(Kind::Activated, None)),
+        Ok(Offered::Queued)
+    );
     let reply = page(&handle).await;
     assert_eq!(reply.page.records[0].dropped_before, Some(7));
     assert_eq!(reply.dropped_since_load, 7);
-    assert_eq!(handle.record(rec(Kind::Activated, None)), Ok(Offered::Queued));
+    assert_eq!(
+        handle.record(rec(Kind::Activated, None)),
+        Ok(Offered::Queued)
+    );
     assert_eq!(page(&handle).await.page.records[0].dropped_before, None);
     stop(handle, join).await;
 
     let saved = ring_of(&path);
     assert_eq!(
-        saved.records().iter().filter(|r| r.dropped_before == Some(7)).count(),
+        saved
+            .records()
+            .iter()
+            .filter(|r| r.dropped_before == Some(7))
+            .count(),
         1,
         "persisted in the file"
     );
@@ -477,12 +520,21 @@ async fn a_clear_replaces_a_bridge_owned_file_that_cannot_be_used() {
     let (handle, join) = start(&path, Gates::default());
     assert!(!page(&handle).await.persistent);
     let answer = within(handle.clear(Some(3)).unwrap().wait()).await.unwrap();
-    assert_eq!(answer, ClearAnswer { cleared: true, reason: None });
+    assert_eq!(
+        answer,
+        ClearAnswer {
+            cleared: true,
+            reason: None
+        }
+    );
     stop(handle, join).await;
     let saved = ring_of(&path);
     assert_eq!(saved.records().len(), 1);
     assert_eq!(saved.records()[0].kind, Kind::Cleared);
-    assert!(!saved.network_ids().enabled, "a replaced file starts with it off");
+    assert!(
+        !saved.network_ids().enabled,
+        "a replaced file starts with it off"
+    );
 }
 
 #[tokio::test]
@@ -501,12 +553,22 @@ async fn a_clear_leaves_a_symlink_or_hard_linked_file_untouched_and_says_why() {
         let answer = within(handle.clear(None).unwrap().wait()).await.unwrap();
         assert_eq!(
             answer,
-            ClearAnswer { cleared: false, reason: Some(CLEAR_FAILED_REASON) }
+            ClearAnswer {
+                cleared: false,
+                reason: Some(CLEAR_FAILED_REASON)
+            }
         );
-        assert_eq!(page(&handle).await.page.records.len(), 1, "the ring was cleared");
+        assert_eq!(
+            page(&handle).await.page.records.len(),
+            1,
+            "the ring was cleared"
+        );
         stop(handle, join).await;
         assert_eq!(std::fs::read(&other).unwrap(), b"not json");
-        assert_eq!(std::fs::symlink_metadata(&path).unwrap().is_symlink(), !hard);
+        assert_eq!(
+            std::fs::symlink_metadata(&path).unwrap().is_symlink(),
+            !hard
+        );
     }
 }
 

@@ -261,3 +261,16 @@ fn seqs_are_drawn_from_one_counter_seeded_above_the_loaded_file() {
     assert_eq!(shared.next_seq.fetch_add(1, Ordering::SeqCst), 50);
     assert_eq!(Shared::new(0, false).next_seq.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn the_channel_and_waiter_sizes_are_the_spec_ones() {
+    assert_eq!(
+        (
+            RECORD_CHANNEL,
+            PRIORITY_CHANNEL,
+            READ_CHANNEL,
+            MAX_DISABLE_WAITERS
+        ),
+        (32, 4, 8, 16)
+    );
+}

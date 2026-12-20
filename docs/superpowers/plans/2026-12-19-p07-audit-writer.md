@@ -26,11 +26,13 @@ guard) belong to those phases and are not touched.
 
 - `profiles/audit_writer.rs` (new): `AuditHandle` (producer side), the writer
   task, the pure `Core` state machine it drives, test-build gates.
-- `profiles/audit_writer_tests.rs`, `audit_writer_commands_tests.rs` (new).
+- `profiles/audit_writer_tests.rs` (the synchronous core), `audit_writer_task_tests.rs`
+  (the task end to end), `audit_writer_gates.rs` (test-build gates that stop the
+  writer at a point and tell the test it got there; no sleeps) (new).
 - `profiles/audit.rs`: two small accessors the writer needs
   (`Ring::retain`, `AuditStore::read_blocked`).
 - `profiles/mod.rs`: `pub mod audit_writer;` and the M1 change in `enforce()`.
-- `profiles/tests.rs`: lock-order test.
+- `profiles/lock_order_tests.rs` (new): the M1 lock-order and stale-pass tests.
 - the spec, amended (see below).
 
 ## Design

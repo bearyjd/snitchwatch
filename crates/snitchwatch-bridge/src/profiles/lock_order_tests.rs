@@ -55,7 +55,9 @@ async fn manager_with_gate() -> (Arc<ProfilesManager>, Arc<GatedSink>) {
     );
     mgr.create_profile("home", "Home", vec![]).await.unwrap();
     mgr.add_rule("home", rule("r1")).await.unwrap();
-    mgr.create_profile("office", "Office", vec![]).await.unwrap();
+    mgr.create_profile("office", "Office", vec![])
+        .await
+        .unwrap();
     mgr.add_rule("office", rule("r2")).await.unwrap();
     (mgr, sink)
 }
