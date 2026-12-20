@@ -131,6 +131,13 @@ ColumnLayout {
             }
         }
 
+        ProcessDetailsSection {
+            Layout.fillWidth: true
+            controller: page.processDetailsController
+            rowId: page.inspectId
+            fresh: page.processDetailsSelection !== ""
+        }
+
         // Rule-match diagnostics (Little-Snitch-parity "which rule
         // decided this connection"). Only shown when a specific rule
         // name is known — a pending row ("awaiting decision") or a

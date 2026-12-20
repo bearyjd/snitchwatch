@@ -140,6 +140,8 @@ Kirigami.ApplicationWindow {
         id: wizardController
     }
 
+    ProcessDetailsSession { id: processDetailsControl }
+
     // Settings & Diagnostics (Tasks 15, 16). Autostart toggle + crash-log
     // viewer; both are plain-file-backed, no bridge dependency.
     SettingsController {
@@ -533,6 +535,8 @@ Kirigami.ApplicationWindow {
     Component {
         id: connectionsPageComponent
         ConnectionsPage {
+            processDetailsController: processDetailsControl
+            demoProcessDetails: appInfo.demoMode
             model: root.connectionsModelRef
             geoModel: root.geoModelRef
             bridgeFeed: root.bridgeFeedRef
@@ -615,6 +619,8 @@ Kirigami.ApplicationWindow {
     Component {
         id: diagnosticsPageComponent
         DiagnosticsPage {
+            processDetailsController: processDetailsControl
+            demoProcessDetails: appInfo.demoMode
             controller: settingsController
             geoModel: root.geoModelRef
         }
