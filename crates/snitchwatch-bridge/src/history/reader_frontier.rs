@@ -91,22 +91,33 @@ pub struct ScanView {
     pub matched: usize,
     pub scanned_from_ms: i64,
     pub scanned_to_ms: i64,
+    /// What the page's gap rows cover: the scanned window, not the matches.
+    /// Gaps are never filtered (an outage hides matching and non-matching
+    /// events alike), so the page says so instead of implying the filter.
+    pub gaps_scope: &'static str,
 }
+
+/// What a filtered page's gap rows cover.
+const GAPS_SCOPE_WINDOW: &str = "window";
 
 /// A filtered read's frontier and what it scanned, carried to the page.
 #[derive(Debug, Clone)]
 pub(in crate::history) struct Scan {
     /// Every event at or after this key was examined; `None`: nothing was.
     pub frontier: Option<(i64, i64)>,
-    /// The window ran out inside a range: its start was reached.
-    pub range_reached: bool,
+    /// Where the page's ledger window ends: the cursor, or the head (capped at
+    /// the range's end when that is sooner).
+    pub hi_ms: i64,
+    /// The range's start, when the scan ran out inside the range and so
+    /// reached it: the window starts there, and the read is over.
+    pub range_from_ms: Option<i64>,
     /// What the view adds to the page, at its widest (the bound is on bytes).
     pub bytes: usize,
     view: ScanView,
 }
 
 impl Scan {
-    fn new(view: ScanView, frontier: Option<(i64, i64)>, range_reached: bool) -> Self {
+    fn new(view: ScanView, frontier: Option<(i64, i64)>, hi_ms: i64, reached: Option<i64>) -> Self {
         let widest = ScanView {
             examined: usize::MAX,
             matched: usize::MAX,
@@ -117,7 +128,8 @@ impl Scan {
         let bytes = serde_json::to_vec(&widest).map_or(4096, |v| v.len() + 2);
         Self {
             frontier,
-            range_reached,
+            hi_ms,
+            range_from_ms: reached,
             bytes,
             view,
         }
@@ -235,15 +247,24 @@ impl Read<'_> {
             (true, Some(r)) => r.from_ms,
             _ => run.after.map_or(to, |k| k.0),
         };
+        // The ledger window ends no later than the head: a range may end past
+        // the clock, and the stretch after now is not recorded time. The scanned
+        // span ends there too, so a page has one upper edge.
+        let hi = self
+            .request
+            .cursor
+            .map_or_else(|| head.min(to), |c| c.ts_ms);
         let view = ScanView {
             filter: scoped.scope.echo(),
             range,
             examined: run.scanned,
             matched: run.scan.counted,
-            scanned_from_ms: from,
-            scanned_to_ms: to,
+            scanned_from_ms: from.min(hi),
+            scanned_to_ms: to.min(hi),
+            gaps_scope: GAPS_SCOPE_WINDOW,
         };
-        self.loaded.scan = Some(Scan::new(view, run.after, reached));
+        let range_from = scoped.scope.range().filter(|_| reached).map(|r| r.from_ms);
+        self.loaded.scan = Some(Scan::new(view, run.after, hi, range_from));
         self.loaded.events = run.rows;
         Ok(())
     }

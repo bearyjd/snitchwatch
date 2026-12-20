@@ -7,7 +7,7 @@
 //! interrupts a statement at the statement budget, at the query deadline, or
 //! on cancel; rows already read are kept.
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,8 +20,22 @@ use super::reader_filter::{Param, Range, Scope, Statement};
 use super::reader_registry::CancelToken;
 use super::session::{Session, SessionEnd};
 
-/// Progress-handler tick, in SQLite VM instructions.
+/// Progress-handler tick, in SQLite VM instructions: the clock is read this
+/// often by a statement that is not a scan window.
 const TICK_OPS: i32 = 1000;
+/// The tick of a filtered scan window, which is the one statement whose rows
+/// can be slow: the overrun past the statement budget is up to one tick of
+/// wall time, and a worst-case row (a `LIKE` over a 4 KB path) is some 43
+/// operations and 3 ms on a fast machine. A thousand operations were about
+/// 70 ms of overrun, a hundred are a few rows. The handler's own cost (one
+/// clock read) is nothing next to such a row. Other statements keep
+/// [`TICK_OPS`]: their rows are cheap, and a spent budget must not cut them
+/// before they step a row.
+const WINDOW_TICK_OPS: i32 = 100;
+/// `TICK_OPS` in units of `WINDOW_TICK_OPS`: how many handler calls make one
+/// ordinary tick.
+const TICKS_PER_ORDINARY: u32 = (TICK_OPS / WINDOW_TICK_OPS) as u32;
+const _: () = assert!(WINDOW_TICK_OPS > 0 && TICK_OPS % WINDOW_TICK_OPS == 0);
 /// More rows than the ledger's own ceiling (L1): never a reason to read on.
 pub(super) const LEDGER_ROWS_MAX: usize = 4096;
 
@@ -86,6 +100,10 @@ pub(super) struct Control {
     base: Instant,
     statement_start_ns: Arc<AtomicU64>,
     why: Arc<AtomicU8>,
+    /// Handler calls since the statement began, and whether the statement
+    /// checks its budget at every one (see [`WINDOW_TICK_OPS`]).
+    calls: Arc<AtomicU32>,
+    fine: Arc<AtomicBool>,
     budget: Duration,
     deadline: Duration,
     /// What the progress handler enforces now: the page's, or a validation's.
@@ -109,6 +127,8 @@ impl Control {
             base: Instant::now(),
             statement_start_ns: Arc::new(AtomicU64::new(0)),
             why: Arc::new(AtomicU8::new(WHY_NONE)),
+            calls: Arc::new(AtomicU32::new(0)),
+            fine: Arc::new(AtomicBool::new(false)),
             budget: limits.statement_budget,
             deadline: limits.query_deadline,
             live_budget_ns: Arc::new(AtomicU64::new(ns(limits.statement_budget))),
@@ -123,21 +143,29 @@ impl Control {
         let base = self.base;
         let start = Arc::clone(&self.statement_start_ns);
         let why = Arc::clone(&self.why);
+        let (calls, fine) = (Arc::clone(&self.calls), Arc::clone(&self.fine));
         let (budget, deadline) = (
             Arc::clone(&self.live_budget_ns),
             Arc::clone(&self.live_deadline_ns),
         );
         conn.progress_handler(
-            TICK_OPS,
+            WINDOW_TICK_OPS,
             Some(move || {
+                // Every call checks the statement budget; cancel and the
+                // deadline are read at the ordinary tick only, as before.
+                let call = calls.fetch_add(1, Ordering::Relaxed) + 1;
+                let ordinary = call % TICKS_PER_ORDINARY == 0;
+                if !ordinary && !fine.load(Ordering::Relaxed) {
+                    return false;
+                }
                 let now = ns(base.elapsed());
-                let reason = if token.is_cancelled() {
+                let reason = if ordinary && token.is_cancelled() {
                     WHY_CANCELLED
                 } else if now.saturating_sub(start.load(Ordering::Relaxed))
                     > budget.load(Ordering::Relaxed)
                 {
                     WHY_STATEMENT
-                } else if now > deadline.load(Ordering::Relaxed) {
+                } else if ordinary && now > deadline.load(Ordering::Relaxed) {
                     WHY_DEADLINE
                 } else {
                     return false;
@@ -166,8 +194,17 @@ impl Control {
 
     pub(super) fn begin_statement(&self) {
         self.why.store(WHY_NONE, Ordering::SeqCst);
+        self.calls.store(0, Ordering::Relaxed);
+        self.fine.store(false, Ordering::Relaxed);
         self.statement_start_ns
             .store(ns(self.base.elapsed()), Ordering::Relaxed);
+    }
+
+    /// The statement just begun reads the clock at every
+    /// [`WINDOW_TICK_OPS`] (a filtered scan window): for the statement budget
+    /// only, which is what bounds how long the file is held.
+    pub(super) fn fine_ticks(&self) {
+        self.fine.store(true, Ordering::Relaxed);
     }
 
     pub(super) fn cancelled(&self) -> bool {
@@ -532,6 +569,7 @@ fn run_window(
     let st = window_statement(seek, after, n, scope);
     let mut stmt = conn.prepare(&st.sql)?;
     ctl.begin_statement();
+    ctl.fine_ticks();
     let mut rows = stmt.query(rusqlite::params_from_iter(st.params.iter()))?;
     while let Some(row) = rows.next()? {
         window.rows.push(Stepped {

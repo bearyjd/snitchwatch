@@ -258,7 +258,10 @@ is two statements:
 
 **Window and ledger.** For filtered pages, the page window `[lo, hi]` is the
 **scanned** span: from the frontier `ts_ms`, or `fromMs` at `RangeStart`, up to
-the cursor (or `toMs`, or now). It is not derived from the events kept, so
+the cursor (or `toMs`, or now, whichever is sooner: a range may end up to a day
+past the clock, and time after now is not recorded time). A page that read to
+the oldest row with no range keeps the unfiltered end-of-history window. It is
+not derived from the events kept, so
 `lo_for` (`reader_page.rs:112-125`) gains a frontier input. Gap and session
 rows are read for the scanned window as today. **Gaps are not filtered**: an
 outage hides matching and non-matching events alike. The page says
@@ -369,7 +372,7 @@ and `tests/mock_opensnitchd` to generate events.
    or near-tied text) and a filter with the maximum values at the maximum
    substring length (4 values of 128 characters, near-matching text) that
    matches nothing. VM steps cannot see this cost, so the test measures
-   wall-clock and process CPU time. It asserts that the first request either
+   wall-clock and thread CPU time (`CLOCK_THREAD_CPUTIME_ID`). It asserts that the first request either
    completes its window within the statement budget plus a generous margin,
    or is cut **after stepping at least one row** and so moves the frontier,
    or, when the seek or a single row's predicate alone exceeds the budget, ends
@@ -422,9 +425,22 @@ and `tests/mock_opensnitchd` to generate events.
   and `example.org.attacker.net`. The GUI labels the term "contains", and a
   block or allow decision must never be derived from a history filter.
 - **Predicate cost per row** (a 4096-character `process_path` against four
-  128-character patterns, and the same for host and IP) is estimated at
-  milliseconds per row in the worst case, not measured. One `LIKE` cannot be
-  interrupted, so the caps and the worst-case test (test 3b) are the defence.
+  128-character patterns, and the same for host and IP). Measured in H03-1c
+  (test 3b, SQLite as bundled, fixture at the schema's full column lengths:
+  4096, 253 and 39 characters): about 2.8 ms per row in the worst case, against
+  about 5 microseconds for ordinary rows. One `LIKE` cannot be interrupted, and
+  the statement budget is only read at the progress handler's ticks. The tick
+  is 100 VM operations (about 2 worst-case rows, a few milliseconds), so the
+  longest statement is the 100 ms budget plus one tick: about 110 ms, against
+  the writer's 250 ms busy timeout, and the overrun does not grow with a slower
+  CPU the way a thousand-operation tick (about 70 ms here) would. That is kept
+  (OD2 numbers unchanged). Test 3b gates the property itself: a cut page ends
+  within the budget plus a margin and examines less than one window, and a
+  writer with the 250 ms timeout commits throughout worst-case reads without
+  being refused. Halving the pattern length to 64 halves the per-row cost,
+  which stays the lever if a slower host needs it. The same rows make a
+  request step about 40 rows (not 512), so a worst-case store takes many
+  requests to cross; the cursor still advances every time.
 - **Ledger semantics** for filtered pages are new. Reviewers must check
   `coverage` labels against the learning: `Unexplained` must never be shown as
   "recorded".

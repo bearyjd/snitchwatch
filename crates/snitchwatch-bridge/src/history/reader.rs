@@ -598,7 +598,11 @@ impl<'a> Read<'a> {
     pub fn load_ledger(&mut self) -> Result<(), Outcome> {
         self.check()?;
         let loaded = &mut self.loaded;
-        if let Some(newest) = loaded.events.first() {
+        if let Some(scan) = &loaded.scan {
+            // A filtered page's window is the span scanned, not the span of
+            // the events it kept.
+            loaded.hi_ms = scan.hi_ms;
+        } else if let Some(newest) = loaded.events.first() {
             loaded.hi_ms = self
                 .request
                 .cursor
