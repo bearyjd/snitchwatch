@@ -241,6 +241,19 @@ fn hex_runs_of_32_or_more_are_hidden_and_31_are_not() {
             "sum 0123456789abcdef0123456789abcde ok",
             "sum 0123456789abcdef0123456789abcde ok",
         ),
+        // Low entropy, so only the fixed hex rule can hide these.
+        (
+            &format!("sum {} ok", "a".repeat(32)),
+            "sum [redacted: looks like a secret] ok",
+        ),
+        (
+            &format!("sum {} ok", "deadbeef".repeat(4)),
+            "sum [redacted: looks like a secret] ok",
+        ),
+        (
+            &format!("sum {} ok", "a".repeat(31)),
+            &format!("sum {} ok", "a".repeat(31)),
+        ),
     ]);
 }
 
