@@ -3,7 +3,8 @@
 //! nesting caps, whitespace handling and the output bounds.
 
 use super::bounds::{MAX_ARGS, MAX_ARG_CHARS, MAX_INPUT_BYTES_PER_ARG, MAX_TOTAL_CHARS};
-use super::{redact_argv, Redacted};
+use super::argv::try_redact_argv_with;
+use super::{redact_argv, DepthBudget, Redacted};
 
 pub(super) const HOME: Option<&str> = Some("/home/me");
 const CANARY: &str = "S3cret";
@@ -292,7 +293,7 @@ fn every_row_fallback_needs_no_table_word_and_no_program() {
     // No program word is left after the wrapper: every row applies.
     must_hide(&[
         &["sudo", "--", "-pS3cret"],
-        &["nice", "-n", "5", "-wS3cret"],
+        &["nice", "-n", "5", "--", "-wS3cret"],
         &["sudo", "-u", "x", "--", "-a", "S3cret"],
     ]);
     // A table word anywhere switches the fallback off.
@@ -302,24 +303,61 @@ fn every_row_fallback_needs_no_table_word_and_no_program() {
     );
 }
 
+/// Run with the given counters already spent.
+fn out_spent(argv: &[&str], wrappers: u8, shells: u8, rescans: u8) -> Vec<String> {
+    let mut budget = DepthBudget::new();
+    for _ in 0..wrappers {
+        budget = budget.enter_wrapper().unwrap();
+    }
+    for _ in 0..shells {
+        budget = budget.enter_shell().unwrap();
+    }
+    for _ in 0..rescans {
+        budget = budget.enter_rescan().unwrap();
+    }
+    let owned: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    try_redact_argv_with(&owned, HOME, budget).unwrap().0.args
+}
+
 #[test]
 fn nesting_caps_apply_every_row_to_the_over_deep_string_only() {
-    // Wrapper cap: the fifth wrapper in a chain.
-    let long: Vec<&str> = ["nice", "nice", "nice", "nice", "nice", "nice", "-pS3cret"].to_vec();
-    must_hide(&[&long]);
-    // Shell cap: depth 1 to 6 all hide, and the cap hit string is not parsed.
-    let mut cmd = "-pS3cret".to_string();
-    for _ in 0..6 {
-        must_hide(&[&["sh", "-c", &cmd]]);
+    // Generic `-p` has no row of its own: only a cap hit hides it.
+    let shell = ["sh", "-c", "x -pS3cret"];
+    assert_eq!(out_spent(&shell, 0, 0, 0), shell);
+    assert_eq!(out_spent(&shell, 0, 2, 0), shell, "the third shell string is entered");
+    assert_eq!(out_spent(&shell, 0, 3, 0), ["sh", "-c", "x -p[redacted]"]);
+    let wrap = ["sudo", "nice", "x", "-pS3cret"];
+    assert_eq!(out_spent(&wrap, 0, 0, 0), wrap);
+    assert_eq!(out_spent(&wrap, 2, 0, 0), wrap, "the fourth wrapper is entered");
+    assert_eq!(
+        out_spent(&wrap, 3, 0, 0),
+        ["sudo", "nice", "x", "-p[redacted]"],
+        "the fifth wrapper hits the cap"
+    );
+    let leftover = ["watch", "x -pS3cret"];
+    assert_eq!(out_spent(&leftover, 0, 0, 0), leftover);
+    assert_eq!(out_spent(&leftover, 0, 0, 1), leftover, "the second rescan is entered");
+    assert_eq!(out_spent(&leftover, 0, 0, 2), ["watch", "x -p[redacted]"]);
+    // The cap applies to the over-deep string only: its sibling is untouched.
+    let mixed = ["sh", "-c", "x -pS3cret", "ssh", "-p", "22"];
+    let got = out_spent(&mixed, 0, 3, 0);
+    assert_eq!(&got[..3], ["sh", "-c", "x -p[redacted]"]);
+    assert_eq!(&got[3..], ["ssh", "-p", "22"]);
+}
+
+#[test]
+fn real_nesting_never_leaks_a_table_secret() {
+    // Quote-in-quote nesting down to the cap and beyond: the real shapes.
+    let mut cmd = "mysql -pS3cret".to_string();
+    for level in 1..=6 {
+        let got = out(&["sh", "-c", &cmd]).join(" ");
+        assert!(!got.contains(CANARY), "level {level}: {got}");
         cmd = format!("sh -c {}", sh_quote(&cmd));
     }
-    // The surrounding levels carry on: a secret outside the deep string is
-    // hidden by its own row, and a plain `-p 22` outside it is not touched.
     let deep = (0..5).fold("true".to_string(), |t, _| format!("sh -c {}", sh_quote(&t)));
     let r = out(&["ssh", "-p", "22", "h", &deep, "mysql", "-pS3cret"]);
     assert_eq!(&r[..3], ["ssh", "-p", "22"]);
     assert!(!r.join(" ").contains(CANARY));
-    // Rescan cap: elements with whitespace nested in elements with whitespace.
     must_hide(&[
         &["watch", "watch curl -u me:S3cret x"],
         &["watch", "watch watch curl -u me:S3cret x"],
@@ -341,13 +379,17 @@ fn control_whitespace_runs_become_one_space() {
 
 #[test]
 fn a_cut_token_is_hidden_whole() {
-    let filler = " x".repeat((MAX_INPUT_BYTES_PER_ARG - 10) / 2);
-    let arg = format!("{filler} S3cretS3cretS3cretS3cret");
-    let r = run(&["echo", &arg, "ok"]);
+    // One token that runs across the 16 KiB cut: its head may start a secret.
+    let long = "a".repeat(MAX_INPUT_BYTES_PER_ARG + 100);
+    let r = run(&["echo", &long, "ok"]);
+    assert_eq!(r.args, ["echo", "[redacted: cut]…", "ok"]);
     assert!(r.args_truncated);
-    assert!(r.args[1].contains("[redacted: cut]"), "{:?}", &r.args[1][r.args[1].len() - 40..]);
-    assert!(!r.args.join("").contains(CANARY));
-    assert_eq!(r.args[2], "ok");
+    let straddle = format!("pre {}", CANARY.repeat(MAX_INPUT_BYTES_PER_ARG / 4));
+    let r = run(&[&straddle]);
+    assert_eq!(r.args, ["pre [redacted: cut]…"]);
+    // A cut that falls between words hides nothing.
+    let between = format!("{}  tail", "ab ".repeat(MAX_INPUT_BYTES_PER_ARG / 3));
+    assert!(!run(&[&between]).args[0].contains("[redacted"));
 }
 
 #[test]

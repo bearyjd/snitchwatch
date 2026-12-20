@@ -101,13 +101,11 @@ impl<'a> Scan<'a> {
         self.mark(start, end, Kind::Secret);
     }
 
-    /// Merge overlapping or touching spans (the strongest kind wins) and render.
-    /// Control whitespace becomes one space each. Returns the text and the
-    /// number of hidden values (home rewrites do not count).
-    pub fn render(mut self) -> Result<(String, usize), RedactError> {
+    /// The spans sorted and merged (touching spans join, the strongest kind wins).
+    fn merged(&mut self) -> Vec<Span> {
         self.spans.sort_by_key(|s| (s.start, s.kind));
         let mut merged: Vec<Span> = Vec::with_capacity(self.spans.len());
-        for s in self.spans {
+        for s in std::mem::take(&mut self.spans) {
             match merged.last_mut() {
                 Some(last) if s.start <= last.end => {
                     last.end = last.end.max(s.end);
@@ -116,6 +114,43 @@ impl<'a> Scan<'a> {
                 _ => merged.push(s),
             }
         }
+        merged
+    }
+
+    /// Render each `segs` range alone (an argv element), clipping the spans to
+    /// it, so the output always lines up with the input. Control whitespace is
+    /// left as it is: the caller maps it. Each piece comes with the number of
+    /// values hidden in it (home rewrites do not count).
+    pub fn render_segments(
+        mut self,
+        segs: &[std::ops::Range<usize>],
+    ) -> Result<Vec<(String, usize)>, RedactError> {
+        let merged = self.merged();
+        let mut first = 0;
+        let mut pieces = Vec::with_capacity(segs.len());
+        for seg in segs {
+            while first < merged.len() && merged[first].end <= seg.start {
+                first += 1;
+            }
+            let (mut out, mut count, mut pos) = (String::new(), 0, seg.start);
+            for s in merged[first..].iter().take_while(|s| s.start < seg.end) {
+                let (a, b) = (s.start.max(seg.start), s.end.min(seg.end));
+                out.push_str(self.text.get(pos..a).ok_or(RedactError::Internal)?);
+                out.push_str(s.kind.text());
+                count += usize::from(!matches!(s.kind, Kind::Home(_)));
+                pos = b;
+            }
+            out.push_str(self.text.get(pos..seg.end).ok_or(RedactError::Internal)?);
+            pieces.push((out, count));
+        }
+        Ok(pieces)
+    }
+
+    /// Merge overlapping or touching spans (the strongest kind wins) and render.
+    /// Control whitespace becomes one space each. Returns the text and the
+    /// number of hidden values (home rewrites do not count).
+    pub fn render(mut self) -> Result<(String, usize), RedactError> {
+        let merged = self.merged();
         let mut out = String::with_capacity(self.text.len());
         let mut pos = 0;
         let mut count = 0;
