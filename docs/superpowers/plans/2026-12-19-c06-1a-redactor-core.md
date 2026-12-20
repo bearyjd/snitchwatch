@@ -52,13 +52,15 @@ module is the single shared pipeline. No other decision affects this PR.
    are snapped to char boundaries.
 7. `is_display_hazard` in `translator/display.rs` becomes `pub(crate)` (one
    word) so the keep-whitespace strip reuses the table instead of copying it.
-   `MAX_PATH_CHARS` aliases `history::caps::PROCESS_PATH`.
+   `MAX_PATH_CHARS` is 4096, the same value as the history process-path cap; it is a
+   literal because the dormant-history source guard (`history/dormant_tests.rs`)
+   forbids any file outside that module from naming it.
 
 ## Files
 
 - new `crates/snitchwatch-bridge/src/redact.rs` (API, types, constants),
-  `redact/{bounds,hazards,names,split,spans,stages,tokens,home,depth}.rs`,
-  tests `redact/redact_tests.rs` (+ `redact_corpus_tests.rs` if needed).
+  `redact/{bounds,hazards,headers,names,split,spans,stages,tokens,home,depth}.rs`,
+  tests `redact/{redact_tests,unit_tests,depth_tests}.rs`.
 - `lib.rs`: one `pub mod redact;`. `translator/display.rs`: one visibility word.
 - spec amendment (M2, M3, #485 cross reference, phased table split).
 
@@ -78,6 +80,18 @@ a listed miss starts being redacted; proptest no-panic and a step-counter bound
 (2 MiB single argument, 100,000 words).
 
 Each new guard gets a mutation check, reported in the PR.
+
+## Notes from implementation
+
+- Every `-d` / `--data*` value that can hold a pair is already covered by the
+  "word holds both `=` and `&`" form-body rule, so no separate forced-form mode
+  exists (a mutation check showed it was dead code, and it was removed).
+- Stage 9 and stage 10 depend only on character runs and path starts, not on
+  word boundaries, so they run once over the whole text instead of per word.
+  The result is the same as per word; the work is smaller.
+- The step budget counts bytes examined by every scanner, including the token
+  scans, and the adversarial test asserts the worst steps-per-byte is under half
+  the limit, so a quadratic slip cannot hide behind the limit.
 
 ## Risks
 

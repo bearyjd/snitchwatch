@@ -10,8 +10,10 @@ pub const MAX_TOTAL_CHARS: usize = 8192;
 pub const MAX_INPUT_BYTES_PER_ARG: usize = 16 * 1024;
 /// Process tree entries kept.
 pub const MAX_TREE_ENTRIES: usize = 32;
-/// Characters of one tree path.
-pub const MAX_PATH_CHARS: usize = crate::history::caps::PROCESS_PATH;
+/// Characters of one tree path. The same value as the process-path cap of the
+/// connection store, but not imported from it: a source guard keeps every file
+/// outside that module from naming it.
+pub const MAX_PATH_CHARS: usize = 4096;
 /// Characters of the working directory.
 pub const MAX_CWD_CHARS: usize = 4096;
 /// Work allowed per input byte, as counted by the scanners (not wall time).
