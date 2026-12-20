@@ -215,6 +215,13 @@ fn enabled(settings: &IpResearchSettings, id: &str) -> bool {
         .any(|enabled| enabled == id)
 }
 
+const UNVERIFIED_ROUTE: &str = "Provider route not yet verified.";
+
+fn can_launch(provider: &ProviderDefinition<'_>) -> bool {
+    provider.availability == Availability::Verified
+        || !PROVIDERS.iter().any(|builtin| builtin.id == provider.id)
+}
+
 fn failure(reason: impl AsRef<str>) -> Value {
     json!({"ok": false, "eligible": false, "url": "", "reason": reason.as_ref()})
 }
@@ -273,12 +280,13 @@ impl ResearchState {
                     provider.display_name.to_owned(),
                     provider.is_intermediary,
                     provider.disclosure_note.to_owned(),
+                    can_launch(provider),
                 )
             })
         }) else {
             return failure("Research unavailable: unknown or invalid provider.");
         };
-        let (lookup, name, intermediary, disclosure) = match result {
+        let (lookup, name, intermediary, disclosure, can_launch) = match result {
             Ok(lookup) => lookup,
             Err(error) => return failure(error.to_string()),
         };
@@ -293,7 +301,9 @@ impl ResearchState {
             "name": name, "intermediary": intermediary, "disclosure": disclosure,
             "providerHost": lookup.initial_origin.strip_prefix("https://").unwrap_or(""),
             "initialOrigin": lookup.initial_origin, "url": lookup.exact_url,
-            "whatIsSent": lookup.indicator, "reason": ""
+            "whatIsSent": lookup.indicator, "reason": "",
+            "canLaunch": can_launch,
+            "launchBlockedReason": if can_launch { "" } else { UNVERIFIED_ROUTE }
         });
         self.pending = Some(Preparation {
             id,
@@ -334,9 +344,12 @@ impl ResearchState {
             );
         }
         let current = with_provider(settings, &prepared.lookup.provider_id, |provider| {
-            build_lookup(provider, row.ip)
+            (can_launch(provider), build_lookup(provider, row.ip))
         });
-        if current != Some(Ok(prepared.lookup.clone())) {
+        if let Some((false, _)) = current {
+            return failure(UNVERIFIED_ROUTE);
+        }
+        if current != Some((true, Ok(prepared.lookup.clone()))) {
             return failure("Research unavailable: provider definition changed; preview again.");
         }
         json!({"ok": true, "url": prepared.lookup.exact_url, "reason": ""})
@@ -527,15 +540,24 @@ mod tests {
         )
     }
 
+    const CUSTOM_PROVIDER: &str = "probe-browser";
+
     fn settings() -> IpResearchSettings {
         IpResearchSettings {
-            enabled_provider_ids: vec!["hurricane-electric".into()],
+            enabled_provider_ids: vec![CUSTOM_PROVIDER.into()],
+            custom_definitions: vec![CustomProviderDefinition {
+                id: CUSTOM_PROVIDER.into(),
+                name: "Probe browser".into(),
+                template: "https://research.example.com/ip/{ip}".into(),
+                supports_ipv4: true,
+                supports_ipv6: false,
+            }],
             ..Default::default()
         }
     }
 
     fn prepare(state: &mut ResearchState, settings: &IpResearchSettings) -> Value {
-        state.prepare(row("8.8.8.8"), "hurricane-electric", settings, 1)
+        state.prepare(row("8.8.8.8"), CUSTOM_PROVIDER, settings, 1)
     }
 
     #[test]
@@ -543,7 +565,7 @@ mod tests {
         let original = CustomProviderDefinition {
             id: "office".into(),
             name: "Office".into(),
-            template: "https://office.example/ip/{ip}".into(),
+            template: "https://office.example.com/ip/{ip}".into(),
             supports_ipv4: true,
             supports_ipv6: false,
         };
@@ -553,7 +575,7 @@ mod tests {
         let before = settings.clone();
         let replacement = CustomProviderDefinition {
             name: "Different office".into(),
-            template: "https://different.example/ip/{ip}".into(),
+            template: "https://different.example.com/ip/{ip}".into(),
             ..original
         };
         assert!(add_definition(&mut settings, replacement).is_err());
@@ -566,7 +588,7 @@ mod tests {
             custom_definitions: vec![CustomProviderDefinition {
                 id: "v6-only".into(),
                 name: "IPv6 report".into(),
-                template: "https://report.example/ip/{ip}".into(),
+                template: "https://report.example.com/ip/{ip}".into(),
                 supports_ipv4: false,
                 supports_ipv6: true,
             }],
@@ -648,7 +670,7 @@ mod tests {
         )
         .unwrap();
         let preview = |model: Pin<&mut qobject::IpResearchModel>| -> Value {
-            let result = model.prepare(&QString::from("7:1"), &QString::from("hurricane-electric"));
+            let result = model.prepare(&QString::from("7:1"), &QString::from(CUSTOM_PROVIDER));
             let value: Value = serde_json::from_str(&result.to_string()).unwrap();
             assert_eq!(value["ok"], true, "{value}");
             value
@@ -776,13 +798,13 @@ mod tests {
                 .watch(&QString::from("7:1"));
             let row = model.row_target("7:1").unwrap();
             let mut pending = ResearchState::default();
-            let captured = pending.prepare(Ok(row.clone()), "hurricane-electric", &settings(), 0);
-            let prepared = model.pin_mut().rust_mut().state.prepare(
-                Ok(row),
-                "hurricane-electric",
-                &settings(),
-                0,
-            );
+            let captured = pending.prepare(Ok(row.clone()), CUSTOM_PROVIDER, &settings(), 0);
+            let prepared =
+                model
+                    .pin_mut()
+                    .rust_mut()
+                    .state
+                    .prepare(Ok(row), CUSTOM_PROVIDER, &settings(), 0);
             assert_eq!(captured["ok"], true, "{captured}");
             assert_eq!(prepared["ok"], true, "{prepared}");
             let revision = model.row_target("7:1").unwrap().source_revision;
@@ -946,12 +968,41 @@ mod tests {
     }
 
     #[test]
+    fn ip_research_unverified_builtins_allow_preview_but_refuse_launch() {
+        for provider in PROVIDERS
+            .iter()
+            .filter(|provider| provider.availability == Availability::NeedsAcceptance)
+        {
+            let settings = IpResearchSettings {
+                enabled_provider_ids: vec![provider.id.into()],
+                ..Default::default()
+            };
+            let mut state = ResearchState::default();
+            let preview = state.prepare(row("8.8.8.8"), provider.id, &settings, 1);
+            assert_eq!(preview["ok"], true, "{}: {preview}", provider.id);
+            assert_eq!(preview["canLaunch"], false);
+            assert_eq!(preview["launchBlockedReason"], UNVERIFIED_ROUTE);
+            assert!(!preview["url"].as_str().unwrap().is_empty());
+            let confirmed = state.confirm(
+                preview["preparationId"].as_str().unwrap(),
+                row("8.8.8.8"),
+                &settings,
+                1,
+            );
+            assert_eq!(confirmed["ok"], false);
+            assert_eq!(confirmed["reason"], UNVERIFIED_ROUTE);
+            assert_eq!(confirmed["url"], "");
+        }
+    }
+
+    #[test]
     fn ip_research_prepare_confirm_returns_exact_preview_url_once() {
         let mut state = ResearchState::default();
         let settings = settings();
         let preview = prepare(&mut state, &settings);
         assert_eq!(preview["ok"], true);
-        assert_eq!(preview["providerHost"], "bgp.he.net");
+        assert_eq!(preview["providerHost"], "research.example.com");
+        assert_eq!(preview["canLaunch"], true);
         assert_eq!(preview["whatIsSent"], "8.8.8.8");
         let id = preview["preparationId"].as_str().unwrap();
         let confirmed = state.confirm(id, row("8.8.8.8"), &settings, 1);
@@ -996,7 +1047,7 @@ mod tests {
 
     #[test]
     fn ip_research_confirm_refuses_disabled_provider_and_old_generation() {
-        for (enabled_ids, generation) in [(vec![], 1), (vec!["hurricane-electric".into()], 2)] {
+        for (enabled_ids, generation) in [(vec![], 1), (vec![CUSTOM_PROVIDER.into()], 2)] {
             let mut state = ResearchState::default();
             let mut settings = settings();
             let preview = prepare(&mut state, &settings);

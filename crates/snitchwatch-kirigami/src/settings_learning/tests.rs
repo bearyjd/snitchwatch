@@ -1,6 +1,6 @@
 //! The settings transaction against real files in temporary directories. A
-//! write failure is injected the way `settings.rs`' own tests do it: a
-//! symlinked settings file is readable but `write_settings` refuses it.
+//! A file with multiple hard links lets the fixture exercise a refused
+//! settings write while keeping the existing settings readable.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -38,8 +38,8 @@ impl Clocks for Fake {
     }
 }
 
-/// A settings file at `path()`; `read_only()` turns it into a symlink that can
-/// be read but not written, `writable()` puts a regular file back.
+/// A settings file at `path()`. `read_only()` adds a hard link so reads still
+/// work while writes are refused. `writable()` restores a single-link file.
 struct Fixture {
     dir: tempfile::TempDir,
 }
@@ -62,7 +62,7 @@ impl Fixture {
     }
     fn read_only(&self) {
         std::fs::remove_file(self.path()).unwrap();
-        std::os::unix::fs::symlink(self.real(), self.path()).unwrap();
+        std::fs::hard_link(self.real(), self.path()).unwrap();
     }
     fn writable(&self) {
         std::fs::remove_file(self.path()).unwrap();

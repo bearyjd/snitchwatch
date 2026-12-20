@@ -175,6 +175,9 @@ Panics are written to `$XDG_STATE_HOME/snitchwatch/crash.log` (default
 **Research…** on a concrete connection opens a local provider chooser, then a
 preview of the IP, provider, initial recipient host, and exact URL. Hurricane
 Electric, AbuseIPDB, and rdap.org (an intermediary) are **off by default**.
+When enabled, these built-in routes offer a preview and require route verification
+before **Open in browser** becomes available. Custom providers can open from
+their preview once enabled.
 Manage them separately under **Settings & Diagnostics → IP research providers**,
 including a minimal custom-provider add/remove form. Enabling a provider sends nothing. This
 feature sends nothing without an explicit **Open in browser** click after the

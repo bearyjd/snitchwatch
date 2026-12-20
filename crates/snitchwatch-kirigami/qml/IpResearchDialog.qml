@@ -78,7 +78,8 @@ Controls.Dialog {
     }
 
     function launchConfirmed() {
-        if (!dialog.visible || !dialog.preview || dialog.launchFailed || dialog.confirming) return;
+        if (!dialog.visible || !dialog.preview || !dialog.preview.canLaunch
+                || dialog.launchFailed || dialog.confirming) return;
         if (!dialog.currentTarget()) {
             dialog.errorText = "Research unavailable: the captured connection is no longer current.";
             dialog.preview = null;
@@ -202,6 +203,14 @@ Controls.Dialog {
                     onClicked: if (dialog.preview) clipboard.copy(dialog.preview.url)
                 }
                 SelectableText {
+                    objectName: "researchLaunchBlocked"
+                    Layout.fillWidth: true
+                    visible: dialog.preview !== null && !dialog.preview.canLaunch
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: dialog.preview ? dialog.preview.launchBlockedReason : ""
+                }
+                SelectableText {
                     objectName: "researchDisclosure"
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
@@ -244,10 +253,10 @@ Controls.Dialog {
         }
         GuardedButton {
             objectName: "researchOpenBrowser"
-            visible: !dialog.launchFailed
+            visible: dialog.preview !== null && dialog.preview.canLaunch && !dialog.launchFailed
             text: "Open in browser"
             Accessible.name: text
-            enabled: dialog.preview !== null && !dialog.launchFailed && !dialog.confirming
+            enabled: visible && !dialog.confirming
             onClicked: dialog.launchConfirmed()
         }
     }

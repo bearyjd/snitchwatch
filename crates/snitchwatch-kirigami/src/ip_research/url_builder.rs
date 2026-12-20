@@ -40,8 +40,8 @@ impl std::error::Error for BuildError {}
 /// Preparation sends nothing and grants no consent. The UI must preview
 /// `initial_origin`, `indicator` and `exact_url`, then launch this same URL
 /// byte-for-byte after explicit confirmation and snapshot/settings validation.
-/// `NeedsAcceptance` permits preparation for browser acceptance testing;
-/// it is not a claim that interactive browser verification has passed.
+/// `NeedsAcceptance` permits a preview. The research model also checks
+/// built-in provider verification when confirming a browser launch.
 pub fn build_lookup(
     provider: &ProviderDefinition<'_>,
     ip: CanonicalIp,

@@ -60,7 +60,8 @@ fn research_mutation_publishes_expired_learning_and_write_failure() {
                 let real = worker_path.with_file_name("readonly-target.json");
                 write_settings(&real, &expired).unwrap();
                 std::fs::remove_file(&worker_path).unwrap();
-                std::os::unix::fs::symlink(real, &worker_path).unwrap();
+                // Keep the settings readable while the writer rejects the link count.
+                std::fs::hard_link(real, &worker_path).unwrap();
             } else {
                 write_settings(&worker_path, &expired).unwrap();
             }
