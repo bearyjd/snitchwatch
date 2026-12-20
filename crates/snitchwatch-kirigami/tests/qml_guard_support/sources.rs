@@ -429,6 +429,10 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/OnboardingPage.qml"),
     ),
     ("PendingDecisionSheet.qml", PENDING_SHEET),
+    (
+        "ProfileAuditSection.qml",
+        include_str!("../../qml/ProfileAuditSection.qml"),
+    ),
     ("ProfilesPage.qml", PROFILES_PAGE),
     (
         "PromptSlotBanner.qml",

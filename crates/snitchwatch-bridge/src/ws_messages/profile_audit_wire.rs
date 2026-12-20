@@ -20,6 +20,13 @@ pub struct ProfileAuditConsent {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileAuditNetworkSettings {
+    pub enabled: bool,
+    pub consent: Option<ProfileAuditConsent>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "outcome",
     rename_all = "camelCase",
@@ -34,6 +41,8 @@ pub enum ProfileAuditOutcome {
         dropped_since_load: u64,
         records_kept: usize,
         max_age_days: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network_settings: Option<ProfileAuditNetworkSettings>,
     },
     Cleared {
         cleared: bool,

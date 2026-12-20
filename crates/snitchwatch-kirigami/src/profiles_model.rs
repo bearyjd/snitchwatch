@@ -25,9 +25,13 @@ use cxx_qt::CxxQtType;
 use cxx_qt::Threading;
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
 
+use crate::profiles::audit_view::{Action as AuditAction, View as AuditView};
 use crate::profiles::row_store::ProfilesStore;
 use crate::profiles::{derive_profile_id, parse_matchers};
-use snitchwatch_bridge::ws_messages::{ClientMessage, ServerMessage};
+use snitchwatch_bridge::ws_messages::{
+    ClientMessage, ProfileSummary, ServerMessage, StorageStatus,
+};
+use std::time::Instant;
 
 // Roles.
 const ROLE_ID: i32 = 0;
@@ -69,6 +73,7 @@ pub mod qobject {
         /// Why the last create/rename/matcher change was refused, or "".
         /// Cleared when the next one is sent.
         #[qproperty(QString, profile_note, cxx_name = "profileNote")]
+        #[qproperty(QString, audit_json, cxx_name = "auditJson")]
         type ProfilesModel = super::ProfilesModelRust;
 
         /// Emitted with a JSON-encoded `ClientMessage` (`CreateProfile` /
@@ -103,6 +108,26 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "startBridgeFeed"]
         fn start_bridge_feed(self: Pin<&mut ProfilesModel>);
+
+        #[qinvokable]
+        #[cxx_name = "refreshAuditSession"]
+        fn refresh_audit_session(self: Pin<&mut ProfilesModel>);
+
+        #[qinvokable]
+        #[cxx_name = "setAuditOpen"]
+        fn set_audit_open(self: Pin<&mut ProfilesModel>, open: bool);
+
+        #[qinvokable]
+        #[cxx_name = "requestAudit"]
+        fn request_audit(self: Pin<&mut ProfilesModel>, action: &QString, session: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "tickAudit"]
+        fn tick_audit(self: Pin<&mut ProfilesModel>);
+
+        #[qinvokable]
+        #[cxx_name = "loadAuditDemo"]
+        fn load_audit_demo(self: Pin<&mut ProfilesModel>);
 
         /// Create a new profile named `name` with matchers parsed from the
         /// comma-separated `matchers_csv` (emits `CreateProfile`; the id is
@@ -175,6 +200,8 @@ pub struct ProfilesModelRust {
     applies_rules: bool,
     not_applied_reason: QString,
     profile_note: QString,
+    audit_json: QString,
+    audit: AuditView,
     /// The id of the create/update whose answer sets `profile_note`.
     awaiting: crate::profiles::request_note::Awaiting,
 }
@@ -303,11 +330,12 @@ impl qobject::ProfilesModel {
         });
     }
 
-    fn start_bridge_feed(self: Pin<&mut Self>) {
+    fn start_bridge_feed(mut self: Pin<&mut Self>) {
         let Some(handles) = crate::bridge_runtime::handles() else {
             tracing::warn!("ProfilesModel: bridge not running; live feed disabled");
             return;
         };
+        self.as_mut().refresh_audit_session();
         let qt_thread = self.qt_thread();
         let session_handles = handles.clone();
         crate::bridge_dispatch::spawn_feed(
@@ -316,19 +344,105 @@ impl qobject::ProfilesModel {
             crate::bridge_dispatch::interests_profiles,
             move |connection_id, _msg, json| {
                 let session_handles = session_handles.clone();
-                let _ = qt_thread.queue(move |qobject| {
+                let _ = qt_thread.queue(move |mut qobject| {
                     if !session_handles.is_current_session(connection_id) {
                         return;
                     }
+                    qobject.as_mut().refresh_audit_session();
                     qobject.apply_server_message_json(&QString::from(&json));
                 });
             },
         );
     }
+
+    fn refresh_audit_session(mut self: Pin<&mut Self>) {
+        let session = crate::bridge_runtime::handles().and_then(|h| h.profile_audit_session());
+        if self.as_mut().rust_mut().audit.sync_session(session) {
+            self.as_mut().publish_audit();
+            self.refresh_audit_if_needed();
+        }
+    }
+
+    fn set_audit_open(mut self: Pin<&mut Self>, open: bool) {
+        self.as_mut().rust_mut().audit.open(open);
+        self.as_mut().publish_audit();
+        self.refresh_audit_if_needed();
+    }
+
+    fn request_audit(mut self: Pin<&mut Self>, action: &QString, session: &QString) {
+        self.as_mut().refresh_audit_session();
+        if self.audit.session != session.to_string().parse::<u64>().ok() {
+            return;
+        }
+        let action = match action.to_string().as_str() {
+            "refresh" => AuditAction::Refresh,
+            "older" => AuditAction::Older,
+            "clear" => AuditAction::Clear,
+            "enable" => AuditAction::Enable,
+            "disable" => AuditAction::Disable,
+            _ => return,
+        };
+        self.send_audit(action);
+    }
+
+    fn tick_audit(mut self: Pin<&mut Self>) {
+        self.as_mut().refresh_audit_session();
+        if self.as_mut().rust_mut().audit.expire(Instant::now()) {
+            self.as_mut().publish_audit();
+            self.refresh_audit_if_needed();
+        }
+    }
+
+    fn load_audit_demo(mut self: Pin<&mut Self>) {
+        if crate::demo::enabled() {
+            let profiles = crate::demo::AUDIT_PROFILES
+                .into_iter()
+                .map(|(id, name, active)| ProfileSummary {
+                    id: id.into(),
+                    name: name.into(),
+                    active,
+                    network_matchers: vec![format!("{name}*")],
+                    rules: Vec::new(),
+                })
+                .collect();
+            self.as_mut()
+                .apply_server_message(ServerMessage::SetProfiles {
+                    profiles,
+                    storage: Some(StorageStatus {
+                        persistent: true,
+                        reason: None,
+                        unreadable: false,
+                    }),
+                    applies_rules: true,
+                    not_applied_reason: None,
+                });
+            self.as_mut().rust_mut().audit.load_demo();
+            self.publish_audit();
+        }
+    }
 }
 
 impl qobject::ProfilesModel {
     pub fn apply_server_message(mut self: Pin<&mut Self>, msg: ServerMessage) {
+        match msg {
+            ServerMessage::ProfileAudit {
+                request_id,
+                outcome,
+            } => {
+                if self.as_mut().rust_mut().audit.reply(&request_id, outcome) {
+                    self.as_mut().publish_audit();
+                    self.refresh_audit_if_needed();
+                }
+                return;
+            }
+            ServerMessage::Authenticated { .. } => return,
+            ServerMessage::ProfileChanged { .. } => {
+                let open = self.audit.open;
+                self.as_mut().rust_mut().audit.refresh = open;
+                self.as_mut().refresh_audit_if_needed();
+            }
+            _ => {}
+        }
         // A rule command result is no profile list change: never reset the
         // model for one.
         let consumed = self.as_mut().rust_mut().awaiting.on_message(&msg);
@@ -360,6 +474,33 @@ impl qobject::ProfilesModel {
             self.as_mut().set_applies_rules(applies);
             self.as_mut().set_not_applied_reason(not_applied);
         }
+    }
+
+    fn publish_audit(self: Pin<&mut Self>) {
+        let json = self.audit.snapshot().to_string();
+        self.set_audit_json(QString::from(&json));
+    }
+
+    fn refresh_audit_if_needed(self: Pin<&mut Self>) {
+        if self.audit.refresh {
+            self.send_audit(AuditAction::Refresh);
+        }
+    }
+
+    fn send_audit(mut self: Pin<&mut Self>, action: AuditAction) {
+        let Some(handles) = crate::bridge_runtime::handles() else {
+            return;
+        };
+        let Some(session) = self.audit.session else {
+            return;
+        };
+        let Some(message) = self.as_mut().rust_mut().audit.start(action, Instant::now()) else {
+            return;
+        };
+        if handles.try_send_for_session(session, message).is_err() {
+            self.as_mut().rust_mut().audit.send_failed();
+        }
+        self.publish_audit();
     }
 
     /// A new request id whose answer sets the note; clears the old note.

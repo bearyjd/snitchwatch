@@ -103,6 +103,7 @@ fn main() {
                 "qml/RulesImportSheet.qml",
                 "qml/RuleEditorSheet.qml",
                 "qml/ProfilesPage.qml",
+                "qml/ProfileAuditSection.qml",
                 "qml/HistoryPage.qml",
                 "qml/HistoryRuleEvidence.qml",
                 "qml/HistorySearchBar.qml",

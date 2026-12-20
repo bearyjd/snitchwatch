@@ -10,6 +10,7 @@
 //!   with the other `#[cxx_qt::bridge]` files, per the same cxx-qt-build
 //!   one-directory constraint noted in [`crate::connections`]).
 
+pub(crate) mod audit_view;
 pub mod request_note;
 pub mod row_store;
 pub mod rules_view;

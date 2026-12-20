@@ -127,7 +127,10 @@ Kirigami.ApplicationWindow {
 
     Connections {
         target: bridgeFeed
-        function onOkChanged() { if (!bridgeFeed.ok) { curatedDefaultsModel.resetBridgeSession(); trafficModel.resetDaemonStats(); } }
+        function onOkChanged() {
+            profilesModel.refreshAuditSession();
+            if (!bridgeFeed.ok) { curatedDefaultsModel.resetBridgeSession(); trafficModel.resetDaemonStats(); }
+        }
     }
     Connections { target: daemonHealthModel; function onDaemonDownChanged() { trafficModel.setDaemonDown(daemonHealthModel.daemonDown); } }
 
@@ -256,6 +259,7 @@ Kirigami.ApplicationWindow {
             connectionsModel.loadDemoRows();
             geoModel.loadDemoRows();
             curatedDefaultsModel.loadDemoGroups();
+            profilesModel.loadAuditDemo();
         }
     }
 
@@ -273,7 +277,8 @@ Kirigami.ApplicationWindow {
             recommendedRules: recommendedRulesPageComponent,
             about: aboutPageComponent,
             silentMode: silentModePageComponent,
-            history: historyPageComponent
+            history: historyPageComponent,
+            profiles: profilesPageComponent
         })
     }
 

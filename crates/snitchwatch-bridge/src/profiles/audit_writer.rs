@@ -73,6 +73,7 @@ pub struct PageReply {
     pub persistent: bool,
     pub reason: Option<&'static str>,
     pub dropped_since_load: u64,
+    pub network_ids: NetworkIds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -709,6 +710,7 @@ impl Writer {
                     persistent: self.store.persistent(),
                     reason: self.store.reason(),
                     dropped_since_load: self.shared.dropped_since_load.load(Ordering::SeqCst),
+                    network_ids: self.store.ring().network_ids().clone(),
                 });
             }
             ReadRequest::SupportSummary(reply) => {

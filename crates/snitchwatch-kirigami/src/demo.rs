@@ -33,6 +33,10 @@ pub fn screenshot_dir() -> Option<PathBuf> {
     screenshot_dir_from(enabled(), std::env::var(ENV_SCREENSHOT_DIR).ok().as_deref())
 }
 
+/// Synthetic profile ID, name, and active flag for the Profiles demo.
+pub(crate) const AUDIT_PROFILES: [(&str, &str, bool); 2] =
+    [("home", "At Home", true), ("office", "Office", false)];
+
 const FIREFOX: &str = "/usr/lib64/firefox/firefox";
 const NM: &str = "/usr/sbin/NetworkManager";
 const RESOLVED: &str = "/usr/lib/systemd/systemd-resolved";
