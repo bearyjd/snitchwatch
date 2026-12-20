@@ -62,7 +62,7 @@ async fn a_pass_installs_the_active_profiles_rules_and_records_their_status() {
         .await
         .unwrap();
     let mut rx = mgr.subscribe();
-    mgr.activate("home").await.unwrap();
+    mgr.activate("home", None).await.unwrap();
     assert!(matches!(
         rx.recv().await.unwrap(),
         ProfileEvent::ActiveProfileChanged { profile_id: Some(ref id) } if id == "home"
@@ -101,7 +101,7 @@ async fn a_refused_saved_rule_is_not_installed_and_says_why() {
             active: false,
         })
         .unwrap();
-    mgr.activate("home").await.unwrap();
+    mgr.activate("home", None).await.unwrap();
     mgr.enforce().await;
     assert_eq!(sink.last().unwrap(), vec!["850-profile:home:r1"]);
     match mgr.rule_status("home", "r2") {
@@ -123,9 +123,9 @@ async fn switching_or_deactivating_changes_what_a_pass_wants() {
     mgr.add_rule("office", host_rule("o1", "b.example"))
         .await
         .unwrap();
-    mgr.activate("home").await.unwrap();
+    mgr.activate("home", None).await.unwrap();
     mgr.enforce().await;
-    mgr.activate("office").await.unwrap();
+    mgr.activate("office", None).await.unwrap();
     assert_eq!(
         mgr.rule_status("office", "o1"),
         Some(Enforcement::Pending),
@@ -133,7 +133,7 @@ async fn switching_or_deactivating_changes_what_a_pass_wants() {
     );
     mgr.enforce().await;
     assert_eq!(sink.last().unwrap(), vec!["850-profile:office:o1"]);
-    mgr.deactivate().await.unwrap();
+    mgr.deactivate(None).await.unwrap();
     mgr.enforce().await;
     assert_eq!(sink.last().unwrap(), Vec::<String>::new());
     assert_eq!(active(&mgr), None);
@@ -146,8 +146,8 @@ async fn deleting_the_active_profile_deactivates_it() {
     mgr.add_rule("home", host_rule("r1", "a.example"))
         .await
         .unwrap();
-    mgr.activate("home").await.unwrap();
-    mgr.delete_profile("home").await.unwrap();
+    mgr.activate("home", None).await.unwrap();
+    mgr.delete_profile("home", None).await.unwrap();
     mgr.enforce().await;
     assert_eq!(sink.last().unwrap(), Vec::<String>::new());
     assert_eq!(mgr.store().manual_choice().unwrap(), None);
@@ -201,7 +201,7 @@ async fn a_pass_installs_at_most_64_rules_of_a_saved_profile() {
             active: false,
         })
         .unwrap();
-    mgr.activate("home").await.unwrap();
+    mgr.activate("home", None).await.unwrap();
     mgr.enforce().await;
     assert_eq!(sink.last().unwrap().len(), MAX_RULES_PER_PROFILE);
     match mgr.rule_status("home", "r69") {
@@ -239,7 +239,7 @@ async fn a_manual_choice_holds_on_its_network_until_the_network_changes() {
     mgr.on_network_observed(Some("Home-5G".into()))
         .await
         .unwrap();
-    mgr.activate("office").await.unwrap();
+    mgr.activate("office", None).await.unwrap();
     mgr.on_network_observed(Some("Home-5G".into()))
         .await
         .unwrap();
@@ -267,7 +267,7 @@ async fn a_manual_choice_survives_a_restart_on_the_same_network() {
         .on_network_observed(Some("Home-5G".into()))
         .await
         .unwrap();
-    before.activate("office").await.unwrap();
+    before.activate("office", None).await.unwrap();
     drop(before);
 
     let same = open();
@@ -307,7 +307,7 @@ async fn statuses_follow_the_active_profile_after_a_restart() {
         .add_rule("home", host_rule("r1", "a.example"))
         .await
         .unwrap();
-    before.activate("home").await.unwrap();
+    before.activate("home", None).await.unwrap();
     drop(before);
 
     let sink = Arc::new(CapturingRuleSink::default());
@@ -331,7 +331,7 @@ async fn no_network_neither_acts_nor_clears_the_manual_choice() {
     mgr.on_network_observed(Some("Home-5G".into()))
         .await
         .unwrap();
-    mgr.activate("office").await.unwrap();
+    mgr.activate("office", None).await.unwrap();
     mgr.on_network_observed(None).await.unwrap();
     assert!(
         mgr.store().manual_choice().unwrap().is_some(),
@@ -362,14 +362,14 @@ async fn a_choice_falls_back_to_the_last_settled_network() {
     mgr.on_network_observed(Some("Home-5G".into()))
         .await
         .unwrap();
-    mgr.activate("office").await.unwrap();
+    mgr.activate("office", None).await.unwrap();
     let saved = mgr.store().manual_choice().unwrap().unwrap();
     assert_eq!(saved.network.as_deref(), Some("Home-5G"));
 
     let fresh = manager();
     two_profiles(&fresh).await;
     fresh.on_network_observed(None).await.unwrap();
-    fresh.activate("home").await.unwrap();
+    fresh.activate("home", None).await.unwrap();
     assert_eq!(
         fresh.store().manual_choice().unwrap().unwrap().network,
         None
@@ -396,7 +396,7 @@ async fn a_restart_without_a_network_yet_keeps_the_choice() {
         .on_network_observed(Some("Home-5G".into()))
         .await
         .unwrap();
-    before.activate("office").await.unwrap();
+    before.activate("office", None).await.unwrap();
     drop(before);
     let after = open();
     after.on_network_observed(None).await.unwrap();
@@ -419,7 +419,7 @@ async fn a_click_during_the_settle_time_is_saved_with_the_newest_network() {
         .unwrap();
     mgr.note_network(Some("Office-Guest".into()));
     mgr.note_network(None);
-    mgr.activate("home").await.unwrap();
+    mgr.activate("home", None).await.unwrap();
     let saved = mgr.store().manual_choice().unwrap().unwrap();
     assert_eq!(saved.network.as_deref(), Some("Office-Guest"));
     mgr.on_network_observed(Some("Office-Guest".into()))
@@ -457,7 +457,7 @@ async fn creating_an_existing_or_unusable_profile_id_is_refused() {
     mgr.add_rule("home", host_rule("r1", "a.example"))
         .await
         .unwrap();
-    mgr.activate("home").await.unwrap();
+    mgr.activate("home", None).await.unwrap();
     assert!(matches!(
         mgr.create_profile("home", "Home again", vec![]).await,
         Err(ProfilesError::Refused(_))
@@ -521,7 +521,7 @@ async fn the_enforcer_runs_a_pass_on_requests_and_on_each_rules_snapshot() {
     synced_tx.send(1).unwrap();
     wait_for(2).await;
     mgr.create_profile("home", "Home", vec![]).await.unwrap();
-    mgr.activate("home").await.unwrap();
+    mgr.activate("home", None).await.unwrap();
     wait_for(3).await;
     for handle in handles {
         handle.abort();
@@ -586,7 +586,7 @@ async fn a_source_network_rule_is_refused_once_a_ping_says_the_daemon_is_1_9() {
         })),
     };
     mgr.add_rule("home", rule).await.unwrap();
-    mgr.activate("home").await.unwrap();
+    mgr.activate("home", None).await.unwrap();
     wait_until(&mgr, |s| {
         matches!(s, Some(Enforcement::RuleInstalled { .. }))
     })

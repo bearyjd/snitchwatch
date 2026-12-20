@@ -89,7 +89,7 @@ pub fn apply(
         | ClientMessage::UpdateProfile { .. }
         | ClientMessage::DeleteProfile { .. }
         | ClientMessage::ActivateProfile { .. }
-        | ClientMessage::DeactivateProfile
+        | ClientMessage::DeactivateProfile { .. }
         | ClientMessage::AddProfileRule { .. }
         | ClientMessage::RemoveProfileRule { .. }
         | ClientMessage::Undo
@@ -224,16 +224,16 @@ pub async fn handle_profile_action(
             mgr.update_profile(&id, &name, network_matchers).await?;
             Ok(ProfileActionOutcome::Updated { id })
         }
-        ClientMessage::DeleteProfile { id } => {
-            mgr.delete_profile(&id).await?;
+        ClientMessage::DeleteProfile { id, sender_uid } => {
+            mgr.delete_profile(&id, sender_uid).await?;
             Ok(ProfileActionOutcome::Deleted { id })
         }
-        ClientMessage::ActivateProfile { id } => {
-            mgr.activate(&id).await?;
+        ClientMessage::ActivateProfile { id, sender_uid } => {
+            mgr.activate(&id, sender_uid).await?;
             Ok(ProfileActionOutcome::Activated { id })
         }
-        ClientMessage::DeactivateProfile => {
-            mgr.deactivate().await?;
+        ClientMessage::DeactivateProfile { sender_uid } => {
+            mgr.deactivate(sender_uid).await?;
             Ok(ProfileActionOutcome::Deactivated)
         }
         ClientMessage::AddProfileRule {
@@ -310,15 +310,21 @@ mod profile_action_tests {
 
         handle_profile_action(
             mgr.clone(),
-            ClientMessage::ActivateProfile { id: "home".into() },
+            ClientMessage::ActivateProfile {
+                id: "home".into(),
+                sender_uid: None,
+            },
         )
         .await
         .unwrap();
         assert_eq!(mgr.store().get_active().unwrap().unwrap().id, "home");
 
-        handle_profile_action(mgr.clone(), ClientMessage::DeactivateProfile)
-            .await
-            .unwrap();
+        handle_profile_action(
+            mgr.clone(),
+            ClientMessage::DeactivateProfile { sender_uid: None },
+        )
+        .await
+        .unwrap();
         assert!(mgr.store().get_active().unwrap().is_none());
     }
 

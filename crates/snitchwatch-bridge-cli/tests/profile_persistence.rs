@@ -138,7 +138,10 @@ async fn profiles_and_the_active_profile_persist_across_a_restart() {
     create_profile(&bridge, "office", "Office").await;
     bridge
         .inbound_tx
-        .send(ClientMessage::ActivateProfile { id: "home".into() })
+        .send(ClientMessage::ActivateProfile {
+            id: "home".into(),
+            sender_uid: None,
+        })
         .await
         .unwrap();
     let (_, storage) = snapshot_until(&bridge, &mut rx, "the activation", |p| {

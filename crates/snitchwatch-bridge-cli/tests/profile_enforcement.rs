@@ -129,7 +129,10 @@ async fn activate_home_with_a_rule(b: &mut Bridge) {
     assert_eq!(result(&mut b.rx).await, RuleCommandOutcome::Ok);
     send(
         &b.bridge,
-        ClientMessage::ActivateProfile { id: "home".into() },
+        ClientMessage::ActivateProfile {
+            id: "home".into(),
+            sender_uid: None,
+        },
     )
     .await;
 }
@@ -241,7 +244,11 @@ async fn an_active_profiles_rules_are_installed_and_strays_deleted() {
     let row = listed_row(&mut b, RULE_NAME).await;
     assert_eq!(row["readOnlyReason"], PROFILE_MANAGED_REASON);
 
-    send(&b.bridge, ClientMessage::DeactivateProfile).await;
+    send(
+        &b.bridge,
+        ClientMessage::DeactivateProfile { sender_uid: None },
+    )
+    .await;
     let removed = next_command(&mut seen).await;
     assert_eq!(removed.r#type, Action::DeleteRule as i32);
     assert_eq!(removed.rules[0].name, RULE_NAME);

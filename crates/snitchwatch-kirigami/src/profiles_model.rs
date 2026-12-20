@@ -270,15 +270,21 @@ impl qobject::ProfilesModel {
     }
 
     fn delete_profile(self: Pin<&mut Self>, id: &QString) {
-        self.emit_client(ClientMessage::DeleteProfile { id: id.to_string() });
+        self.emit_client(ClientMessage::DeleteProfile {
+            id: id.to_string(),
+            sender_uid: None,
+        });
     }
 
     fn activate_profile(self: Pin<&mut Self>, id: &QString) {
-        self.emit_client(ClientMessage::ActivateProfile { id: id.to_string() });
+        self.emit_client(ClientMessage::ActivateProfile {
+            id: id.to_string(),
+            sender_uid: None,
+        });
     }
 
     fn deactivate_profile(self: Pin<&mut Self>) {
-        self.emit_client(ClientMessage::DeactivateProfile);
+        self.emit_client(ClientMessage::DeactivateProfile { sender_uid: None });
     }
 
     fn rules_json(&self, id: &QString) -> QString {

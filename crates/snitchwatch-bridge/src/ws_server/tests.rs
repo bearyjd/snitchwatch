@@ -1299,3 +1299,51 @@ async fn a_slow_history_sink_is_closed_after_the_send_slice() {
     task.await.unwrap();
     assert!(slots.acquire().is_some());
 }
+
+fn profile_transitions(uid: Option<u32>) -> [ClientMessage; 3] {
+    [
+        ClientMessage::ActivateProfile {
+            id: "home".into(),
+            sender_uid: uid,
+        },
+        ClientMessage::DeleteProfile {
+            id: "home".into(),
+            sender_uid: uid,
+        },
+        ClientMessage::DeactivateProfile { sender_uid: uid },
+    ]
+}
+
+#[test]
+fn stamp_sender_stamps_the_peer_uid_on_profile_transitions() {
+    for (sent, expected) in profile_transitions(None)
+        .into_iter()
+        .zip(profile_transitions(Some(1234)))
+    {
+        assert_eq!(stamp_sender(sent, 7, Some(1234)), expected);
+    }
+}
+
+#[test]
+fn stamp_sender_leaves_profile_transitions_unstamped_when_the_peer_is_unknown() {
+    for (sent, expected) in profile_transitions(Some(99))
+        .into_iter()
+        .zip(profile_transitions(None))
+    {
+        assert_eq!(stamp_sender(sent, 7, None), expected);
+    }
+}
+
+#[test]
+fn profile_transition_uid_is_never_taken_from_the_json() {
+    let decoded = [
+        r#"{"action":"activateProfile","id":"home","senderUid":0,"sender_uid":0}"#,
+        r#"{"action":"deleteProfile","id":"home","senderUid":0,"sender_uid":0}"#,
+        r#"{"action":"deactivateProfile","senderUid":0,"sender_uid":0}"#,
+    ]
+    .map(|json| serde_json::from_str::<ClientMessage>(json).unwrap());
+    assert_eq!(decoded, profile_transitions(None));
+    for (message, expected) in decoded.into_iter().zip(profile_transitions(Some(1000))) {
+        assert_eq!(stamp_sender(message, 1, Some(1000)), expected);
+    }
+}

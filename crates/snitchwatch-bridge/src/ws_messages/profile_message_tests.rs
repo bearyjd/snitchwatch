@@ -118,19 +118,31 @@ fn create_profile_round_trips() {
 
 #[test]
 fn activate_and_deactivate_profile_round_trip() {
-    let activate = ClientMessage::ActivateProfile { id: "home".into() };
+    let activate = ClientMessage::ActivateProfile {
+        id: "home".into(),
+        sender_uid: None,
+    };
     let json = serde_json::to_string(&activate).unwrap();
     assert_eq!(
         serde_json::from_str::<ClientMessage>(&json).unwrap(),
         activate
     );
 
-    let deactivate = ClientMessage::DeactivateProfile;
+    let deactivate = ClientMessage::DeactivateProfile { sender_uid: None };
     let json = serde_json::to_string(&deactivate).unwrap();
     assert_eq!(json, r#"{"action":"deactivateProfile"}"#);
     assert_eq!(
         serde_json::from_str::<ClientMessage>(&json).unwrap(),
         deactivate
+    );
+}
+
+/// Every client sends the bare form; the unit-to-struct change must not break it.
+#[test]
+fn bare_deactivate_profile_still_decodes() {
+    assert_eq!(
+        serde_json::from_str::<ClientMessage>(r#"{"action":"deactivateProfile"}"#).unwrap(),
+        ClientMessage::DeactivateProfile { sender_uid: None }
     );
 }
 
