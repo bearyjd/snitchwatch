@@ -53,6 +53,8 @@ mod review7_tests;
 #[cfg(test)]
 mod review8_tests;
 #[cfg(test)]
+mod review9_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod unit_tests;

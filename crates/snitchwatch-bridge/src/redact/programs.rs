@@ -14,7 +14,7 @@ use super::split::inner_range;
 use super::RedactError;
 use std::ops::Range;
 
-const MYSQL: u16 = 1; // mysql, mariadb, mysqldump, mysqladmin: attached -p<pw> (also in a cluster) only
+const MYSQL: u16 = 1; // the MySQL and MariaDB client family: attached -p<pw> (also in a cluster) only
 const SSHPASS: u16 = 1 << 1; // -p <pw> and -p<pw>
 const REDIS: u16 = 1 << 2; // -a <pw>
 const LDAP: u16 = 1 << 3; // -w <pw> and -w<pw>
@@ -35,7 +35,10 @@ struct Active {
 
 fn row_bit(name: &str) -> Option<u16> {
     Some(match name {
-        "mysql" | "mariadb" | "mysqldump" | "mysqladmin" => MYSQL,
+        "mysql" | "mariadb" | "mysqldump" | "mysqladmin" | "mariadb-dump" | "mariadb-admin"
+        | "mysqlimport" | "mariadb-import" | "mysqlcheck" | "mariadb-check" | "mysqlshow"
+        | "mariadb-show" | "mysqlsh" | "mysqlbinlog" | "mariadb-binlog" | "mysqlslap"
+        | "mariadb-slap" => MYSQL,
         "sshpass" => SSHPASS,
         "redis-cli" => REDIS,
         "ldapsearch" | "ldapmodify" | "ldapadd" | "ldapdelete" | "ldapwhoami" | "ldappasswd" => {
@@ -116,9 +119,11 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
     let mut after_here: Vec<(usize, char)> = Vec::new(); // same, in this word from an offset
 
     // `-p` alone prompts: only a password attached to the cluster is one
-    // (`-pSECRET`, `-vpSECRET`, `-sNpSECRET`).
+    // (`-pSECRET`, `-vpSECRET`, `-sNpSECRET`). The letters that take a value
+    // end the cluster: only those every program of the family agrees on
+    // (`-r`, `-w`, `-T`, `-e` take none in some of them: `mysql -rpSECRET`).
     if rows & MYSQL != 0 {
-        if let Some(at) = cluster_value(ft, "p", "uhPSDeOrwT").filter(|&at| at < ft.len()) {
+        if let Some(at) = cluster_value(ft, "p", "uhPSO").filter(|&at| at < ft.len()) {
             s.secret(fs + at, w.end);
         }
     }

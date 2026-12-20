@@ -17,6 +17,40 @@ pub(super) fn is_shell(name: &str) -> bool {
     matches!(name, "sh" | "bash" | "dash" | "zsh" | "ksh" | "fish")
 }
 
+/// Length of a line continuation at `i` (`\` then LF, or CR LF), else 0. The
+/// shell removes it: it neither starts nor ends a word (`me:\<LF>pw` is one word).
+pub(crate) fn continuation_len(b: &[u8], i: usize) -> usize {
+    if b.get(i) != Some(&b'\\') {
+        return 0;
+    }
+    match (b.get(i + 1), b.get(i + 2)) {
+        (Some(b'\n'), _) => 2,
+        (Some(b'\r'), Some(b'\n')) => 3,
+        _ => 0,
+    }
+}
+
+/// A `|` that follows an unescaped `>`: the clobber operator `>|`.
+pub(crate) fn is_clobber(b: &[u8], i: usize) -> bool {
+    if b.get(i) != Some(&b'|') || i == 0 || b[i - 1] != b'>' {
+        return false;
+    }
+    let escapes = b[..i - 1].iter().rev().take_while(|&&c| c == b'\\').count();
+    escapes % 2 == 0
+}
+
+/// The file descriptor in front of a redirection operator: digits (`2>out`) or
+/// a bash variable name in braces (`{fd}>out`).
+pub(super) fn is_fd_prefix(w: &[u8]) -> bool {
+    w.iter().all(u8::is_ascii_digit)
+        || (w.len() > 2
+            && w[0] == b'{'
+            && w[w.len() - 1] == b'}'
+            && w[1..w.len() - 1]
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || *c == b'_'))
+}
+
 /// Index (into `args`, the unquoted words after the shell) of the command
 /// string, or `None` when the options hold no `c`. `-c` takes no argument of
 /// its own (`bash -c -e 'cmd'`), except for `fish`, where it does; `-o`, `-O`,
@@ -147,6 +181,10 @@ pub(super) fn split_commands_with(
         balanced: true,
     };
     let (mut cur, mut start): (Vec<Range<usize>>, Option<usize>) = (Vec::new(), None);
+    // Open command substitutions: the words of the command around them, which
+    // go on after the closing `)` (`curl $(hostname) -u me:pw`).
+    let mut frames: Vec<Frame> = Vec::new();
+    let is_join = |at: usize| joins.is_some_and(|j| j.binary_search_by_key(&at, |g| g.end).is_ok());
     let mut i = r.start;
     while i < n {
         let c = b[i];
@@ -157,8 +195,13 @@ pub(super) fn split_commands_with(
         };
         match c {
             b'\\' => {
-                start.get_or_insert(i);
-                i = (i + 2).min(n);
+                let len = continuation_len(b, i);
+                if len > 0 && i + len <= n && !is_join(i + len - 1) {
+                    i += len;
+                } else {
+                    start.get_or_insert(i);
+                    i = (i + 2).min(n);
+                }
             }
             b'\'' | b'"' | b'$' if c != b'$' || b.get(i + 1) == Some(&b'\'') => {
                 start.get_or_insert(i);
@@ -175,15 +218,41 @@ pub(super) fn split_commands_with(
             }
             b'$' if b.get(i + 1) == Some(&b'(') => {
                 end_word(&mut cur, &mut start, i);
-                end_command(&mut out, &mut cur);
+                frames.push(Frame::open(std::mem::take(&mut cur), false));
                 i += 2;
             }
-            b'\n' if joins.is_some_and(|j| j.binary_search_by_key(&i, |g| g.end).is_ok()) => {
+            b'`' => {
+                end_word(&mut cur, &mut start, i);
+                if frames.last().is_some_and(|f| f.tick) {
+                    close_frame(&mut frames, &mut out, &mut cur);
+                } else {
+                    frames.push(Frame::open(std::mem::take(&mut cur), true));
+                }
+                i += 1;
+            }
+            b')' if frames.last().is_some_and(|f| !f.tick && f.parens == 0) => {
+                end_word(&mut cur, &mut start, i);
+                close_frame(&mut frames, &mut out, &mut cur);
+                i += 1;
+            }
+            b'(' | b')' => {
+                if let Some(f) = frames.last_mut() {
+                    f.parens = if c == b'(' {
+                        f.parens + 1
+                    } else {
+                        f.parens.saturating_sub(1)
+                    };
+                }
+                end_word(&mut cur, &mut start, i);
+                end_command(&mut out, &mut cur);
+                i += 1;
+            }
+            b'\n' if is_join(i) => {
                 end_word(&mut cur, &mut start, i);
                 i += 1;
             }
             // `>|` (clobber) is a redirection, not a pipe.
-            b'|' if i > 0 && b[i - 1] == b'>' => {
+            b'|' if is_clobber(b, i) => {
                 start.get_or_insert(i);
                 i += 1;
             }
@@ -191,7 +260,7 @@ pub(super) fn split_commands_with(
             // program word in front of it stays a program word. Digits before it
             // are its file descriptor (`2>out`).
             b'<' | b'>' | b'&' if starts_redirect(b, i, start.map(|s| &b[s..i])) => {
-                if start.is_some_and(|s| !b[s..i].iter().all(u8::is_ascii_digit)) {
+                if start.is_some_and(|s| !is_fd_prefix(&b[s..i])) {
                     end_word(&mut cur, &mut start, i);
                 }
                 start.get_or_insert(i);
@@ -201,7 +270,7 @@ pub(super) fn split_commands_with(
                 start.get_or_insert(i);
                 i += 1;
             }
-            b'\n' | b';' | b'|' | b'&' | b'(' | b')' | b'`' => {
+            b'\n' | b';' | b'|' | b'&' => {
                 end_word(&mut cur, &mut start, i);
                 end_command(&mut out, &mut cur);
                 i += 1;
@@ -220,7 +289,39 @@ pub(super) fn split_commands_with(
         cur.push(s..n);
     }
     end_command(&mut out, &mut cur);
+    // A substitution that never closes: the command around it is complete.
+    while let Some(f) = frames.pop() {
+        cur = f.outer;
+        end_command(&mut out, &mut cur);
+    }
     out
+}
+
+/// A command substitution that is open: `$(...)` or a backtick pair.
+struct Frame {
+    outer: Vec<Range<usize>>,
+    tick: bool,
+    /// `(` seen inside it and not yet closed (a subshell in the substitution).
+    parens: usize,
+}
+
+impl Frame {
+    fn open(outer: Vec<Range<usize>>, tick: bool) -> Self {
+        Self {
+            outer,
+            tick,
+            parens: 0,
+        }
+    }
+}
+
+/// The substitution on top ends: its commands are complete, and the words of
+/// the command around it continue.
+fn close_frame(frames: &mut Vec<Frame>, out: &mut Commands, cur: &mut Vec<Range<usize>>) {
+    end_command(out, cur);
+    if let Some(f) = frames.pop() {
+        *cur = f.outer;
+    }
 }
 
 /// A `<`, `>` or the `&` of `&>` at `i` that begins a redirection operator, not
@@ -255,6 +356,7 @@ pub(super) fn unquote(raw: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         match b[i] {
+            b'\\' if continuation_len(b, i) > 0 => i += continuation_len(b, i),
             b'\\' if i + 1 < b.len() => {
                 out.push(b[i + 1]);
                 i += 2;
@@ -264,6 +366,10 @@ pub(super) fn unquote(raw: &str) -> String {
                 let (q, mut j) = if ansi { (b'\'', i + 2) } else { (b[i], i + 1) };
                 let escapes = q == b'"' || ansi;
                 while j < b.len() && b[j] != q {
+                    if q == b'"' && continuation_len(b, j) > 0 {
+                        j += continuation_len(b, j);
+                        continue;
+                    }
                     if b[j] == b'\\' && escapes && j + 1 < b.len() {
                         j += 1;
                     }
@@ -336,9 +442,18 @@ pub(super) fn split_redirects(
 /// `Some(true)` for a redirection operator alone (the operand is the next word),
 /// `Some(false)` for one with its operand attached, `None` for any other word.
 fn redirect_operand_missing(word: &str) -> Option<bool> {
-    let w = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    let mut w = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    if let Some(close) = w.find('}').filter(|_| w.starts_with('{')) {
+        if is_fd_prefix(&w.as_bytes()[..=close]) {
+            w = &w[close + 1..];
+        }
+    }
     if !(w.starts_with(['<', '>']) || w.starts_with("&>")) {
         return None;
+    }
+    // `<<-` is the whole operator: its delimiter is the next word.
+    if w == "<<-" {
+        return Some(true);
     }
     let rest = w.trim_start_matches(['<', '>', '&', '|']);
     Some(rest.is_empty())

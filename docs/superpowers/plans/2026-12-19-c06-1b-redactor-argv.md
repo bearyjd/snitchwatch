@@ -164,3 +164,26 @@ the element join, `mysql "-p"`, a separator word taken as a separated value.
   next element when a value is open at an element end (over-hiding only);
   fish `--command=` prefix with an ssh port; separators in the quote-triggered
   fallback; a wrapper that consumes every word; property and fuzz tests (C06-1c).
+
+## Review round 9 (PR #498)
+
+- A line continuation (`\<LF>`, `\<CR><LF>`) is removed text in every splitter
+  and in `unquote`: it neither starts nor ends a word. The plain split has both
+  readings (removed, and whitespace).
+- `$'...'` is not decoded. A command string that is one or holds one gets one
+  more pass with every escape (`\n`, `\t`, `\xHH`, `\NNN`, `\uHHHH`) cut out as a
+  word break and every row on (`split::ansi_split`).
+- `mysql` clusters end only at `u h P S O` (the letters every program of the
+  family agrees on); the client family is in the table (spec amended).
+- `env -S`: its own splitter (`split::env_split`) is scanned **and** the shell
+  reading, so `;` `&` `|` `>` inside a password are one word, and the trailing
+  words are literal and no longer scanned a second time (work budget).
+- fish `--command=STRING` is parsed from after the `=`. Leftover (rescan)
+  elements drop redirections. `{fd}>f` is a redirection. `<<-` takes its
+  delimiter. A command substitution ends only itself: the words around it are
+  one command again after `)`. `\>|` is not a clobber.
+- Headers: a line break inside one plain element is a space to the header rule
+  and to `name=<LF>value`; a scheme word with a trailing space reaches the next
+  element; a JSON string that ends in an escaped backslash is closed.
+- New rows in `KNOWN_MISSES`: `sudo -S` on stdin, `htpasswd -b`, a here-string,
+  `${IFS}`, abbreviated `--passw=` and `--pas=`.

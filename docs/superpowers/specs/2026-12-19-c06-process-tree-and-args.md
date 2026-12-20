@@ -300,7 +300,7 @@ same code. Each stage is a pure function, and stages run in order.
      carry a **command string** and not an argv, and that string goes through
      the shell-string rule below: `su -c STRING` and `runuser -c STRING`, `ssh
      HOST STRING…` (every word after the host, joined, and also as an argv),
-     and `env -S STRING` (which splits its string itself). C06-1b: one word after
+     and `env -S STRING` (which splits its string itself: white space and `\_` end a word, quotes group, and `;` `&` `|` `<` `>` are ordinary characters, so C06-1b reads it with that grammar **and** as a shell string, and the trailing argv words are literal arguments). C06-1b: one word after
      the `ssh` host is a command string; two or more are processed **joined by
      spaces** as one command string (the range from the first to the last word,
      a `\n` between argv elements read as a space), and they are also words of
@@ -389,7 +389,7 @@ same code. Each stage is a pure function, and stages run in order.
 
    | Program | Flags |
    |---|---|
-   | `mysql`, `mariadb`, `mysqldump`, `mysqladmin` | attached `-p<pw>`, also at the end of a short cluster (`-vp<pw>`, `-sNp<pw>`); a separated `-p` is a prompt, not a password |
+   | `mysql`, `mariadb`, `mysqldump`, `mysqladmin`, and the rest of the client family: `mariadb-dump`, `mariadb-admin`, `mysqlimport`, `mariadb-import`, `mysqlcheck`, `mariadb-check`, `mysqlshow`, `mariadb-show`, `mysqlsh`, `mysqlbinlog`, `mariadb-binlog`, `mysqlslap`, `mariadb-slap` (C06-1b round 9) | attached `-p<pw>`, also at the end of a short cluster (`-vp<pw>`, `-sNp<pw>`); a separated `-p` is a prompt, not a password. A cluster ends only at a letter that takes a value in **every** program of the family (`u h P S O`): `-r`, `-w`, `-T` and `-e` take none in some of them (`mysql -rp<pw>`) |
    | `sshpass` | `-p <pw>` and attached `-p<pw>` |
    | `redis-cli` | `-a <pw>` |
    | `ldapsearch`, `ldapmodify`, `ldapadd`, `ldapdelete`, `ldapwhoami`, `ldappasswd` | `-w <pw>` and attached `-w<pw>` |

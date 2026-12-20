@@ -8,7 +8,10 @@ use super::names::is_sensitive_name;
 use super::programs::{self, flag_start, header_name_before_colon, is_separator};
 use super::shell::{self, basename, split_commands_with, split_redirects, string_range, unquote};
 use super::spans::Scan;
-use super::split::{inner_range, plain_split, quote_split, shell_plain_split};
+use super::split::{
+    ansi_split, env_split, inner_range, plain_split, plain_split_spaced, quote_split,
+    shell_plain_split,
+};
 use super::wrappers;
 use super::{stages, RedactError};
 use std::ops::Range;
@@ -25,6 +28,16 @@ pub(super) enum Mode {
     Top,
     /// A leftover element rescanned as an argv: never the every-row fallback.
     Rescan,
+}
+
+/// How a command string is split into words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grammar {
+    Shell,
+    /// The words of `ssh HOST WORD...`: the `\n` that joins argv elements is a space.
+    Ssh,
+    /// `env -S`: its own splitting, no separators and no redirections.
+    Env,
 }
 
 fn shift(words: Vec<Range<usize>>, by: usize) -> Vec<Range<usize>> {
@@ -134,7 +147,22 @@ fn command(
                         .rev()
                         .find(|(at, _)| *at < j)
                         .map_or(budget, |(_, b)| *b);
-                    shell_string(c, string_range(text, words[idx].clone()), here, false, &[])?;
+                    let w = &words[idx];
+                    // fish `--command=STRING`: the string starts after the `=`.
+                    let attached = shell == "fish"
+                        && names[idx].starts_with(ATTACHED_COMMAND)
+                        && !idx.checked_sub(1).is_some_and(|p| takes_string(&names[p]));
+                    if !attached {
+                        shell_string(c, string_range(text, w.clone()), here, Grammar::Shell, &[])?;
+                    } else if let Some(from) =
+                        attached_start(c, w, &names[idx], ATTACHED_COMMAND.len())?
+                    {
+                        let r = string_range(text, from..w.end);
+                        shell_string(c, r, here, Grammar::Shell, &[])?;
+                    } else {
+                        mark_command(c, w);
+                        free_text(c, w.clone())?;
+                    }
                 }
             }
         }
@@ -144,16 +172,30 @@ fn command(
             let w = &words[cs.word];
             // Only the last string takes the trailing words: each one taking
             // them all would be quadratic in the number of strings.
+            let env = walk.split.contains(&cs.word);
             let extra = if walk.split.last() == Some(&cs.word) {
                 &words[cs.word + 1..]
             } else {
                 &[]
             };
+            // The trailing words are scanned with the string: not again as leftovers.
+            consumed
+                .iter_mut()
+                .skip(cs.word + 1)
+                .take(extra.len())
+                .for_each(|done| *done = true);
+            let grammar = if env { Grammar::Env } else { Grammar::Shell };
             if cs.offset == 0 {
-                shell_string(c, string_range(text, w.clone()), walk.budget, false, extra)?;
+                shell_string(
+                    c,
+                    string_range(text, w.clone()),
+                    walk.budget,
+                    grammar,
+                    extra,
+                )?;
             } else if let Some(from) = attached_start(c, w, &names[cs.word], cs.offset)? {
                 let r = string_range(text, from..w.end);
-                shell_string(c, r, walk.budget, false, extra)?;
+                shell_string(c, r, walk.budget, grammar, extra)?;
             } else {
                 // Quotes before the string move it: the offset is in unquoted
                 // text. Scan the whole word with every row instead.
@@ -168,7 +210,7 @@ fn command(
         for k in r.clone() {
             consumed[k] = true;
         }
-        shell_string(c, joined, walk.budget, true, &[])?;
+        shell_string(c, joined, walk.budget, Grammar::Ssh, &[])?;
     }
     // Leftover elements with whitespace are rescanned as an argv.
     for (j, w) in words.iter().enumerate() {
@@ -198,6 +240,14 @@ fn command(
         }
     }
     Ok(())
+}
+
+/// fish: `--command=STRING`.
+const ATTACHED_COMMAND: &str = "--command=";
+
+/// A word that takes the next word as the command string (`-c`, `--command`).
+fn takes_string(word: &str) -> bool {
+    word == "--command" || (word.starts_with('-') && !word.starts_with("--") && word.ends_with('c'))
 }
 
 /// Where an attached command string (`-Scurl ...`, `--command=...`) starts in
@@ -239,14 +289,15 @@ fn mark_command(c: &mut Ctx, r: &Range<usize>) {
 
 /// A command string: split into commands, each one argv through stage 3 again.
 /// Redirections are taken out of each command first (they are not arguments).
-/// `extra` are the argv words that follow an `env -S` string: they end the
-/// last command. A splitter failure or any quote or backslash adds the plain split, scanned
+/// `extra` are the argv words that follow an `env -S` string: literal arguments
+/// of the split string, read with `env`'s own grammar as well as the shell's.
+/// A splitter failure or any quote or backslash adds the plain split, scanned
 /// as free text (every row on a failure): the union is hidden (M2).
 fn shell_string(
     c: &mut Ctx,
     r: Range<usize>,
     budget: DepthBudget,
-    newline_is_space: bool,
+    grammar: Grammar,
     extra: &[Range<usize>],
 ) -> Result<(), RedactError> {
     let Ok(child) = budget.enter_shell() else {
@@ -255,19 +306,22 @@ fn shell_string(
     mark_command(c, &r);
     let text = c.s.text;
     c.s.tick(r.len() + 1)?;
-    let parsed = split_commands_with(text, r.clone(), newline_is_space.then_some(c.segs));
-    let mut commands = parsed.commands.clone();
-    if !extra.is_empty() {
-        match commands.last_mut() {
-            Some(last) => last.extend_from_slice(extra),
-            None => commands.push(extra.to_vec()),
-        }
+    if grammar == Grammar::Env {
+        // GNU env splits the string itself: separators and `<` `>` are ordinary
+        // characters, and the trailing argv words are literal arguments.
+        let mut words = env_split(text, r.clone());
+        words.extend_from_slice(extra);
+        process_argv(c, &words, child, Mode::Top)?;
     }
-    for cmd in &commands {
+    // The shell reading too (union): what a shell would make of the same text.
+    let joins = (grammar == Grammar::Ssh).then_some(c.segs);
+    let parsed = split_commands_with(text, r.clone(), joins);
+    for cmd in &parsed.commands {
         let (kept, redirects) = split_redirects(text, cmd);
         stages::scan_words(c.s, &redirects)?;
         process_argv(c, &kept, child, Mode::Top)?;
     }
+    scan_ansi(c, &r, true)?;
     if !parsed.balanced || has_quote_or_backslash(&text[r.clone()]) {
         // Two plain passes, both reported: whitespace only (a value that holds
         // `;` or `&` stays whole), and with the command separators cut out (a
@@ -276,9 +330,22 @@ fn shell_string(
         // its words are split one layer too shallow, and the depth caps count
         // one layer too few. Read it as free text, every row.
         let every = !parsed.balanced || has_escaped_quote(&text[r.clone()]);
-        let plain = shift(plain_split(&text[r.clone()]), r.start);
-        scan_plain(c, &plain, every)?;
+        scan_whitespace(c, &r, every)?;
         scan_cut(c, &r, every)?;
+    }
+    Ok(())
+}
+
+/// The plain whitespace split of a range, scanned: the line continuations in it
+/// both removed and read as whitespace.
+fn scan_whitespace(c: &mut Ctx, r: &Range<usize>, every: bool) -> Result<(), RedactError> {
+    let text = c.s.text;
+    let plain = shift(plain_split(&text[r.clone()]), r.start);
+    scan_plain(c, &plain, every)?;
+    let t = &text[r.clone()];
+    if t.contains("\\\n") || t.contains("\\\r\n") {
+        let spaced = shift(plain_split_spaced(t), r.start);
+        scan_plain(c, &spaced, every)?;
     }
     Ok(())
 }
@@ -291,16 +358,30 @@ fn scan_plain(c: &mut Ctx, words: &[Range<usize>], every: bool) -> Result<(), Re
     Ok(())
 }
 
+/// An ANSI-C string (`$'a\nb'`) is not decoded: its escapes may be the space or
+/// newline between two words, or inside one. A command string that is one, or
+/// holds one, is scanned once more with every escape cut out and every row on.
+fn scan_ansi(c: &mut Ctx, r: &Range<usize>, preceded: bool) -> Result<(), RedactError> {
+    let text = c.s.text;
+    let opened = preceded && text.as_bytes()[..r.start].ends_with(b"$'");
+    if !opened && !text[r.clone()].contains("$'") {
+        return Ok(());
+    }
+    c.s.tick(r.len() + 1)?;
+    let words = shift(ansi_split(&text[r.clone()]), r.start);
+    scan_plain(c, &words, true)
+}
+
 /// A cap was hit: the string is scanned as free text with every row and is not
 /// parsed any deeper.
 fn free_text(c: &mut Ctx, r: Range<usize>) -> Result<(), RedactError> {
     c.s.tick(r.len() + 1)?;
     let text = c.s.text;
+    scan_ansi(c, &r, false)?;
     let quoted = shift(quote_split(&text[r.clone()]).words, r.start);
     scan_plain(c, &quoted, true)?;
     if has_quote_or_backslash(&text[r.clone()]) {
-        let plain = shift(plain_split(&text[r.clone()]), r.start);
-        scan_plain(c, &plain, true)?;
+        scan_whitespace(c, &r, true)?;
     }
     Ok(())
 }
@@ -320,8 +401,7 @@ fn rescan(c: &mut Ctx, mut r: Range<usize>, budget: DepthBudget) -> Result<(), R
             let inner = inner_range(text, r.clone());
             if inner == r || inner.is_empty() {
                 // Whitespace only inside quotes in the middle of the word.
-                let plain = shift(plain_split(&text[r.clone()]), r.start);
-                scan_plain(c, &plain, false)?;
+                scan_whitespace(c, &r, false)?;
                 return scan_cut(c, &r, false);
             }
             r = inner;
@@ -329,10 +409,12 @@ fn rescan(c: &mut Ctx, mut r: Range<usize>, budget: DepthBudget) -> Result<(), R
         }
         break words;
     };
-    process_argv(c, &words, child, Mode::Rescan)?;
+    // A redirection is not an argument here either (`watch 'curl -u >out me:pw'`).
+    let (kept, redirects) = split_redirects(text, &words);
+    stages::scan_words(c.s, &redirects)?;
+    process_argv(c, &kept, child, Mode::Rescan)?;
     if has_quote_or_backslash(&text[r.clone()]) {
-        let plain = shift(plain_split(&text[r.clone()]), r.start);
-        scan_plain(c, &plain, false)?;
+        scan_whitespace(c, &r, false)?;
     }
     // A separator glued to a word (`true;mysql -p...`) hides the table word
     // from the split above: cut it out and scan again, still without the

@@ -75,7 +75,15 @@ pub(super) fn header_rule(s: &mut Scan) -> Result<(), RedactError> {
             value += 1;
         }
         let mut end = value;
-        while end < n && !matches!(s.bytes[end], b'\n' | b'\r') {
+        loop {
+            while end < n && !matches!(s.bytes[end], b'\n' | b'\r') {
+                end += 1;
+            }
+            // A line break inside one argv element is a space in the output:
+            // the value goes on after it.
+            if !s.is_soft_break(end) {
+                break;
+            }
             end += 1;
         }
         s.tick(end - value)?;
@@ -206,7 +214,7 @@ pub(super) fn spaced_assignment_rule(s: &mut Scan) -> Result<(), RedactError> {
         let spaced_before = eq > 0 && blank(s.bytes[eq - 1]);
         // `=>` (Ruby, Perl, PHP) is one separator.
         let after = eq + 1 + usize::from(s.bytes.get(eq + 1) == Some(&b'>'));
-        let spaced_after = after < n && blank(s.bytes[after]);
+        let spaced_after = after < n && (blank(s.bytes[after]) || s.is_soft_break(after));
         if !spaced_before && !spaced_after {
             continue;
         }
@@ -258,16 +266,21 @@ pub(super) fn spaced_assignment_rule(s: &mut Scan) -> Result<(), RedactError> {
 /// quote (Go `%q`, Rust `{:?}`, logfmt and libpq all write `\"` and `\'`), so
 /// `"ab\"cd"` is one string. A string that never closes runs to `limit`.
 pub(super) fn quoted_end(bytes: &[u8], v: usize, limit: usize) -> usize {
+    quoted_end_closed(bytes, v, limit).0
+}
+
+/// [`quoted_end`], and whether the closing quote was found.
+fn quoted_end_closed(bytes: &[u8], v: usize, limit: usize) -> (usize, bool) {
     let q = bytes[v];
     let mut i = v + 1;
     while i < limit {
         match bytes[i] {
             b'\\' => i += 2,
-            b if b == q => return i + 1,
+            b if b == q => return (i + 1, true),
             _ => i += 1,
         }
     }
-    limit
+    (limit, false)
 }
 
 /// End (exclusive) of the quoted string that opens at `v`, never past the end
@@ -321,7 +334,11 @@ fn scheme_lead(word: &[u8]) -> Option<usize> {
 /// element, unless that one is empty or a command separator.
 pub(super) fn extend_scheme_in(s: &Scan, v: usize, end: usize) -> usize {
     let extended = extend_scheme(s.bytes, v, end);
-    if extended != end || scheme_lead(&s.bytes[v..end]).is_none() {
+    let core = s.bytes[v..end]
+        .iter()
+        .rposition(|b| !matches!(b, b' ' | b'\t'))
+        .map_or(0, |p| p + 1);
+    if extended != end || scheme_lead(&s.bytes[v..v + core]).is_none() {
         return extended;
     }
     match s.next_element(end) {
@@ -410,9 +427,7 @@ fn json_value_end(bytes: &[u8], v: usize, line: &mut LineEnd) -> (usize, bool) {
     let line_end = line.end(bytes, v);
     match bytes[v] {
         b'"' | b'\'' => {
-            let end = quoted_end(bytes, v, line_end);
-            // Closed: ends on its own quote, not an escaped one.
-            let closed = end > v + 1 && bytes[end - 1] == bytes[v] && bytes[end - 2] != b'\\';
+            let (end, closed) = quoted_end_closed(bytes, v, line_end);
             return (end, !closed);
         }
         b'[' | b'{' => return bracket_end(bytes, v, line_end),
