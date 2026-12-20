@@ -93,7 +93,7 @@ fn custom_needs_from_strictly_below_to() {
 
 #[test]
 fn custom_end_is_clamped_to_one_day_past_now_and_says_so() {
-    let latest = NOW + DAY;
+    let latest = NOW + DAY - MARGIN_MS;
     let at = resolve(
         RangeChoice::Custom {
             from_ms: NOW,
@@ -103,7 +103,7 @@ fn custom_end_is_clamped_to_one_day_past_now_and_says_so() {
     )
     .unwrap();
     assert_eq!(at.range, Some(range(NOW, latest)));
-    assert!(!at.clamped, "exactly one day ahead is allowed as it is");
+    assert!(!at.clamped, "the latest end is allowed as it is");
     let past = resolve(
         RangeChoice::Custom {
             from_ms: NOW,
@@ -115,6 +115,27 @@ fn custom_end_is_clamped_to_one_day_past_now_and_says_so() {
     assert_eq!(past.range, Some(range(NOW, latest)));
     assert!(past.clamped);
     assert!(bridge_accepts(past.range.unwrap(), NOW));
+}
+
+#[test]
+fn a_clamped_end_survives_the_clock_stepping_back_a_little() {
+    // The range is resolved once and reused for every page; the bridge checks
+    // `to <= now + 1 day` against its own clock each time.
+    let out = resolve(
+        RangeChoice::Custom {
+            from_ms: NOW,
+            to_ms: NOW + 5 * DAY,
+        },
+        NOW,
+    )
+    .unwrap();
+    let r = out.range.unwrap();
+    assert!(out.clamped);
+    assert!(bridge_accepts(r, NOW - MARGIN_MS / 2), "clock stepped back");
+    assert!(
+        !bridge_accepts(r, NOW - 2 * MARGIN_MS),
+        "the margin is finite"
+    );
 }
 
 #[test]
@@ -133,7 +154,7 @@ fn custom_start_below_zero_is_clamped_to_zero() {
 
 #[test]
 fn custom_entirely_beyond_the_limit_is_an_error_after_clamping() {
-    let latest = NOW + DAY;
+    let latest = NOW + DAY - MARGIN_MS;
     assert_eq!(
         resolve(
             RangeChoice::Custom {
@@ -177,7 +198,7 @@ fn extreme_values_neither_panic_nor_pass_the_bridge_bounds_unclamped() {
         NOW,
     )
     .unwrap();
-    assert_eq!(out.range, Some(range(0, NOW + DAY)));
+    assert_eq!(out.range, Some(range(0, NOW + DAY - MARGIN_MS)));
     assert!(out.clamped);
     assert!(resolve(RangeChoice::LastHour, i64::MAX)
         .is_ok_and(|o| o.range.is_some_and(|r| r.from_ms < r.to_ms)));

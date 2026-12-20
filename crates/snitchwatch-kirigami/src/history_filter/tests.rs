@@ -9,7 +9,10 @@ fn parse(q: &str) -> HistoryTerms {
 }
 
 fn wire(q: &str) -> serde_json::Value {
-    parse(q).wire_json().unwrap_or(serde_json::Value::Null)
+    match parse(q).wire() {
+        Wire::Filter(v) => v,
+        other => panic!("{q}: {other:?}"),
+    }
 }
 
 /// The problem on the `i`th chip, if any.
@@ -49,7 +52,7 @@ fn empty_and_blank_queries_send_no_filter() {
         let t = parse(q);
         assert!(t.chips.is_empty(), "{q:?}");
         assert!(t.sendable());
-        assert_eq!(t.wire_json(), None);
+        assert_eq!(t.wire(), Wire::Unfiltered);
     }
 }
 
@@ -179,9 +182,9 @@ fn country_is_a_problem_chip_that_is_not_sent_but_does_not_block() {
     );
     assert!(!t.chips[0].blocks);
     assert!(t.sendable());
-    assert_eq!(t.wire_json(), Some(json!({"apps": ["firefox"]})));
-    // Alone, it sends nothing at all.
-    assert_eq!(parse("country:DE").wire_json(), None);
+    assert_eq!(t.wire(), Wire::Filter(json!({"apps": ["firefox"]})));
+    // Alone, it filters nothing, and says so: not blocked, not a filter.
+    assert_eq!(parse("country:DE").wire(), Wire::Unfiltered);
 }
 
 #[test]
@@ -199,7 +202,7 @@ fn an_empty_value_is_a_blocking_problem() {
         assert_eq!(t.chips.len(), 1, "{q}");
         assert!(problem(&t, 0).is_some() && t.chips[0].blocks, "{q}");
         assert!(!t.sendable(), "{q}");
-        assert_eq!(t.wire_json(), None, "{q}");
+        assert_eq!(t.wire(), Wire::Blocked, "{q}");
     }
     // An empty quoted value is empty too.
     assert!(!parse("app:\"\"").sendable());
@@ -242,7 +245,7 @@ fn an_unclosed_quote_blocks_for_every_kind_including_country() {
     ] {
         let t = parse(q);
         assert!(!t.sendable(), "{q}");
-        assert_eq!(t.wire_json(), None, "{q}");
+        assert_eq!(t.wire(), Wire::Blocked, "{q}");
         assert!(
             t.chips
                 .iter()
@@ -253,10 +256,10 @@ fn an_unclosed_quote_blocks_for_every_kind_including_country() {
 }
 
 #[test]
-fn control_characters_in_a_value_block_the_search() {
+fn a_nul_in_a_value_blocks_the_search_but_other_characters_are_searchable() {
     // LIKE reads a pattern only up to a NUL, so `%\0fox%` would match all.
     for kind in ["app", "host", "proto", "rule"] {
-        for bad in ["x\u{0}y", "\u{0}", "a\tb", "a\u{7f}b", "a\u{85}b"] {
+        for bad in ["x\u{0}y", "\u{0}"] {
             let t = parse(&format!("{kind}:\"{bad}\""));
             assert!(!t.sendable(), "{kind} {bad:?}");
             assert_eq!(t.filter, Filter::default(), "{kind} {bad:?}");
@@ -264,6 +267,11 @@ fn control_characters_in_a_value_block_the_search() {
         }
     }
     assert!(parse("app:\"a b\"").sendable());
+    // A tab is matched literally by the bridge, and a Linux path can hold one.
+    let t = parse("app:\"/opt/my\ttool\"");
+    assert!(t.sendable());
+    assert_eq!(t.filter.apps, Some(vec!["/opt/my\ttool".to_string()]));
+    assert!(bridge_accepts(&t));
 }
 
 #[test]
@@ -293,7 +301,7 @@ fn a_sendable_query_holds_every_value_that_was_typed() {
                 let q = format!("{a} {b} {c}");
                 let t = parse(&q);
                 if !t.sendable() {
-                    assert_eq!(t.wire_json(), None, "{q}");
+                    assert_eq!(t.wire(), Wire::Blocked, "{q}");
                     continue;
                 }
                 sendable += 1;
@@ -501,7 +509,7 @@ fn a_dropped_term_leaves_no_wire_filter_but_the_rest_stays_for_display() {
     let t = parse("app:fox port:abc host:ex.org");
     assert!(!t.sendable());
     // Nothing partial can be sent: that would search wider than typed.
-    assert_eq!(t.wire_json(), None);
+    assert_eq!(t.wire(), Wire::Blocked);
     assert_eq!(t.filter.apps, Some(vec!["fox".to_string()]));
     assert_eq!(t.filter.hosts, Some(vec!["ex.org".to_string()]));
 }
@@ -519,7 +527,7 @@ fn every_sendable_result_is_accepted_by_the_bridge() {
     for q in queries {
         let t = parse(q);
         assert!(bridge_accepts(&t), "{q}");
-        if let Some(v) = t.wire_json() {
+        if let Wire::Filter(v) = t.wire() {
             // And the JSON itself decodes as the bridge's wire type.
             let back: Filter = serde_json::from_value(v).unwrap();
             assert_eq!(back, t.filter, "{q}");
@@ -635,4 +643,107 @@ fn the_new_modules_have_no_logging_calls() {
             assert!(!src.contains(needle), "{name} uses {needle}");
         }
     }
+}
+
+// ---- review fixes: the wire is three-state, quotes are not guessed ----
+
+#[test]
+fn a_blocked_query_is_blocked_never_an_unfiltered_or_partial_search() {
+    // The fail-open the review found: `app:fox port:abc` must not be
+    // expressible as "no filter" or as `{apps: [fox]}`.
+    for q in [
+        "app:fox port:abc",
+        "port:abc",
+        "app:fox foo",
+        "app:fox rule:",
+    ] {
+        assert_eq!(parse(q).wire(), Wire::Blocked, "{q}");
+    }
+    assert_eq!(parse("").wire(), Wire::Unfiltered);
+    assert_eq!(parse("country:DE").wire(), Wire::Unfiltered);
+    assert_eq!(
+        parse("app:fox app:fox").wire(),
+        Wire::Filter(json!({"apps": ["fox"]}))
+    );
+}
+
+#[test]
+fn a_quote_inside_a_value_is_a_blocking_problem_not_a_stripped_value() {
+    for q in [
+        "rule:a\"b\"c",
+        "app:\"a\"b",
+        "rule:\"a\"\"b\"",
+        "ap\"p\":x",
+        "app:\"a b\"c",
+        "country:a\"b\"c",
+    ] {
+        let t = parse(q);
+        assert!(!t.sendable(), "{q}");
+        assert_eq!(t.wire(), Wire::Blocked, "{q}");
+        assert_eq!(t.filter, Filter::default(), "{q}");
+        assert!(
+            t.chips
+                .iter()
+                .any(|c| c.blocks && c.problem.as_deref() == Some(STRAY_QUOTE)),
+            "{q}"
+        );
+    }
+    // A quote that wraps the whole value stays fine, spaces and colons too.
+    assert_eq!(wire("rule:\"a b\""), json!({"rules": ["a b"]}));
+    assert_eq!(
+        wire("app:\"/x/a:b\" host:ex.org"),
+        json!({"apps": ["/x/a:b"], "hosts": ["ex.org"]})
+    );
+}
+
+#[test]
+fn an_empty_phrase_is_skipped() {
+    assert!(parse("\"\"").chips.is_empty());
+    let t = parse("app:fox \"\"");
+    assert_eq!(t.chips.len(), 1);
+    assert_eq!(t.wire(), Wire::Filter(json!({"apps": ["fox"]})));
+}
+
+#[test]
+fn every_shared_and_history_prefix_maps_to_its_own_kind() {
+    for prefix in SHARED_PREFIXES.iter().chain(HISTORY_PREFIXES.iter()) {
+        let t = parse(&format!("{prefix}:x"));
+        assert_eq!(t.chips.len(), 1, "{prefix}");
+        assert_eq!(t.chips[0].kind.name(), *prefix, "{prefix}");
+    }
+}
+
+#[test]
+fn a_filter_too_big_for_one_request_is_refused_not_sent() {
+    // Eight rules of 255 backslashes: each is valid alone, but JSON escaping
+    // doubles them and the frame would pass the bridge's 4096-byte limit.
+    let q: String = (0..8)
+        .map(|i| format!("rule:\"{}{i}\" ", "\\".repeat(255)))
+        .collect();
+    let t = parse(&q);
+    assert!(
+        bridge_accepts(&t),
+        "what is held is within the bridge's bounds"
+    );
+    assert!(!t.sendable(), "a term had to be refused");
+    assert_eq!(t.wire(), Wire::Blocked);
+    assert!(t
+        .chips
+        .iter()
+        .any(|c| c.problem.as_deref() == Some(FILTER_TOO_BIG)));
+    // What was kept serialises under the cap, so the largest sendable frame
+    // is decodable.
+    let kept = serde_json::to_string(&t.filter).unwrap();
+    assert!(kept.len() <= FILTER_JSON_MAX);
+    let frame = json!({
+        "action": "historyQuery",
+        "requestId": "r".repeat(64),
+        "cursor": {"generation": u64::MAX, "tsMs": i64::MAX, "id": i64::MAX,
+                   "filterDigest": "f".repeat(64)},
+        "limit": 500,
+        "filter": serde_json::from_str::<serde_json::Value>(&kept).unwrap(),
+        "range": {"fromMs": i64::MAX, "toMs": i64::MAX},
+    })
+    .to_string();
+    assert!(frame.len() <= 4096, "{}", frame.len());
 }

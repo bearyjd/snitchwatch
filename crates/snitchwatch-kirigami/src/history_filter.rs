@@ -13,12 +13,14 @@
 //! field and in all, lengths, known values, no repeats, no empty value), so a
 //! term the bridge would refuse becomes a **problem chip** and is left out of
 //! the filter, instead of the whole request coming back `invalidRequest`.
-//! Whatever [`HistoryTerms::filter`] holds is always inside the bounds.
+//! Whatever the parsed filter holds is always inside the bounds, and
+//! serialises small enough for the bridge's request limit.
 //!
 //! A problem is either blocking (the search text says something this filter
 //! does not, so the caller should not run it: a typo must not silently show
 //! every event) or not (`country:`, which history cannot filter, and a
-//! repeated term).
+//! repeated term). The only way out to the wire is [`HistoryTerms::wire`],
+//! whose [`Wire::Blocked`] a caller cannot mistake for "no filter".
 //!
 //! Nothing here writes a log line, and neither `Debug` impl prints a value:
 //! a filter value can be a path or a host.
@@ -34,6 +36,14 @@ pub const COUNTRY_NOT_AVAILABLE: &str = "country: is not available in history.";
 /// The problem on a token whose quote was never closed.
 const UNCLOSED_QUOTE: &str = "The quote is not closed, so this took the rest of the text.";
 
+/// The problem on a value with a quote anywhere but around the whole value.
+/// There is no escape for a literal quote, so such a value cannot be searched.
+const STRAY_QUOTE: &str = "A quote must wrap the whole value (prefix:\"a b\"); \
+     a quote inside a value cannot be searched.";
+
+/// The problem on a term that would make the request too big to send.
+const FILTER_TOO_BIG: &str = "The filter is too long to send; this term is not used.";
+
 /// The bridge's bounds (`reader_filter`), mirrored; tests probe the bridge so
 /// the two cannot drift apart unnoticed.
 const SUBSTRING_VALUES_MAX: usize = 4;
@@ -42,6 +52,10 @@ const VALUES_MAX: usize = 24;
 const SUBSTRING_CHARS_MAX: usize = 128;
 const PROTOCOL_CHARS_MAX: usize = 16;
 const RULE_CHARS_MAX: usize = 256;
+/// The bridge refuses a request frame over 4096 bytes. The envelope (action,
+/// a 64-byte request id, a cursor with its digest, limit, range) is well under
+/// 500, so a filter that serialises to more than this is not sent.
+const FILTER_JSON_MAX: usize = 3000;
 const ANSWERED_BY: [&str; 6] = [
     "rule",
     "default",
@@ -105,11 +119,28 @@ impl fmt::Debug for HistoryChip {
     }
 }
 
+/// What to put in a `historyQuery`'s `filter`. Three states, so that a query
+/// the search text says more about than the filter holds cannot be written as
+/// "no filter".
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub enum Wire {
+    /// Nothing to filter on (empty text, or only `country:` / repeats): send
+    /// no `filter`, which is a search of all history.
+    Unfiltered,
+    /// Send this as `filter`.
+    Filter(serde_json::Value),
+    /// A blocking problem: do not run the search at all.
+    Blocked,
+}
+
 /// A parsed search text: the filter to send and the chips to show.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HistoryTerms {
     /// Only terms that passed every bound; always accepted by the bridge.
-    pub filter: Filter,
+    /// Private on purpose: read it through [`Self::wire`], which refuses a
+    /// blocked query, and no `Debug` of it can reach a log.
+    filter: Filter,
     /// Every typed term in query order, problems included.
     pub chips: Vec<HistoryChip>,
 }
@@ -129,15 +160,20 @@ impl HistoryTerms {
         !self.chips.iter().any(|c| c.blocks)
     }
 
-    /// The `filter` to send, or `None` when it holds no field **or** when
-    /// [`Self::sendable`] is false: a partly dropped query must never leave as
-    /// a wider search than was typed. The partial filter stays in
-    /// [`Self::filter`] for display only.
-    pub fn wire_json(&self) -> Option<serde_json::Value> {
-        if !self.sendable() || self.filter == Filter::default() {
-            return None;
+    /// What to send. A blocked query is [`Wire::Blocked`], never a filter
+    /// with the blocked terms left out, so a typo cannot widen the search. A
+    /// text that is only `country:` or repeats is [`Wire::Unfiltered`]: that
+    /// runs as a search of all history, as the chips say.
+    pub fn wire(&self) -> Wire {
+        if !self.sendable() {
+            return Wire::Blocked;
         }
-        serde_json::to_value(&self.filter).ok()
+        if self.filter == Filter::default() {
+            return Wire::Unfiltered;
+        }
+        // The filter is plain strings and numbers; this cannot fail, but if
+        // it ever did the search must not run unfiltered.
+        serde_json::to_value(&self.filter).map_or(Wire::Blocked, Wire::Filter)
     }
 
     /// The chips as a JSON array of `{kind, value, problem, blocks}` for QML.
@@ -263,15 +299,37 @@ pub fn parse_history_terms(query: &str) -> HistoryTerms {
             "country" => HistoryChipKind::Country,
             "answered" => HistoryChipKind::Answered,
             "proto" => HistoryChipKind::Proto,
-            _ => HistoryChipKind::Rule,
+            "rule" => HistoryChipKind::Rule,
+            // A prefix added to the shared list but not mapped here must not
+            // become a filter by accident.
+            _ => {
+                chips.push(HistoryChip {
+                    kind: HistoryChipKind::Text,
+                    value: token.text,
+                    problem: Some(UNKNOWN_PREFIX.into()),
+                    blocks: true,
+                });
+                continue;
+            }
         };
         let total = values_in(&filter);
         // A quote left open swallowed the rest of the text, probably more
         // terms: nothing of it is sent, whatever the kind (`country:` too).
+        // A quote inside a value is stripped by the tokenizer, so `rule:a"b`
+        // would search `ab`: that is refused, not guessed.
         let outcome = if token.unterminated {
             Err((UNCLOSED_QUOTE.to_string(), true))
+        } else if !quotes_wrap_value(&query[token.start..token.end]) {
+            Err((STRAY_QUOTE.to_string(), true))
         } else {
-            add(&mut filter, kind, &value, total)
+            let before = filter.clone();
+            let outcome = add(&mut filter, kind, &value, total);
+            if outcome.is_ok() && !fits_the_request(&filter) {
+                filter = before;
+                Err((FILTER_TOO_BIG.to_string(), true))
+            } else {
+                outcome
+            }
         };
         let (problem, blocks) = match outcome {
             Ok(()) => (None, false),
@@ -285,6 +343,30 @@ pub fn parse_history_terms(query: &str) -> HistoryTerms {
         });
     }
     HistoryTerms { filter, chips }
+}
+
+/// The problem on a term whose prefix has no meaning here.
+const UNKNOWN_PREFIX: &str = "This prefix is not used in history.";
+
+/// True when `span` (a typed term as written) holds no quote, or exactly one
+/// pair that wraps the whole value right after the `prefix:`.
+fn quotes_wrap_value(span: &str) -> bool {
+    let quotes = span.matches('"').count();
+    if quotes == 0 {
+        return true;
+    }
+    let Some(colon) = span.find(':') else {
+        return false;
+    };
+    quotes == 2
+        && span.len() >= colon + 3
+        && span[colon + 1..].starts_with('"')
+        && span.ends_with('"')
+}
+
+/// The filter's JSON stays under what the bridge takes in one request.
+fn fits_the_request(filter: &Filter) -> bool {
+    serde_json::to_string(filter).is_ok_and(|json| json.len() <= FILTER_JSON_MAX)
 }
 
 /// Take `value` into the filter, or say why not.
@@ -307,10 +389,10 @@ fn add(
     }
     let fail = |text: &str| Err((text.to_string(), true));
     // SQLite's LIKE stops reading a pattern at a NUL, which would turn a
-    // substring into match-all; no control character is a search term.
-    if matches!(kind, K::App | K::Host | K::Proto | K::Rule) && value.chars().any(char::is_control)
-    {
-        return fail("A value cannot hold control characters.");
+    // substring into a match-all. Any other character, a tab included, is
+    // matched literally and so is searchable.
+    if matches!(kind, K::App | K::Host | K::Proto | K::Rule) && value.contains('\0') {
+        return fail("A value cannot hold a NUL character.");
     }
     let refused = |r: Refused| r.problem(kind);
     match kind {

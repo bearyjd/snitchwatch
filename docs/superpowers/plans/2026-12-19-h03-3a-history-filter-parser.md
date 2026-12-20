@@ -20,9 +20,10 @@ so a bad term is a problem chip instead of an `invalidRequest`.
 |---|---|
 | `src/chip_grammar.rs` (new) | `Token`, `tokenize`, `split_tokens` moved out of `connections/filter.rs` unchanged; the prefix lists (`SHARED_PREFIXES`, `HISTORY_PREFIXES`) |
 | `src/connections/filter.rs` | the moved code removed, imported back so `chips.rs` and the unmodified tests resolve the same names; `TERM_PREFIXES` is the shared list |
-| `src/history_filter.rs` + `history_filter/tests.rs` (new) | `parse_history_terms` -> `HistoryTerms { filter, chips }`, `wire_json`, `chips_json`, `sendable` |
+| `src/history_filter.rs` + `history_filter/tests.rs` (new) | `parse_history_terms` -> `HistoryTerms { filter (private), chips }`, `wire() -> Wire::{Unfiltered, Filter, Blocked}`, `chips_json`, `sendable` |
 | `src/history_range.rs` + `history_range/tests.rs` (new) | `RangeChoice`, `resolve(choice, now_ms)` |
 | `src/lib.rs` | three `pub mod` lines |
+| `snitchwatch-bridge/src/history/dormant_tests.rs` | four `HOOK_FILES` entries: the parser's files may name `history::reader_scope` (the read-side `Filter`/`Range`) and nothing else of `history` |
 
 No Cargo change: the filter type is the bridge's own
 `snitchwatch_bridge::history::reader_scope::{Filter, Range}`, so the JSON shape
@@ -63,7 +64,11 @@ is the real one, and `ReadScope::new` is the oracle in the tests.
   `[now - span, now + 1)` (from inclusive, to exclusive, so an event stamped
   `now` is inside); `All` is no range. A custom end past `now + 1 day` and a
   start below 0 are clamped and reported (`clamped`); after clamping,
-  `from >= to` is `RangeProblem::Order`. A caller must resolve once per search
+  `from >= to` is `RangeProblem::Order`, or `TooFarAhead` when the span was
+  ordered as typed but starts at or past the latest end. The latest end is a
+  day past the clock less a minute's margin, because the range is resolved once
+  and a clock stepping back between pages must not push it past the bridge's
+  bound. A caller must resolve once per search
   and keep the result: the bridge binds a cursor to its range.
 - **No value in a log line.** Neither module logs. Both `Debug` impls print
   shapes and counts only, and problem texts name no value. Tests assert both,
@@ -85,6 +90,23 @@ is the real one, and `ReadScope::new` is the oracle in the tests.
 - Range: presets, epoch floor, pre-epoch clock, custom pass-through, order,
   clamps, extremes (`i64::MIN`/`MAX`), agreement with the bridge.
 - Logging: canary values absent from `Debug`; no logging macro in the sources.
+
+## Review fixes (PR #500)
+
+- The dormant guard widened on purpose (above): the parser needs the bridge's
+  own `Filter`/`Range`.
+- `wire()` is three-state so a blocked query cannot be written as "no
+  filter"; `filter` is private. A text that is only `country:` is
+  `Unfiltered` (all history), as its non-blocking chip says. **H03-3b MUST**
+  send nothing on `Blocked` and test it.
+- A quote anywhere but around the whole value (`rule:a"b"c`) is a blocking
+  chip; there is no literal-quote escape.
+- The filter's JSON is capped at 3000 bytes so the whole `historyQuery` frame
+  stays under the bridge's 4096.
+- Only NUL is refused in a value (LIKE stops at it); tabs match literally.
+- Known and tracked, not fixed here: `proto:` is matched case-sensitively by
+  the bridge; the bridge accepts NUL in `apps`/`hosts`; `HistoryChip` has no
+  byte spans yet (3b adds them if it removes a chip in place).
 
 ## Wire and capability impact
 

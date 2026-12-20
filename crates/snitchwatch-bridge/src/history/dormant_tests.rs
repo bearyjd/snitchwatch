@@ -543,6 +543,25 @@ const HOOK_FILES: &[(&str, &[&str])] = &[
             "history::settings",
         ],
     ),
+    // H03-3a: the History filter bar's parser builds the bridge's own
+    // `Filter` and `Range` (the JSON shape is the real one, and `ReadScope` is
+    // the test oracle). Only that read-side module, nothing of the durable half.
+    (
+        "snitchwatch-kirigami/src/history_filter.rs",
+        &["history::reader_scope"],
+    ),
+    (
+        "snitchwatch-kirigami/src/history_filter/tests.rs",
+        &["history::reader_scope"],
+    ),
+    (
+        "snitchwatch-kirigami/src/history_range.rs",
+        &["history::reader_scope"],
+    ),
+    (
+        "snitchwatch-kirigami/src/history_range/tests.rs",
+        &["history::reader_scope"],
+    ),
     (
         "snitchwatch-kirigami/src/bridge_runtime.rs",
         &["history: bool", "state.history"],
