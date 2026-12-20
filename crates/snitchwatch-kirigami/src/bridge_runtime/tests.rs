@@ -1052,3 +1052,27 @@ async fn level_rule_mutations_never_recapture_a_replacement_session() {
         replacement_session
     );
 }
+
+/// `historyFilterV1` belongs to one connection: a reconnect, or a disconnect,
+/// must not let an older bridge inherit it (it would be sent a `filter` it
+/// refuses as `invalidRequest`).
+#[test]
+fn the_history_filter_capability_does_not_outlive_its_connection() {
+    let connection = Mutex::new(ConnectionState::default());
+    let set = || {
+        let mut state = connection.lock().unwrap();
+        state.connected = true;
+        state.history = true;
+        state.history_filter = true;
+    };
+    set();
+    mark_connected_with(&connection, false, false, false);
+    assert!(
+        !connection.lock().unwrap().history_filter,
+        "a new connection starts without it"
+    );
+    set();
+    let (_tx, mut rx) = mpsc::channel(1);
+    disconnect_and_discard(&connection, &mut rx);
+    assert!(!connection.lock().unwrap().history_filter);
+}
