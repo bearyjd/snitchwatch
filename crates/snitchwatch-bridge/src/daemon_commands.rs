@@ -71,11 +71,12 @@
 //! The number of open streams is deliberately not capped: on TCP a cap would
 //! let a local process fill it and lock the real daemon's stream out.
 
-use crate::cache::rules::{Adopted, RulesSync};
+use crate::cache::rules::{Adopted, Receipt, RulesSync};
 use crate::corr::Corr;
+use crate::daemon_alerts::Instance;
 use crate::log_ring::RingStr;
 use crate::support_bundle::{command_window::{Command, CommandWindow}, section::{CommandCounts, Statistics}};
-use snitchwatch_proto::protocol::{Action, Notification, NotificationReply, NotificationReplyCode};
+use snitchwatch_proto::protocol::{Action, Notification, NotificationReply, NotificationReplyCode, Rule};
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
@@ -246,6 +247,7 @@ type Outcome = Result<(), CommandError>;
 
 struct OpenStream {
     conn: ConnKey,
+    instance: Option<Instance>,
     hello: Option<u64>,
     tx: mpsc::Sender<Notification>,
 }
@@ -467,6 +469,14 @@ impl DaemonCommands {
     /// Register a newly opened `Notifications` stream. The receiver yields
     /// the commands addressed to it and ends when the stream is closed.
     pub fn open_stream(&self, conn: ConnKey) -> (StreamRegistration, mpsc::Receiver<Notification>) {
+        self.open_stream_with_instance(conn, None)
+    }
+
+    pub(crate) fn open_stream_with_instance(
+        &self,
+        conn: ConnKey,
+        instance: Option<Instance>,
+    ) -> (StreamRegistration, mpsc::Receiver<Notification>) {
         let (tx, rx) = mpsc::channel(STREAM_QUEUE_CAPACITY);
         let mut inner = lock(&self.inner);
         let id = inner.next_stream;
@@ -475,6 +485,7 @@ impl DaemonCommands {
             id,
             OpenStream {
                 conn,
+                instance,
                 hello: None,
                 tx,
             },
@@ -484,6 +495,30 @@ impl DaemonCommands {
             commands: self.clone(),
         };
         (registration, rx)
+    }
+
+    /// Apply a tagged refresh to the currently committed daemon stream.
+    pub(crate) fn refresh_rules(
+        &self,
+        peer: ConnKey,
+        rules: Vec<Rule>,
+        receipt: Receipt,
+        instance: Instance,
+    ) -> bool {
+        let inner = lock(&self.inner);
+        let Some(stream) = inner.current else {
+            return false;
+        };
+        let open = &inner.streams[&stream];
+        if !inner.transport.peer_is_trusted_daemon()
+            || inner.committed_by != Some(stream)
+            || open.conn != peer
+            || open.instance != Some(instance)
+        {
+            return false;
+        }
+        self.rules
+            .refresh(&BecameCurrent::new(&inner, stream, peer), rules, receipt)
     }
 
     /// Handle one inbound reply on `stream`. Returns whether it was a HELLO

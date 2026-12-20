@@ -98,6 +98,9 @@ impl Drop for BatchGuard {
 pub struct PendingSnapshots {
     pub(super) entries: VecDeque<Staged>,
     staged: u64,
+    // Latest refresh on the single trusted system key. A normal Subscribe
+    // that was delayed before staging must not resurrect its older list.
+    refreshed: Option<(ConnKey, u64)>,
 }
 
 #[derive(Debug)]
@@ -137,9 +140,12 @@ impl PendingSnapshots {
         self.entries
             .retain(|staged| now.saturating_duration_since(staged.at) <= PENDING_SNAPSHOT_TTL);
         let newer = self
-            .entries
-            .iter()
-            .any(|staged| staged.key == key && staged.snapshot.sequence > received);
+            .refreshed
+            .is_some_and(|(peer, sequence)| peer == key && sequence >= received)
+            || self
+                .entries
+                .iter()
+                .any(|staged| staged.key == key && staged.snapshot.sequence > received);
         if newer {
             info!("a newer Subscribe's snapshot is staged already; dropped an older one");
             return;
@@ -485,14 +491,71 @@ impl RulesSync {
         !lock(&self.cache).is_unknown()
     }
 
+    /// Accept a snapshot while its observations are still current. If a
+    /// rule reply arrived during processing, the daemon can retry with a
+    /// fresh list instead of overwriting the confirmed change.
+    pub(crate) fn refresh(
+        &self,
+        current: &BecameCurrent<'_>,
+        rules: Vec<Rule>,
+        receipt: Receipt,
+    ) -> bool {
+        let mut snapshot = bounded_snapshot(rules);
+        let mut cache = lock(&self.cache);
+        if cache.revision() != receipt.revision || cache.snapshot_sequence() >= receipt.sequence {
+            return false;
+        }
+
+        // Leave a reconnect's snapshot for its HELLO. Retire the previous
+        // snapshot so an overlapping stream cannot readopt stale rules.
+        let mut pending = lock(&self.pending);
+        let now = now();
+        if pending.entries.iter().any(|staged| {
+            staged.key == current.conn()
+                && staged.snapshot.sequence > cache.snapshot_sequence()
+                && now.saturating_duration_since(staged.at) <= PENDING_SNAPSHOT_TTL
+        }) {
+            return false;
+        }
+        pending
+            .entries
+            .retain(|staged| staged.key != current.conn());
+        pending.refreshed = Some((current.conn(), receipt.sequence));
+        drop(pending);
+
+        snapshot.observed_revision = receipt.revision;
+        snapshot.sequence = receipt.sequence;
+        let adopted = self.adopt_locked(current, snapshot, &mut cache);
+        drop(cache);
+        if adopted == Adopted::List {
+            self.publish();
+        }
+        // Leave the initial-sync generation unchanged so reconciliation
+        // doesn't perform writes that would generate another refresh.
+        true
+    }
+
     fn adopt(&self, current: &BecameCurrent<'_>, snapshot: Snapshot) -> Adopted {
-        lock(&self.cache).set_snapshot_sequence(snapshot.sequence);
+        let adopted = self.adopt_locked(current, snapshot, &mut lock(&self.cache));
+        if adopted == Adopted::List {
+            self.publish();
+            self.synced.send_modify(|generation| *generation += 1);
+        }
+        adopted
+    }
+
+    fn adopt_locked(
+        &self,
+        current: &BecameCurrent<'_>,
+        snapshot: Snapshot,
+        cache: &mut RulesCache,
+    ) -> Adopted {
+        cache.set_snapshot_sequence(snapshot.sequence);
         if let Some(total) = snapshot.over_limit {
             warn!(
                 stream = current.stream(),
                 total, "the daemon's rule snapshot is over the limit"
             );
-            let mut cache = lock(&self.cache);
             if !cache.is_unknown() {
                 cache.set_unknown();
                 let _ = self
@@ -508,21 +571,16 @@ impl RulesSync {
             rules = snapshot.rules.len(),
             "adopted the daemon's rule snapshot"
         );
-        {
-            let mut cache = lock(&self.cache);
-            cache.replace_all_at_revision(snapshot.rules, snapshot.observed_revision);
-            cache.set_left_out_at_revision(snapshot.left_out, snapshot.observed_revision);
-            cache.note_left_out_temporary(snapshot.left_out_temporary);
-            // Adopted again: what changed since the first adoption (#115).
-            if snapshot.journal.overflowed {
-                warn!("too many changes since the snapshot; adopted it without them");
-            } else {
-                snapshot.journal.replay(&mut cache);
-            }
-            self.hits.adopt_snapshot(&cache);
+        cache.replace_all_at_revision(snapshot.rules, snapshot.observed_revision);
+        cache.set_left_out_at_revision(snapshot.left_out, snapshot.observed_revision);
+        cache.note_left_out_temporary(snapshot.left_out_temporary);
+        // Adopted again: what changed since the first adoption (#115).
+        if snapshot.journal.overflowed {
+            warn!("too many changes since the snapshot; adopted it without them");
+        } else {
+            snapshot.journal.replay(cache);
         }
-        self.publish();
-        self.synced.send_modify(|generation| *generation += 1);
+        self.hits.adopt_snapshot(cache);
         Adopted::List
     }
 

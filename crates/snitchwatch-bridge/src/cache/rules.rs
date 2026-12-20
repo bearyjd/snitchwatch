@@ -568,6 +568,7 @@ fn bounded_snapshot(rules: Vec<Rule>) -> Snapshot {
 mod sync;
 #[cfg(test)]
 pub(crate) use sync::advance_clock;
+pub(crate) use sync::Receipt;
 pub use sync::{
     prune_expired_rules_every, publish_rules, settle_rule_command, PendingSnapshots, PublishHold,
     RulesSync,
