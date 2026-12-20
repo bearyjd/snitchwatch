@@ -68,6 +68,15 @@ pub const HISTORY_CONTROL_V1: &str = "historyControlV1";
 /// so a client sends them only after seeing this string.
 pub const HISTORY_SCOPED_DELETE_V1: &str = "historyScopedDeleteV1";
 
+/// Server-side history filters (H03): `historyQuery` accepts `filter` and
+/// `range`, answers filtered pages with `filter`, `range`, `examined`,
+/// `matched`, `scannedFromMs`, `scannedToMs`, `gapsScope` and a `next_cursor`
+/// carrying `filterDigest`, and may end a ranged read with `RangeStart`.
+/// Pushed per connection by `ws_server` with [`HISTORY_V1`] and never in
+/// [`advertised`]. A bridge without it rejects the extra fields as
+/// `invalidRequest`, so a client sends them only after seeing this string.
+pub const HISTORY_FILTER_V1: &str = "historyFilterV1";
+
 /// The bridge sends `ServerMessage::DaemonPolicy` right after the
 /// acknowledgement and again whenever the daemon's version changes: what the
 /// connected daemon refuses (`crate::rule_policy::PolicyContext`). Without it
@@ -158,6 +167,16 @@ mod tests {
                 ],
             })
         );
+    }
+
+    /// `historyFilterV1` rides with `historyV1` (pushed by `ws_server` when the
+    /// history service is connected), so a bridge without history never says
+    /// it can filter it.
+    #[test]
+    fn the_history_filter_capability_is_pushed_per_connection_not_advertised() {
+        assert_eq!(HISTORY_FILTER_V1, "historyFilterV1");
+        assert!(!advertised().contains(&HISTORY_FILTER_V1.to_owned()));
+        assert!(!advertised().contains(&HISTORY_V1.to_owned()));
     }
 
     #[test]

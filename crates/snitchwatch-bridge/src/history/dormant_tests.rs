@@ -527,6 +527,7 @@ const HOOK_FILES: &[(&str, &[&str])] = &[
             "history::lifecycle::Generation",
             "history::reader",
             "history::reader_registry",
+            "history::reader_scope",
             "gate.enable",
         ],
     ),
@@ -536,7 +537,11 @@ const HOOK_FILES: &[(&str, &[&str])] = &[
     ),
     (
         "snitchwatch-bridge/src/ws_messages/history_wire.rs",
-        &["history::reader", "history::settings"],
+        &[
+            "history::reader",
+            "history::reader_scope",
+            "history::settings",
+        ],
     ),
     (
         "snitchwatch-kirigami/src/bridge_runtime.rs",

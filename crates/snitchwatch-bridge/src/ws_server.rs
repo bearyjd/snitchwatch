@@ -292,6 +292,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
     if history_client.is_some() {
         capabilities.push(crate::bridge_capabilities::HISTORY_CONTROL_V1.to_owned());
         capabilities.push(crate::bridge_capabilities::HISTORY_V1.to_owned());
+        capabilities.push(crate::bridge_capabilities::HISTORY_FILTER_V1.to_owned());
         capabilities.push(crate::bridge_capabilities::HISTORY_SCOPED_DELETE_V1.to_owned());
     }
     if threat_feeds.is_some() {
