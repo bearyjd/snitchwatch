@@ -54,6 +54,13 @@ fn row_bit(name: &str) -> Option<u16> {
     })
 }
 
+/// A table program written straight after an `=` (`--command=mysql`,
+/// `-oRemoteCommand=curl`, `GIT_SSH_COMMAND="sshpass`): the word before the
+/// first `=` is an option or a variable name, the program starts the value.
+fn after_equals_bit(word: &str) -> Option<u16> {
+    word.split_once('=').and_then(|(_, v)| row_bit(basename(v)))
+}
+
 /// A word that ends a command in a flat argv.
 pub(super) fn is_separator(word: &str) -> bool {
     matches!(word, ";" | "|" | "||" | "&" | "&&" | "(" | ")")
@@ -88,7 +95,7 @@ pub(super) fn rows_pass(
             active = fresh;
             continue;
         }
-        if let Some(bit) = row_bit(basename(&names[j])) {
+        if let Some(bit) = row_bit(basename(&names[j])).or_else(|| after_equals_bit(&names[j])) {
             active.rows |= bit;
             any = true;
         }

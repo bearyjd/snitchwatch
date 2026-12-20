@@ -525,6 +525,53 @@ const KNOWN_MISSES: &[(&[&str], &str)] = &[
     // Abbreviated long options are not matched.
     (&["app", "--passw=SECRETPASSW"], "SECRETPASSW"),
     (&["app", "--pas=SECRETPAS"], "SECRETPAS"),
+    // Credentials of programs that connect, outside the OD6 table.
+    (&["curl", "-x", "u:SECRETPX@proxy:3128", "x"], "SECRETPX"),
+    (&["mongosh", "-u", "u", "-p", "SECRETMG"], "SECRETMG"),
+    (&["lftp", "-u", "u,SECRETLF", "h"], "SECRETLF"),
+    (&["vault", "login", "SECRETVL"], "SECRETVL"),
+    (
+        &["skopeo", "copy", "--src-creds", "u:SECRETSK", "a", "b"],
+        "SECRETSK",
+    ),
+    (&["redis-cli", "-h", "h", "AUTH", "SECRETRA"], "SECRETRA"),
+    // A password inside a statement, or a flag of a program that does not connect.
+    (
+        &["psql", "-c", "ALTER ROLE u PASSWORD 'SECRETPG'"],
+        "SECRETPG",
+    ),
+    (
+        &["mysql", "-e", "CREATE USER u IDENTIFIED BY 'SECRETMY'"],
+        "SECRETMY",
+    ),
+    (&["zip", "-P", "SECRETZIP", "a.zip", "f"], "SECRETZIP"),
+    (&["7z", "a", "-pSECRET7Z", "a.7z", "f"], "SECRET7Z"),
+    (
+        &[
+            "nmcli", "dev", "wifi", "connect", "s", "password", "SECRETNM",
+        ],
+        "SECRETNM",
+    ),
+    (&["mysqladmin", "password", "SECRETMA"], "SECRETMA"),
+    (&["ldappasswd", "-s", "SECRETLP", "uid=u"], "SECRETLP"),
+    (
+        &["npm", "config", "set", "//r/:_authToken", "SECRETNPM"],
+        "SECRETNPM",
+    ),
+    // A program name held in a shell variable.
+    (&["sh", "-c", "m=mysql; $m -pSECRETVAR"], "SECRETVAR"),
+    // A line continuation inside a flag name: flags are matched on the raw text.
+    (&["sh", "-c", "sshpass -\\\np SECRETLC ssh h"], "SECRETLC"),
+    (&["sh", "-c", "app --pass\\\nword SECRETLW"], "SECRETLW"),
+    // A JSON body escaped twice inside two double-quoted shell layers.
+    (
+        &[
+            "bash",
+            "-lc",
+            "bash -lc \"curl -d \\\"{\\\\\\\"password\\\\\\\": \\\\\\\"SECRETJS\\\\\\\"}\\\" x\"",
+        ],
+        "SECRETJS",
+    ),
 ];
 
 #[test]

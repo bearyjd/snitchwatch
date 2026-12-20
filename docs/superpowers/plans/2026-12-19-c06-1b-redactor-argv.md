@@ -142,7 +142,8 @@ Not fixed here (listed in the PR comment): quote removal before flag matching
 (`curl -'u'`), getopt abbreviations, `Authorization: Bearer` scheme extension
 across elements, the `ssh` remote budget (charging it once deepens the
 adversarial worst case to about 0.63 of the step limit), the JSON rule across
-the element join, `mysql "-p"`, a separator word taken as a separated value.
+the element join, a separator word taken as a separated value. (`mysql "-p"` was
+listed here and is fixed since round 7: round 10 pins it with tests.)
 
 ## Review round 8 (PR #498)
 
@@ -187,3 +188,22 @@ the element join, `mysql "-p"`, a separator word taken as a separated value.
   element; a JSON string that ends in an escaped backslash is closed.
 - New rows in `KNOWN_MISSES`: `sudo -S` on stdin, `htpasswd -b`, a here-string,
   `${IFS}`, abbreviated `--passw=` and `--pas=`.
+
+## Review round 10 (PR #498)
+
+- A table program written straight after `=` (`--command=mysql`,
+  `-oRemoteCommand=curl`, `NAME="sshpass`) now turns its row on: the table
+  lookup tries the basename of the text after the first `=` of a word
+  (`programs::after_equals_bit`). Rows in `review10_tests.rs`, plus a
+  must-survive bound (`--name=mysql` with no flag after it).
+- `ssh` short options `-B` and `-P` take a value (wrappers table).
+- Tests for guards that had none: `flag_start` (quoted flag names in a shell
+  string) and the `-bash` login-shell argv[0] trim. Each was mutated and fails.
+- `KNOWN_MISSES` gained the realistic credentials outside the OD6 table
+  (curl `-x`, mongosh, lftp, vault, skopeo, redis-cli `AUTH`), positional and
+  non-connecting shapes, a continuation inside a flag name and a JSON body
+  escaped twice.
+- Not fixed here, tracked in the PR comment: the step budget on long
+  ssh/shell nesting (fails closed), `--data-urlencode` with a spaced value,
+  fish attached `-c`, `>(...)`/`<(...)` splitting, literal `|` in `env -S`,
+  over-redaction cases, and C06-2 running the redactor off the gRPC verdict path.

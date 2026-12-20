@@ -156,7 +156,7 @@ const WRAPPERS: &[Wrapper] = &[
     },
     Wrapper {
         kind: Kind::Ssh,
-        ..w("ssh", "bcDEeFIiJLlmOopQRSWw", NONE, 0)
+        ..w("ssh", "BbcDEeFIiJLlmOoPpQRSWw", NONE, 0)
     },
 ];
 
