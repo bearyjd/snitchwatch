@@ -1,5 +1,26 @@
 # IP research actions — research and implementation plan
 
+## IPv4 browser verification — 2026-12-20 UTC
+
+Fresh logged-out Chromium contexts used only the public fixture `8.8.8.8`.
+Neither successful lookup required an account, API key, CAPTCHA, form submission,
+or scan. All providers default off. IPv6 and packaged portal dispatch remain
+unverified. The terms and quota caveats in the original catalog still apply.
+
+- Hurricane Electric returned HTTP 200 HTML at `https://bgp.he.net/ip/8.8.8.8`
+  without a redirect. The first attempt timed out waiting for the DOM. One retry
+  rendered the report under the title `8.8.8.8 - bgp.he.net`. A separate fresh
+  context confirmed the `8.8.8.0/24` prefix and AS15169 in the report.
+- `https://rdap.org/ip/8.8.8.8` redirected to
+  `https://rdap.arin.net/registry/ip/8.8.8.8`. ARIN returned HTTP 200
+  `application/rdap+json` with network range `8.8.8.0`–`8.8.8.255`.
+  Both services receive the fixture. Other addresses may redirect elsewhere.
+- AbuseIPDB remains preview-only pending manual verification and intended-use
+  review. Its [terms](https://www.abuseipdb.com/legal) prohibit automated
+  access, so this check sent no request to the lookup route.
+
+## Original proposal
+
 Status: proposal only; researched 2026-12-19 on `docs/ip-research-actions`. No feature code, builds, or runtime tests are part of this task.
 Evidence: repository inspection plus live web searches and page retrieval. Browser retrieval is not an interactive, logged-out browser acceptance test. **UNVERIFIED** means not established, not necessarily unsupported. Proposed behavior below is a design recommendation, not a claim that it already exists.
 

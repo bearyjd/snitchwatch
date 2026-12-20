@@ -26,9 +26,9 @@ See the [changelog](CHANGELOG.md) for published release history.
   pending decision can expand its host under open parent groups.
   [#503](https://github.com/bearyjd/snitchwatch/pull/503)
 - **Research…** previews a lookup for a concrete public IPv4 connection.
-  All providers start off. Enabled built-ins remain preview-only pending
-  browser route verification. An enabled custom provider requires an
-  explicit **Open in browser** click in the preview. [IP research](README.md#privacy)
+  All providers start off. Hurricane Electric, rdap.org, and custom providers
+  require an explicit **Open in browser** click in the preview. AbuseIPDB
+  remains preview-only pending manual verification. [IP research](README.md#privacy)
 
 ## Connection history
 

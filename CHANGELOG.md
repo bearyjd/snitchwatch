@@ -18,9 +18,10 @@ with a separate Kirigami GUI build.
 - Concrete public IPv4 connections gain **Research…**, a provider chooser, and
   a mandatory preview of the IP, initial recipient host, and exact URL before
   **Open in browser**. Hurricane Electric, AbuseIPDB, and rdap.org (an
-  intermediary) default off and show previews once enabled. These built-in routes
-  require verification before browser launch. Enabled custom providers can launch
-  from the preview with an explicit click. Provider enablement sends nothing.
+  intermediary) default off and show previews once enabled. Hurricane Electric,
+  rdap.org, and custom providers can launch from the preview with an explicit
+  click. AbuseIPDB stays preview-only pending manual verification. Enabling
+  a provider sends nothing.
 - Settings offer separate provider switches and minimal custom-provider
   add/remove with validation errors. Existing pending-dialog RDAP settings keep
   their meaning and default. Hostnames remain copy-only, special-use IPs are

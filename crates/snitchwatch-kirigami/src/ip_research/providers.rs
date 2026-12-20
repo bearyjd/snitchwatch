@@ -44,7 +44,7 @@ pub const HURRICANE_ELECTRIC_SUPPORTS_IPV6: bool = false;
 pub const ABUSEIPDB_SUPPORTS_IPV6: bool = false;
 pub const RDAP_ORG_SUPPORTS_IPV6: bool = false;
 
-/// Evidence/notes are from docs/prp/ip-research-actions.md (2026-12-19).
+/// Evidence/notes are from docs/prp/ip-research-actions.md.
 /// This catalog makes no requests and does not change pending-dialog RDAP.
 pub static PROVIDERS: [ProviderDefinition<'static>; 3] = [
     ProviderDefinition {
@@ -59,10 +59,10 @@ pub static PROVIDERS: [ProviderDefinition<'static>; 3] = [
         homepage_url: "https://bgp.he.net/",
         terms_url: None,
         privacy_url: None,
-        evidence_urls: &["https://bgp.he.net/ip/1.1.1.1", "https://bgp.he.net/"],
-        verified_at: "2026-12-19",
+        evidence_urls: &["https://bgp.he.net/ip/8.8.8.8", "https://bgp.he.net/"],
+        verified_at: "2026-12-20",
         auth_note: "No key or login needed for the retrieved basic IPv4 report. IPv6 browser route unverified.",
-        availability: Availability::NeedsAcceptance,
+        availability: Availability::Verified,
         disclosure_note: "Sends this IP to Hurricane Electric in your browser. Existing network/BGP data only; no looking-glass action. Browser quota and explicit deep-link/automation terms are unverified. Your browser may identify you and the site may contact other services.",
         is_intermediary: false,
     },
@@ -97,10 +97,10 @@ pub static PROVIDERS: [ProviderDefinition<'static>; 3] = [
         homepage_url: "https://about.rdap.org/",
         terms_url: None,
         privacy_url: Some("https://about.rdap.org/"),
-        evidence_urls: &["https://about.rdap.org/"],
-        verified_at: "2026-12-19",
+        evidence_urls: &["https://rdap.org/ip/8.8.8.8", "https://rdap.arin.net/registry/ip/8.8.8.8", "https://about.rdap.org/"],
+        verified_at: "2026-12-20",
         auth_note: "No configured key; redirects to the responsible RDAP service, typically JSON. IPv6 browser route unverified.",
-        availability: Availability::NeedsAcceptance,
+        availability: Availability::Verified,
         disclosure_note: "Sends this IP to rdap.org, an additional intermediary recipient, then to the responsible RDAP service through a browser redirect. The operator reports aggregate network/user-agent statistics and Cloudflare IP-based rate limiting; no fixed allowance established. Your browser may identify you and contact other services.",
         is_intermediary: true,
     },

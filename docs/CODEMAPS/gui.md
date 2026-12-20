@@ -50,9 +50,9 @@ snapshot/lifetime checks; `IpResearchDialog.qml` owns the provider chooser and
 mandatory preview outside recycled row delegates. `src/ip_research_model.rs`
 reads the authoritative stored IP, prepares an exact URL, and revalidates the
 row, session, provider configuration, and single-use preparation on `confirm()`.
-An enabled built-in provider can preview its URL while verification is pending.
-The preview shows the verification status and exposes **Open in browser** once
-the route is verified. Enabled custom routes can launch from their preview.
+For IPv4, the preview exposes **Open in browser** for enabled Hurricane
+Electric, rdap.org, and custom routes. AbuseIPDB shows its pending status
+and refuses launch even if confirmation is invoked directly.
 Only an explicit **Open in browser** click dispatches that returned URL through
 the injectable launcher (`Qt.openUrlExternally` by default). Passive interaction
 and provider enablement send nothing. Failed dispatch keeps the target and URL
