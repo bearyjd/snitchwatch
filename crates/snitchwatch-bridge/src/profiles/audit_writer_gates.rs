@@ -13,12 +13,38 @@ pub struct Gate {
     grants: Semaphore,
 }
 
+/// The test's end of a gate. It opens the gate when dropped, so a test that
+/// panics while the writer is held does not leave a `spawn_blocking` thread
+/// stuck (which would hang the runtime's shutdown).
+pub struct Held(Arc<Gate>);
+
+impl Held {
+    /// The writer's end, for [`Gates`].
+    pub fn share(&self) -> Arc<Gate> {
+        self.0.clone()
+    }
+}
+
+impl std::ops::Deref for Held {
+    type Target = Gate;
+
+    fn deref(&self) -> &Gate {
+        &self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
 impl Gate {
-    pub fn closed() -> Arc<Self> {
-        Arc::new(Self {
+    pub fn closed() -> Held {
+        Held(Arc::new(Self {
             reached: Semaphore::new(0),
             grants: Semaphore::new(0),
-        })
+        }))
     }
 
     /// The writer reaches the gate and waits for a grant.

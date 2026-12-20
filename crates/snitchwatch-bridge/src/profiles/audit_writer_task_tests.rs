@@ -5,7 +5,7 @@
 use super::tests::{clock, rec, NOW};
 use super::*;
 use crate::profiles::audit::{Ring, AUDIT_FILE_NAME};
-use crate::profiles::audit_writer_gates::{Gate, Gates};
+use crate::profiles::audit_writer_gates::{Gate, Gates, Held};
 use std::future::Future;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -25,9 +25,9 @@ fn path_in(dir: &tempfile::TempDir) -> PathBuf {
     dir.path().join(AUDIT_FILE_NAME)
 }
 
-fn gated(top: &Arc<Gate>) -> Gates {
+fn gated(top: &Held) -> Gates {
     Gates {
-        top: Some(top.clone()),
+        top: Some(top.share()),
         ..Default::default()
     }
 }
@@ -118,7 +118,7 @@ async fn an_enable_the_writer_already_holds_is_overtaken_by_a_disable_registered
     let (handle, join) = start(
         &path,
         Gates {
-            before_command: Some(before.clone()),
+            before_command: Some(before.share()),
             ..Default::default()
         },
     );
@@ -158,7 +158,7 @@ async fn each_disable_waiter_is_answered_by_the_application_that_covers_its_own_
     let (handle, join) = start(
         &path_in(&dir),
         Gates {
-            in_write: Some(write.clone()),
+            in_write: Some(write.share()),
             ..Default::default()
         },
     );
@@ -267,7 +267,7 @@ async fn a_record_built_after_a_disable_but_read_before_it_is_still_stripped() {
     let (handle, join) = start(
         &path,
         Gates {
-            after_record: Some(after_read.clone()),
+            after_record: Some(after_read.share()),
             ..Default::default()
         },
     );
@@ -318,7 +318,7 @@ async fn a_record_built_after_a_clear_and_read_before_it_survives_after_the_clea
     let (handle, join) = start(
         &path,
         Gates {
-            after_record: Some(after_read.clone()),
+            after_record: Some(after_read.share()),
             ..Default::default()
         },
     );
@@ -413,7 +413,7 @@ async fn a_stalled_writer_drops_the_excess_and_the_next_record_carries_the_count
     let (handle, join) = start(
         &path,
         Gates {
-            in_write: Some(write.clone()),
+            in_write: Some(write.share()),
             ..Default::default()
         },
     );
