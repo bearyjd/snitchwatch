@@ -253,7 +253,18 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
    never written to the file. The phase-4 `enforced` record (built in
    `record_statuses`, outside the transition path) takes its `epoch` and `seq`
    the same way: it takes `switch_lock` for those and for the `try_send`, and
-   holds it for no waiting work.
+   holds it for no waiting work. **`record_statuses` is a sync function that
+   holds the std `statuses` mutex, and `switch_lock` is a tokio mutex, so the
+   `switch_lock` is taken in the async `enforce()`, after
+   `rule_sink.apply().await` and before `record_statuses`, and held across that
+   sync call. The lock order is `switch_lock`, then `statuses`, everywhere
+   (issue #485 M1).** `pass_lock` is only ever taken by `enforce()` and
+   outside `switch_lock`, so no path takes `pass_lock` while holding
+   `switch_lock`. P07-1c makes this change (behaviour-neutral; no record is
+   written there until P07-4).
+   The seq counter is one shared `AtomicU64` that the producers and the writer
+   both draw from, so a seq the writer needs for itself (step 5, disable on an
+   unusable file) cannot collide with a producer's.
 2. It is pushed with `try_send` onto a bounded `tokio::sync::mpsc` channel
    (capacity 32) feeding one writer task. **No blocking file I/O runs on the
    async path** (`state_file::write` fsyncs twice).
@@ -282,10 +293,17 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
       already running** (`timeout(5 s, switch_lock.lock())`, so a lock held
       by a slow transition ends in `unavailable`, not in an unbounded wait).
       One critical section does all of: bump the epoch,
-      `E = epoch.fetch_add(1) + 1`; **flip the producer's `AtomicBool`
-      network mirror** (on and off commands); allocate the `seq` of the
-      `cleared` record (Clear); and `try_send` the command carrying `E` (and
-      that record). Records are built only under `switch_lock`, so no record
+      `E = epoch.fetch_add(1) + 1`; allocate the `seq` of the
+      `cleared` record (Clear); `try_send` the command carrying `E` (and
+      that record); and **only after the `try_send` succeeded, flip the
+      producer's `AtomicBool` network mirror** (on and off commands). A full
+      channel answers `busy` with the epoch, the seq and the mirror untouched
+      (the slot is reserved with `try_reserve` first, so nothing is undone).
+      The writer-facing command API (`AuditHandle::enable_networks`, `clear`,
+      `disable_networks`) does all of this inside the handle's own producer
+      mutex (a std mutex, never held across an `await` or I/O) and returns the
+      pending answer, so the handler (P07-1d) cannot get the order wrong.
+      Records are built only under that mutex (and the manager's `switch_lock`), so no record
       can be built with an epoch of at least `E` and the old mirror value;
       every record built afterwards has an epoch of at least `E` and a `seq`
       above the `cleared` record's, and two concurrent commands reach the
@@ -295,9 +313,14 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
       outstanding (a per-uid cap of 1, besides the per-connection cap of 4
       below), so one busy user cannot take every slot. **Network recording
       off is never refused for room:** in the same critical section it also
-      stores `off_epoch = max(off_epoch, E)` in an `AtomicU64`, registers its
-      oneshot in a small waiter list (bounded by the in-flight caps) and
-      wakes the writer (`Notify`). The writer checks `off_epoch` before every
+      stores `off_epoch = max(off_epoch, E)` in an `AtomicU64`, registers a
+      waiter holding **its own `E`** and wakes the writer (`Notify`). The
+      waiter list is **capped at 16 entries, whatever the number of
+      connections**. A disable that finds it full is not refused: it
+      **coalesces onto the newest entry**, raising that entry's `E` to its own
+      and sharing the entry's answer (each entry answers through a `watch`, so
+      any number of requests can hold a receiver without growing the list).
+      The writer checks `off_epoch` before every
       other source, so a busy or flooded priority channel cannot keep a
       disable from happening. Nothing waits for room (the lock is held for a
       few instructions, never across an `await` on the writer);
@@ -320,10 +343,25 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
      (only) from every record currently in the ring, in the queue and in the
      file, whatever its epoch**. It **deletes no record**. A record built
      before the epoch bump, or coalesced or read by the writer before the
-     command, is stripped like the others.
+     command, is stripped like the others. The writer keeps
+     **`applied_off_epoch`**. Each application reads `V = off_epoch` **before**
+     it strips and writes, sets `applied_off_epoch = V`, and answers
+     **only the waiters whose own `E <= V`** (`erased` per the failure table).
+     A waiter with a higher `E`, registered while the write ran, stays queued
+     for the next application, so no disable is answered by a write that
+     started before it. The writer compares `off_epoch` with
+     `applied_off_epoch` at the top of every iteration **and again just before
+     it handles any priority command**: `Notify` is only a wake-up, not a
+     level check.
    - **Network recording on** sets `enabled`, `consentTextId`, `acceptedMs` and
      `acceptedByUid`, and sets `on_epoch = max(on_epoch, E)`. `on_epoch` starts
-     at 0 (a file that loads with `enabled: true` keeps it).
+     at 0 (a file that loads with `enabled: true` keeps it). **An enable whose
+     `E < applied_off_epoch` is a no-op answered with the current state**
+     (`enabled: false`, `erased: null`): a disable with a higher epoch has
+     already been applied, and the enable must not turn recording back on
+     behind it (issue #485 H; the file, the mirror and the answer would
+     otherwise disagree, and the next start would record SSIDs again). An
+     enable with a higher epoch than the disable applies as usual.
    - **The keep rule, for every record the writer appends or reads later:** a
      record keeps `network` only if recording is on in the writer **and** its
      epoch is at least `on_epoch`. Anything else is stripped. That covers
@@ -335,10 +373,14 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
      the kept records with the `networkIds` setting (a replaced bad file starts
      with it off).
 6. **The writer is the authority on `network`.** The producer may read an
-   `AtomicBool` mirror of the setting (flipped under `switch_lock`, step 5)
+   `AtomicBool` mirror of the setting (flipped inside the producer mutex,
+   after the command was accepted, step 5)
    and leave the id out when it is off, but it is only an optimisation. The
    writer applies the keep rule to **every** record it appends, to the ring
-   and to the file. A transition racing a disable therefore cannot leave a
+   and to the file. It applies the rule when it merges the records it has read
+   into the ring, after it has drained the priority commands queued at that
+   point, so a record built after an enable that the writer happens to read
+   first is not stripped by a command it has not yet seen. A transition racing a disable therefore cannot leave a
    name behind, and `erased: true` is sent only after the writer has stripped
    everything it holds and written the file.
 
@@ -399,7 +441,8 @@ acceptable, and it is why the record cap is small.
 | **Clear**, file is unsafe (symlink, foreign owner, hard link, FIFO) | The ring is cleared. The file is **left untouched**, as for any write | `cleared: false`, `reason: "the saved profile history couldn't be cleared"` |
 | **Clear**, write fails | The ring is cleared, the file stays as it was | `cleared: false`, same reason |
 | **Network recording off**, file usable | Every record in the ring and the file blanked of network ids (any epoch), `enabled: false` | `erased: true` |
-| **Network recording off**, file is a bridge-owned regular file that cannot be used | Ring blanked, the file **replaced** by a file holding the `cleared` record, as for Clear (names cannot be told apart in a file that cannot be read, and the confirmation says so) | `erased: true` |
+| **Network recording off**, file is a bridge-owned regular file that cannot be used | Ring blanked, the file **replaced** by a file holding the `cleared` record, as for Clear (names cannot be told apart in a file that cannot be read, and the confirmation says so). The writer draws that record's `seq` from the shared seq counter and stamps it with the application's `V` as its epoch; its `actorUid` is the uid of the newest disable it answers | `erased: true` |
+| **Network recording on** with `E < applied_off_epoch` | Nothing changes, nothing is written | the current state, `enabled: false`, `erased: null` |
 | **Network recording off**, file is unsafe, or the write fails | Ring blanked, recording stopped, the file **left untouched** | `erased: false`, `reason: "the saved network names couldn't be erased"` |
 
 **Clear and disable run the read-side check first.** `state_file::write`
@@ -547,7 +590,7 @@ There is no NetworkManager, no D-Bus and no live daemon.
    recording off blanks ids already stored. **The writer is the authority:** a
    record that carries a canary `network` and is queued while recording is off
    (the producer's flag mirror forced stale) is stripped by the writer, in the
-   ring and in the file. **A barrier between the writer's read of a record built after the bump (mirror forced stale, so it carries a canary `network`) and its read of the off command:** the reply is `erased: true`, and the canary is absent from the ring, from the page reply and from the file bytes. **Disable, record, enable:** a record built before the disable that reaches the writer after the enable (epoch below `on_epoch`) is stripped, one built after the enable keeps its id, and the canary of the first is absent from the file. A property test over maximum-length fields, including
+   ring and in the file. **A barrier between the writer's read of a record built after the bump (mirror forced stale, so it carries a canary `network`) and its read of the off command:** the reply is `erased: true`, and the canary is absent from the ring, from the page reply and from the file bytes. **Disable, record, enable:** a record built before the disable that reaches the writer after the enable (epoch below `on_epoch`) is stripped, one built after the enable keeps its id, and the canary of the first is absent from the file. **Enable held behind a disable (#485 H):** an enable (lower `E`) is held in the priority channel while a disable (higher `E`) arrives through `off_epoch` and `Notify`; the file and the mirror both say disabled, the enable's answer is the current (disabled) state, the disable is answered `erased: true`, and after a restart no network id is recorded. **Per-waiter `E`:** with the writer held inside its first off-application write, a second disable registers; the first is answered and the second is **not** until the writer applies again. **Waiter cap:** with 16 entries queued, a further disable is accepted and shares the newest entry's answer, while a further enable or clear is not affected. A property test over maximum-length fields, including
    4-byte characters and escaped `"` and `\`, checks that every file the writer
    produces is at most 512 KiB **and is accepted by the reader**, so what save
    writes, load accepts.
@@ -582,7 +625,14 @@ There is no NetworkManager, no D-Bus and no live daemon.
    in the ring, the queue and the file whatever its epoch, and deletes no
    record. **A disable is never refused for room:** with the priority channel
    full of clears from other uids, a disable still completes and answers
-   `erased: true`.
+   `erased: true`. **Mirror order:** an enable refused for a full priority
+   channel leaves the epoch, the seq and the mirror untouched; an accepted one
+   flips the mirror only after the command is queued.
+6a. **Lock order (#485 M1).** An `enforce()` pass whose sink is held inside
+   `apply()` does not record its statuses while `switch_lock` is held, and
+   records them once it is released; a pass racing `activate` and `deactivate`
+   still drops the stale pass. Removing the `switch_lock` from `enforce()` must
+   fail the first.
 6b. **A stalled writer does not delay a verdict.** This is the test for the
    routing rule. Start the real bridge-cli orchestrator (`run_with_options`)
    with an isolated `XDG_RUNTIME_DIR` and a writer **blocked inside its first
