@@ -258,6 +258,7 @@ fn spawn_diagnostics_feed(handles: &BridgeHandles, qt_thread: TrayThread) {
             let ServerMessage::DiagnosticsReport {
                 checks,
                 process_monitor,
+                ..
             } = msg
             else {
                 return;

@@ -106,6 +106,29 @@ other argument (`crates/snitchwatch-bridge-cli/src/cli.rs:49-60`).
 
 [IP research usage](../README.md#privacy) · [Provider review](prp/ip-research-actions.md)
 
+## System daemon evidence checks
+
+Use a disposable Tower VM with both matching builds. Record the image and
+source revisions. The legacy daemon cannot report these results.
+
+- Change an existing test rule on disk without changing the rule count. Verify
+  the daemon accepted the file and the Rules page shows the new action without
+  restarting the bridge. Check creation and removal as well.
+- Exercise a refused confined-list update using test data in the VM. Confirm
+  the daemon log records the refusal and Daemon Health reports the failure.
+  Check recovery after a successful reload. The counts describe the last
+  observed attempts and cannot prove that any particular list is enforced.
+- With a reported monitor fallback, reconnect the same daemon after more
+  than three seconds. The alert should return when its notification stream
+  becomes current. Replace the process and confirm the old alert disappears.
+  A startup alert sent by the replacement must survive its own handshake.
+- For recommended rules, record only the executable, effective UID, protocol,
+  destination and port of actual chronyd NTP and fwupd metadata requests on
+  the intended image. Check the existing chrony-account entry first. Do not
+  infer an allow rule from a process name or a configuration file alone.
+  The image already covers OS updates. Tower recorded both registry and
+  blob destinations in its [upgrade capture](https://github.com/bearyjd/bazzite-tower/blob/b419006fb0edab18e9132c24cdc27ca1bab11b75/docs/research/snitchwatch-system-bridge.md#L719-L723).
+
 ## Connection history: real-host check
 
 A **tower** step: it needs a real system-bridge host and is not run by this

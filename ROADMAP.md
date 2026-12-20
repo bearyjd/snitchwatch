@@ -109,11 +109,13 @@ See the [changelog](CHANGELOG.md) for published release history.
 
 ## Work that depends on the daemon or Tower
 
-- Rule-file reload notifications and over-budget list acknowledgements need
-  daemon support. Additional recommended rules need Tower captures, including
-  UIDs where a rule would match on user identity. The system image already
-  has its own allow rule for OS updates. [#178](https://github.com/bearyjd/snitchwatch/issues/178)
-- A stable per-process daemon identity is needed to distinguish an ordinary
-  reconnect from a daemon replacement. The bridge currently uses a three-second
-  grace period for fallback alerts. The upstream request and patch are open.
+- The system bridge supports refreshed rule snapshots and blocklist failure
+  counts from a matching Tower daemon. Older daemons still provide only the
+  rule-count hint. Verify both features on the target image. The OS updater
+  already has a reserved rule. Confirm chronyd traffic and capture fwupd
+  prompts before changing the recommendations.
+  [#178](https://github.com/bearyjd/snitchwatch/issues/178)
+- A matching daemon identifies its process across connections. Legacy peers
+  keep the three-second fallback grace period. The upstream request and
+  patch remain separate from the Tower implementation.
   [#356](https://github.com/bearyjd/snitchwatch/issues/356) · [Upstream request](https://github.com/evilsocket/opensnitch/issues/1713) · [Upstream patch](https://github.com/evilsocket/opensnitch/pull/1714)

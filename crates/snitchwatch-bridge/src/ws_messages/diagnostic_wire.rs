@@ -56,3 +56,10 @@ pub struct ProcessMonitorReport {
     /// The daemon's alert text, as stored (truncated).
     pub daemon_text: String,
 }
+
+/// Recent confined list files whose last daemon load failed. Never includes paths.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ListFailures {
+    pub budget: u32,
+    pub other: u32,
+}

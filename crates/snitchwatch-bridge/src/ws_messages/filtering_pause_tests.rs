@@ -161,6 +161,7 @@ fn filter_pause_state_round_trips() {
 #[test]
 fn diagnostics_report_round_trips() {
     let msg = ServerMessage::DiagnosticsReport {
+        list_failures: None,
         checks: vec![
             DiagnosticCheck {
                 kind: CheckKind::DaemonReachable,
@@ -195,6 +196,7 @@ fn diagnostics_report_round_trips() {
 #[test]
 fn diagnostics_report_without_a_fallback_omits_the_field_both_ways() {
     let msg = ServerMessage::DiagnosticsReport {
+        list_failures: None,
         checks: vec![],
         process_monitor: None,
     };
