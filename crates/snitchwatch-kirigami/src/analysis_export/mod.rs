@@ -2,5 +2,5 @@
 mod save;
 mod view;
 
-pub use save::{save_artifact, Durability, SaveError, SavedArtifact};
+pub use save::{save_artifact, save_support_bundle, Durability, SaveError, SavedArtifact};
 pub use view::ExportView;

@@ -77,6 +77,7 @@ struct ConnectionState {
     daemon_policy: daemon_policy::SessionPolicy,
     /// This session's waiting prompts, for desktop notifications.
     pending_rows: pending_rows::PendingRows,
+    support: support::State,
 }
 
 /// Why a UI request was not handed to the currently connected service.
@@ -252,6 +253,10 @@ impl BridgeHandles {
         if expected_session.is_some_and(|id| id != connection.connection_id) {
             return Err(SendClientMessageError::StaleSession);
         }
+        // Support replies have a private, session-bound delivery slot.
+        if matches!(message, ClientMessage::SupportBundle { .. }) {
+            return Err(SendClientMessageError::StaleSession);
+        }
         if matches!(
             message,
             ClientMessage::RequestCacheSummaryExport { .. }
@@ -349,6 +354,7 @@ fn resolve_token_path(
 }
 
 fn set_status(status: &Arc<Mutex<LinkStatus>>, state: LinkState, detail: impl Into<String>) {
+    crate::support_bundle::note_link(state);
     *status
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = LinkStatus {
@@ -359,6 +365,7 @@ fn set_status(status: &Arc<Mutex<LinkStatus>>, state: LinkState, detail: impl In
 }
 
 fn start_inner() -> anyhow::Result<ClientRuntime> {
+    crate::support_bundle::note_link(LinkState::Connecting);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -463,6 +470,7 @@ async fn connect_and_relay(
     let token_path = token_path(socket_path);
     let token = snitchwatch_bridge::auth::read_token_file(&token_path)
         .map_err(|error| anyhow::anyhow!("cannot read {}: {error}", token_path.display()))?;
+    connection.lock().unwrap_or_else(|p| p.into_inner()).support.token = Some(token.clone());
     let stream = UnixStream::connect(socket_path).await?;
     let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/stream", stream).await?;
     ws.send(Message::Text(token.as_str().to_owned())).await?;
@@ -493,6 +501,7 @@ async fn connect_and_relay(
     }
     {
         let mut state = connection.lock().unwrap_or_else(|p| p.into_inner());
+        state.support.capabilities = capabilities.iter().take(128).filter(|cap| cap.len() <= 64).cloned().collect();
         state.curated_broad_opt_in = advertised(crate::curated_broad_consent::CAPABILITY);
         state.analysis_export =
             advertised(snitchwatch_bridge::bridge_capabilities::AI_CACHE_SUMMARY_EXPORT_V1);
@@ -533,6 +542,13 @@ async fn connect_and_relay(
             incoming = ws.next() => match incoming {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<ServerMessage>(&text) {
                     Ok(message) => {
+                        let message = match message {
+                            ServerMessage::SupportBundle { request_id, outcome } => {
+                                support::deliver(connection, connection_id, &request_id, outcome);
+                                continue;
+                            }
+                            other => other,
+                        };
                         request_log.received(&message);
                         pending_rows::observe(connection, connection_id, &message);
                         daemon_policy::observe(connection, connection_id, &message);
@@ -629,6 +645,8 @@ fn mark_connected_with(
     state.threat_feeds_consent_v2 = false;
     state.daemon_policy = Default::default();
     state.pending_rows.clear();
+    state.support.pending = None;
+    state.support.capabilities.clear();
     link_wake::bump();
     state.connection_id
 }
@@ -688,6 +706,8 @@ fn disconnect_and_discard(
         state.threat_feeds_consent_v2 = false;
         state.daemon_policy = Default::default();
         state.pending_rows.clear();
+        state.support.pending = None;
+        state.support.capabilities.clear();
         link_wake::bump();
     }
     while inbound_rx.try_recv().is_ok() {}
@@ -757,7 +777,10 @@ fn forward_shell_message(
 pub fn ensure_started() -> (bool, String) {
     let outcome = STARTED.get_or_init(|| match start_inner() {
         Ok(runtime) => Outcome::Running(Box::new(runtime)),
-        Err(error) => Outcome::Failed(format!("{error:#}")),
+        Err(error) => {
+            crate::support_bundle::note_link(LinkState::Failed);
+            Outcome::Failed(format!("{error:#}"))
+        }
     });
     startup_status_of(outcome)
 }
@@ -827,6 +850,8 @@ pub use snitchwatch_bridge::tray_state::TrayState as BridgeTrayState;
 
 #[path = "bridge_runtime/request_log.rs"]
 mod request_log;
+#[path = "bridge_runtime/support.rs"]
+mod support;
 
 #[path = "bridge_runtime/daemon_policy.rs"]
 mod daemon_policy;

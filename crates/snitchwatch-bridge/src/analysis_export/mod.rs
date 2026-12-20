@@ -6,8 +6,8 @@ mod redaction;
 mod session;
 mod snapshot;
 pub use session::{
-    prepare_reply, ExportRun, ExportSession, ExportSessionGuard, PendingExportReply,
-    PreparedExport, WeakExportSession,
+    encode_artifact_pretty, prepare_reply, ExportRun, ExportSession, ExportSessionGuard, PendingExportReply,
+    PreparedExport, WeakExportSession, MAX_ARTIFACT_BYTES,
 };
 
 pub use build::{build, ANALYSIS_PROMPT};

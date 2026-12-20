@@ -55,6 +55,13 @@ impl Write for CappedWriter {
         Ok(())
     }
 }
+/// Serialize a reviewable local artifact with the shared artifact byte cap.
+pub fn encode_artifact_pretty(value: &impl Serialize) -> Result<String, ExportError> {
+    let mut artifact = CappedWriter::new(MAX_ARTIFACT_BYTES);
+    serde_json::to_writer_pretty(&mut artifact, value).map_err(|_| ExportError::TooLarge)?;
+    artifact.finish()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Success<'a> {

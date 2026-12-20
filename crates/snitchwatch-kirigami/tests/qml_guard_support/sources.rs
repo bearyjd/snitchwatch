@@ -157,6 +157,10 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/AnalysisExportSheet.qml"),
     ),
     (
+        "SupportBundleSheet.qml",
+        include_str!("../../qml/SupportBundleSheet.qml"),
+    ),
+    (
         "ConnectionActions.qml",
         include_str!("../../qml/ConnectionActions.qml"),
     ),

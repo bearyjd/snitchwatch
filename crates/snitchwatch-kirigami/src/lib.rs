@@ -100,6 +100,9 @@ pub mod tray_session;
 pub mod wizard;
 pub mod wizard_controller;
 
+pub(crate) mod support_bundle;
+pub mod support_bundle_controller;
+
 // Include the constructor once per library test binary.
 #[cfg(test)]
 #[allow(dead_code)]
