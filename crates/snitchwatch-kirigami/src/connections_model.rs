@@ -56,6 +56,18 @@ mod tests;
 mod toggles;
 mod verdict_windows;
 
+// Native research binding tests use the production apply path and Qt signals,
+// with an explicit authenticated-session fixture. No QML seam is registered.
+#[cfg(test)]
+pub(crate) fn apply_research_test_message(
+    mut model: Pin<&mut qobject::ConnectionsModel>,
+    session: Option<u64>,
+    message: ServerMessage,
+) {
+    model.as_mut().rust_mut().source_session = session;
+    model.apply_now(message);
+}
+
 use helpers::*;
 use roles::*;
 

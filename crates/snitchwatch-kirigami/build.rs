@@ -148,6 +148,8 @@ fn main() {
     .file("src/connections_model.rs")
     .file("src/insight_model.rs")
     .file("src/ip_research_model.rs")
+    // Native factories are referenced only by cfg(test) binding regressions.
+    .file("src/ip_research_native_test.rs")
     .file("src/blocklists_model.rs")
     .file("src/rules_model.rs")
     .file("src/rules_io_controller.rs")
@@ -191,6 +193,7 @@ fn main() {
     println!("cargo:rerun-if-changed=include/application.h");
     println!("cargo:rerun-if-changed=include/clipboard.h");
     println!("cargo:rerun-if-changed=include/ip_research_source.h");
+    println!("cargo:rerun-if-changed=tests/support/ip_research_test.h");
     println!("cargo:rerun-if-changed=include/qt_runtime.h");
     println!("cargo:rerun-if-changed=tests/support/clipboard_native.h");
     println!("cargo:rerun-if-changed=tests/support/delegate_incubation.h");

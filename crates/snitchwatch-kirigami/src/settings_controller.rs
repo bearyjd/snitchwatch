@@ -327,6 +327,10 @@ impl qobject::SettingsController {
     }
 
     fn refresh_preferences(self: Pin<&mut Self>) {
+        // This controller owns the application's preference properties. Keep
+        // a guarded queue handle so research writes can publish their complete
+        // transaction outcome here too, including an ended learning window.
+        *PREFERENCES_THREAD.lock().unwrap_or_else(|p| p.into_inner()) = Some(self.qt_thread());
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
             // Demo mode (screenshots) must not depend on this machine's file.
@@ -486,6 +490,10 @@ impl qobject::SettingsController {
 /// it, so a failed restore of a learning window cannot leave Allow applied.
 pub(crate) static SETTINGS_WRITE: SettingsStore = SettingsStore::new();
 
+static PREFERENCES_THREAD: std::sync::Mutex<
+    Option<cxx_qt::CxxQtThread<qobject::SettingsController>>,
+> = std::sync::Mutex::new(None);
+
 /// Shared across research QObjects. A disable/re-enable or template edit must
 /// invalidate every open preview, including previews held by another instance.
 static IP_RESEARCH_STATE: std::sync::Mutex<ResearchPreferences> =
@@ -571,6 +579,11 @@ pub(crate) fn ip_research_snapshot() -> (IpResearchSettings, u64) {
 
 /// Preserve every unrelated preference using the same transaction as the
 /// existing controller. No network work or indicator logging occurs here.
+/// This MVP deliberately retains synchronous disk I/O for research mutations:
+/// the invokable returns the persisted result immediately, so enabling a
+/// provider cannot report success before its write succeeds. Unlike ordinary
+/// preference writes this can block on a slow filesystem. An asynchronous
+/// research settings UI needs a completion/error contract before offloading it.
 pub(crate) fn mutate_ip_research(
     change: impl FnOnce(&mut IpResearchSettings) -> Result<(), String>,
 ) -> Result<(IpResearchSettings, u64), String> {
@@ -586,6 +599,13 @@ pub(crate) fn mutate_ip_research(
     );
     drop(state);
     push_forced_state(&actual);
+    if let Some(qt_thread) = PREFERENCES_THREAD
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
+        let _ = qt_thread.queue(move |qobject| qobject.apply_if_newest(&actual));
+    }
     result
 }
 

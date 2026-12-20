@@ -20,15 +20,17 @@ public:
             source_.clear();
             return;
         }
-        // Invalidate even if a removed row is reinserted with the same ID/IP,
-        // or its IP changes and changes back between preview and confirmation.
-        // QObject context ownership disconnects these callbacks on destruction.
-        connect(source_.data(), &QAbstractItemModel::modelAboutToBeReset,
-            this, [this]() { invalidate(); });
+        // Grouped traffic and filter changes reset the projection without
+        // replacing the watched connection. Check its stored identity only
+        // after the reset has finished; unrelated traffic must keep previews.
         const auto checkTarget = [this]() {
-            if (!selected_id_.isEmpty() && selected_ip_ != selectedIp())
+            if (!selected_id_.isEmpty()
+                && (selected_ip_ != selectedIp() || selected_session_ != session()))
                 invalidate();
         };
+        // QObject context ownership disconnects these callbacks on destruction.
+        // Retain invalidation across a later reinsertion or change back.
+        connect(source_.data(), &QAbstractItemModel::modelReset, this, checkTarget);
         connect(source_.data(), &QAbstractItemModel::rowsRemoved, this, checkTarget);
         connect(source_.data(), &QAbstractItemModel::dataChanged, this, checkTarget);
     }
@@ -51,6 +53,7 @@ public:
     void watch(const QString &id) {
         selected_id_ = id;
         selected_ip_ = selectedIp();
+        selected_session_ = session();
     }
 
 private:
@@ -58,6 +61,7 @@ private:
     std::uint64_t revision_ = 0;
     QString selected_id_;
     QString selected_ip_;
+    QString selected_session_;
 
     QString selectedIp() const {
         return QJsonDocument::fromJson(details(selected_id_).toUtf8())

@@ -19,6 +19,13 @@ use crate::ip_research::url_builder::{build_lookup, PreparedLookup};
 use crate::settings::{CustomProviderDefinition, IpResearchSettings};
 use crate::settings_controller::{ip_research_snapshot, mutate_ip_research};
 
+#[cfg(test)]
+#[path = "ip_research_native_test.rs"]
+mod native;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
+
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {
@@ -175,7 +182,9 @@ fn with_provider<T>(
         allowed_initial_origin: &origin,
         default_enabled: false,
         supports_ipv4: custom.supports_ipv4,
-        supports_ipv6: custom.supports_ipv6,
+        // No browser IPv6 route is verified in this MVP, including custom
+        // definitions imported from settings or supplied through QML.
+        supports_ipv6: false,
         homepage_url: &origin,
         terms_url: None,
         privacy_url: None,
@@ -514,6 +523,205 @@ mod tests {
     }
 
     #[test]
+    fn ip_research_native_binding_preserves_unrelated_resets_and_tracks_target_lifetime() {
+        let _lock = crate::learned::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        test_common::init_headless_qt_env();
+        std::env::remove_var(crate::demo::ENV_DEMO);
+        let _app = cxx_qt_lib::QGuiApplication::new();
+        let mut connections = native::ffi::new_connections();
+        let mut model = native::ffi::new_model(connections.pin_mut());
+        let apply = |connections: Pin<&mut crate::connections_model::qobject::ConnectionsModel>,
+                     session,
+                     action,
+                     id,
+                     ip| {
+            crate::connections_model::apply_research_test_message(
+                connections,
+                session,
+                serde_json::from_value(json!({
+                    "action": action, "ids": [id], "rows": [{
+                        "id": id, "process": id, "processPath": format!("/usr/bin/{id}"),
+                        "dstHost": "display.example", "dstIp": ip, "dstPort": 443,
+                        "protocol": "tcp", "direction": "outgoing", "action": "allow",
+                        "bytesSent": 0, "bytesReceived": 0, "startedAtMs": 1
+                    }]
+                }))
+                .unwrap(),
+            );
+        };
+        apply(
+            connections.pin_mut(),
+            Some(7),
+            "insertConnectionRows",
+            "7:1",
+            "8.8.8.8",
+        );
+        assert_eq!(model.row_target("7:1").unwrap().ip.to_string(), "8.8.8.8");
+        for id in [
+            "program:/usr/bin/7:1",
+            "domain:example",
+            "host:8.8.8.8",
+            "missing",
+        ] {
+            assert_eq!(model.row_target(id).unwrap_err(), CONCRETE_CONNECTION);
+        }
+        assert!(native::ffi::off_thread_refused(
+            model.source.as_ref().unwrap()
+        ));
+        assert!(native::ffi::wrong_source().row_target("7:1").is_err());
+
+        let settings_path = crate::paths::settings_path();
+        let saved = crate::settings::read_settings(&settings_path);
+        struct RestoreSettings(std::path::PathBuf, crate::settings::Settings);
+        impl Drop for RestoreSettings {
+            fn drop(&mut self) {
+                crate::settings::write_settings(&self.0, &self.1).unwrap();
+                std::env::remove_var(crate::demo::ENV_DEMO);
+            }
+        }
+        let _restore = RestoreSettings(settings_path.clone(), saved.clone());
+        crate::settings::write_settings(
+            &settings_path,
+            &crate::settings::Settings {
+                ip_research: settings(),
+                ..saved
+            },
+        )
+        .unwrap();
+        let preview = |model: Pin<&mut qobject::IpResearchModel>| -> Value {
+            let result = model.prepare(&QString::from("7:1"), &QString::from("hurricane-electric"));
+            let value: Value = serde_json::from_str(&result.to_string()).unwrap();
+            assert_eq!(value["ok"], true, "{value}");
+            value
+        };
+        let confirm = |model: Pin<&mut qobject::IpResearchModel>, preview: &Value| -> Value {
+            serde_json::from_str(
+                &model
+                    .confirm(&QString::from(preview["preparationId"].as_str().unwrap()))
+                    .to_string(),
+            )
+            .unwrap()
+        };
+        let prepared = preview(model.pin_mut());
+        let revision = model.row_target("7:1").unwrap().source_revision;
+        // Default grouped mode resets on every incoming message.
+        assert!(*connections.grouped());
+        apply(
+            connections.pin_mut(),
+            Some(7),
+            "insertConnectionRows",
+            "7:2",
+            "1.1.1.1",
+        );
+        apply(
+            connections.pin_mut(),
+            Some(7),
+            "updateConnectionRows",
+            "7:2",
+            "9.9.9.9",
+        );
+        native::ffi::projection_changes(connections.pin_mut());
+        assert_eq!(model.row_target("7:1").unwrap().source_revision, revision);
+        let result = confirm(model.pin_mut(), &prepared);
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["url"], prepared["url"]);
+
+        for replacement in ["removed", "changed", "session"] {
+            let prepared = preview(model.pin_mut());
+            let revision = model.row_target("7:1").unwrap().source_revision;
+            match replacement {
+                "removed" => {
+                    apply(
+                        connections.pin_mut(),
+                        Some(7),
+                        "removeConnectionRows",
+                        "7:1",
+                        "8.8.8.8",
+                    );
+                    assert!(model.row_target("7:1").is_err());
+                    apply(
+                        connections.pin_mut(),
+                        Some(7),
+                        "insertConnectionRows",
+                        "7:1",
+                        "8.8.8.8",
+                    );
+                }
+                "changed" => {
+                    apply(
+                        connections.pin_mut(),
+                        Some(7),
+                        "updateConnectionRows",
+                        "7:1",
+                        "1.1.1.1",
+                    );
+                    apply(
+                        connections.pin_mut(),
+                        Some(7),
+                        "updateConnectionRows",
+                        "7:1",
+                        "8.8.8.8",
+                    );
+                }
+                _ => {
+                    apply(
+                        connections.pin_mut(),
+                        Some(8),
+                        "updateConnectionRows",
+                        "7:2",
+                        "9.9.9.9",
+                    );
+                    assert_eq!(model.row_target("7:1").unwrap_err(), SESSION_UNAVAILABLE);
+                    apply(
+                        connections.pin_mut(),
+                        Some(7),
+                        "updateConnectionRows",
+                        "7:2",
+                        "9.9.9.9",
+                    );
+                }
+            }
+            assert!(model.row_target("7:1").unwrap().source_revision > revision);
+            let result = confirm(model.pin_mut(), &prepared);
+            assert_eq!(result["ok"], false, "{replacement}: {result}");
+            assert_eq!(result["url"], "");
+        }
+        // A stored row with another session prefix must not become eligible.
+        apply(
+            connections.pin_mut(),
+            Some(7),
+            "insertConnectionRows",
+            "8:1",
+            "1.1.1.1",
+        );
+        assert_eq!(model.row_target("8:1").unwrap_err(), SESSION_UNAVAILABLE);
+        apply(
+            connections.pin_mut(),
+            None,
+            "updateConnectionRows",
+            "7:2",
+            "9.9.9.9",
+        );
+        assert_eq!(model.row_target("7:1").unwrap_err(), SESSION_UNAVAILABLE);
+        std::env::set_var(crate::demo::ENV_DEMO, "1");
+        assert_eq!(model.row_target("7:1").unwrap().ip.to_string(), "8.8.8.8");
+        std::env::remove_var(crate::demo::ENV_DEMO);
+        apply(
+            connections.pin_mut(),
+            Some(7),
+            "updateConnectionRows",
+            "7:2",
+            "9.9.9.9",
+        );
+        let prepared = preview(model.pin_mut());
+        drop(connections);
+        assert!(model.row_target("7:1").is_err());
+        assert_eq!(confirm(model.pin_mut(), &prepared)["url"], "");
+    }
+
+    #[test]
     fn ip_research_eligibility_is_from_concrete_stored_ip_only() {
         let settings = settings();
         assert_eq!(target_result(row("8.8.8.8"), &settings)["eligible"], true);
@@ -647,20 +855,61 @@ mod tests {
         for generation in [1, 2] {
             settings.custom_definitions[0].template = "https://reports.example.com/ip/{ip}".into();
             let mut state = ResearchState::default();
-            let preview = state.prepare(row("8.8.8.8"), "custom-report", &settings, 1);
+            let preview = state.prepare(row("8.8.8.8"), "custom-report", &settings, generation);
             assert_eq!(preview["ok"], true);
             settings.custom_definitions[0].template =
                 "https://reports.example.com/report/{ip}".into();
+            let result = state.confirm(
+                preview["preparationId"].as_str().unwrap(),
+                row("8.8.8.8"),
+                &settings,
+                generation,
+            );
+            assert_eq!(result["url"], "");
+            assert_eq!(result["ok"], false);
             assert_eq!(
-                state.confirm(
-                    preview["preparationId"].as_str().unwrap(),
-                    row("8.8.8.8"),
-                    &settings,
-                    generation
-                )["url"],
-                ""
+                result["reason"],
+                "Research unavailable: provider definition changed; preview again."
             );
         }
+    }
+
+    #[test]
+    fn ip_research_custom_ipv6_capability_cannot_bypass_mvp_unavailability() {
+        let settings = IpResearchSettings {
+            enabled_provider_ids: vec!["custom-report".into()],
+            custom_definitions: vec![serde_json::from_value(json!({
+                "id": "custom-report", "name": "Custom report",
+                "template": "https://reports.example.com/ip/{ip}",
+                "supports_ipv4": true, "supports_ipv6": true
+            }))
+            .unwrap()],
+            ..Default::default()
+        }
+        .sanitized();
+        assert!(settings.custom_definitions[0].supports_ipv6);
+        let target = target_result(row("2606:4700::1111"), &settings);
+        assert_eq!(target["eligible"], false);
+        assert!(target["reason"].as_str().unwrap().contains("IPv6"));
+        for provider in providers_result(row("2606:4700::1111"), &settings)
+            .as_array()
+            .unwrap()
+        {
+            assert_eq!(provider["ipv6"], false);
+            assert_eq!(provider["available"], false);
+        }
+        let mut state = ResearchState::default();
+        let preview = state.prepare(row("2606:4700::1111"), "custom-report", &settings, 1);
+        assert_eq!(preview["ok"], false);
+        assert_eq!(preview["url"], "");
+        assert_eq!(
+            state.confirm("1", row("2606:4700::1111"), &settings, 1)["url"],
+            ""
+        );
+        assert_eq!(
+            state.prepare(row("8.8.8.8"), "custom-report", &settings, 1)["ok"],
+            true
+        );
     }
 
     #[test]
