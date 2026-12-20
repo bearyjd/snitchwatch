@@ -436,7 +436,7 @@ async fn pump_authenticated<S, R>(
     let inbound = async {
         let _guard = inbound_guard;
         let _export_guard = export_inbound_guard;
-        // Counts this connection's messages that have no valid `requestId`.
+        // Counts this connection's decoded messages.
         let mut sequence = 0u64;
         while let Some(Ok(msg)) = receiver.next().await {
             match msg {
@@ -453,7 +453,10 @@ async fn pump_authenticated<S, R>(
                 }
                 Message::Text(text) => match crate::ws_messages::decode_client_message(&text) {
                     Ok(parsed) => {
+                        sequence += 1;
+                        let corr = inbound_corr(&parsed, conn, sequence);
                         if threat_feeds::is_request(&parsed) {
+                            debug!(corr = %corr, conn, action = parsed.action(), "routing WebSocket request");
                             if !threat_feeds::answer(threat_feeds.as_ref(), &parsed, &reply_to)
                                 .await
                             {
@@ -462,7 +465,8 @@ async fn pump_authenticated<S, R>(
                             continue;
                         }
                         if let Some(request) = history_control::Request::from_client(&parsed) {
-                            if !request.submit(history_client.as_ref(), &reply_to) {
+                            debug!(corr = %corr, conn, action = parsed.action(), "routing WebSocket request");
+                            if !request.submit(history_client.as_ref(), &reply_to, corr) {
                                 break;
                             }
                             continue;
@@ -471,8 +475,6 @@ async fn pump_authenticated<S, R>(
                         let parsed = stamp_reply(parsed, &reply_to);
                         let parsed = stamp_intent(parsed, &intent);
                         let parsed = stamp_export_session(parsed, &exports);
-                        sequence += 1;
-                        let corr = inbound_corr(&parsed, conn, sequence);
                         if handles
                             .inbound
                             .send(Inbound {

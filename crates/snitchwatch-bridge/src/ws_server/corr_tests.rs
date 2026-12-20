@@ -26,7 +26,8 @@ async fn a_valid_request_id_is_the_corr_and_an_invalid_one_is_replaced() {
         serde_json::json!({"action": "deleteRule", "ruleId": "r", "requestId": "t-abc-1"}),
         serde_json::json!({"action": "deleteRule", "ruleId": "r", "requestId": too_long}),
         serde_json::json!({"action": "deleteRule", "ruleId": "r", "requestId": "has space"}),
-        serde_json::json!({"action": "activateProfile", "id": "home"}),
+        serde_json::json!({"action": "historyStatus", "requestId": "history-1"}),
+        serde_json::json!({"action": "deactivateProfile"}),
     ]
     .map(|frame| Ok(Message::Text(frame.to_string())));
     let frames = futures_util::stream::iter(frames).chain(futures_util::stream::pending());
@@ -36,7 +37,7 @@ async fn a_valid_request_id_is_the_corr_and_an_invalid_one_is_replaced() {
         Box::pin(frames),
         handles,
         no_version(),
-        None,
+        Some(42),
         None,
         None,
         7,
@@ -49,7 +50,11 @@ async fn a_valid_request_id_is_the_corr_and_an_invalid_one_is_replaced() {
         next(&mut inbound_rx).await,
     ];
     let corrs: Vec<&str> = got.iter().map(|i| i.corr.as_str()).collect();
-    assert_eq!(corrs, ["t-abc-1", "b-7-2", "b-7-3", "b-7-4"]);
+    assert_eq!(corrs, ["t-abc-1", "b-7-2", "b-7-3", "b-7-5"]);
+    assert!(matches!(
+        got[3].message,
+        ClientMessage::DeactivateProfile { sender_uid: Some(42) }
+    ));
     assert!(got.iter().all(|inbound| inbound.corr.conn() == 7));
     let shown = format!("{got:?}");
     assert!(

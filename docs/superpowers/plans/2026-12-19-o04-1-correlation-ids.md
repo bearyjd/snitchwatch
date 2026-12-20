@@ -26,10 +26,10 @@ through the bridge log, to the daemon's own `[notification] change rule ...
   `match` with **no wildcard arm** (new module `ws_messages/request_id.rs`), so
   a new variant does not compile until it says whether it carries an id.
 - `ws_server`: one connection counter taken in `ws_handler` (accept path), a
-  plain per-connection message counter in the receive loop. After the stamp
-  functions it builds the `Inbound`: the client's valid `requestId`, else
-  `b-<conn>-<n>`. An invalid `requestId` is never logged. Messages answered
-  inline (`threat_feeds`, `history_control`) are unchanged.
+  plain per-connection message counter in the receive loop. It assigns Corr
+  before routing from the client's valid `requestId` or `b-<conn>-<n>`.
+  Inline routes log Corr at debug, and history jobs retain it through the
+  worker. Queued messages carry it in `Inbound`.
 - The channel is `mpsc::Sender<Inbound>`: `WsHandles.inbound`,
   `serve_with_blocklists`, bridge-cli's channel and `RunningBridge.inbound_tx`.
   Tests and the example send `Inbound::local(msg)` (or `.into()`).
