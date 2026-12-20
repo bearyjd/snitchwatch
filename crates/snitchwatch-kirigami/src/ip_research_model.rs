@@ -1,0 +1,699 @@
+//! Explicit, local-only IP research preparation. QML must display the returned
+//! preview before calling confirm, and only dispatch the URL returned by confirm.
+//! Bind with attachConnections(connectionsModel); a guarded native reference
+//! reads the same authoritative row-details path as the connection inspector.
+
+// The cxx extern shim drops doc comments, so its documented contract is invisible to clippy.
+#![allow(clippy::missing_safety_doc)]
+
+use core::pin::Pin;
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+use serde_json::{json, Value};
+
+use crate::ip_research::providers::{
+    validate_custom_template, Availability, ProviderCategory, ProviderDefinition, PROVIDERS,
+};
+use crate::ip_research::target::{classify_ip, CanonicalIp};
+use crate::ip_research::url_builder::{build_lookup, PreparedLookup};
+use crate::settings::{CustomProviderDefinition, IpResearchSettings};
+use crate::settings_controller::{ip_research_snapshot, mutate_ip_research};
+
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+        include!(<QtCore/QObject>);
+        include!("ip_research_source.h");
+        #[namespace = "snitchwatch"]
+        type ResearchSource;
+        /// # Safety
+        /// `object` must be null or a live QObject on the current Qt thread.
+        #[namespace = "snitchwatch"]
+        #[rust_name = "new_research_source"]
+        unsafe fn newResearchSource(object: *mut QObject) -> UniquePtr<ResearchSource>;
+        fn details(self: &ResearchSource, id: &QString) -> QString;
+        fn session(self: &ResearchSource) -> QString;
+        fn readable(self: &ResearchSource) -> bool;
+        fn revision(self: &ResearchSource) -> u64;
+        fn watch(self: Pin<&mut ResearchSource>, id: &QString);
+    }
+
+    extern "RustQt" {
+        #[qobject]
+        #[qml_element]
+        type IpResearchModel = super::IpResearchModelRust;
+
+        /// QML passes the ConnectionsModel object, never an indicator string.
+        /// # Safety
+        /// `source` must be null or a live QObject on the current Qt thread.
+        #[qinvokable]
+        #[cxx_name = "attachConnections"]
+        unsafe fn attach_connections(self: Pin<&mut IpResearchModel>, source: *mut QObject);
+        #[qinvokable]
+        #[cxx_name = "researchTargetFor"]
+        fn research_target_for(self: &IpResearchModel, row_id: &QString) -> QString;
+        #[qinvokable]
+        #[cxx_name = "providersFor"]
+        fn providers_for(self: &IpResearchModel, row_id: &QString) -> QString;
+        #[qinvokable]
+        fn prepare(
+            self: Pin<&mut IpResearchModel>,
+            row_id: &QString,
+            provider_id: &QString,
+        ) -> QString;
+        #[qinvokable]
+        fn confirm(self: Pin<&mut IpResearchModel>, preparation_id: &QString) -> QString;
+        #[qinvokable]
+        #[cxx_name = "setProviderEnabled"]
+        fn set_provider_enabled(
+            self: Pin<&mut IpResearchModel>,
+            provider_id: &QString,
+            enabled: bool,
+        ) -> QString;
+        /// JSON CustomProviderDefinition; an existing custom ID is an edit.
+        /// New and edited definitions are always disabled until enabled explicitly.
+        #[qinvokable]
+        #[cxx_name = "addCustomProvider"]
+        fn add_custom_provider(
+            self: Pin<&mut IpResearchModel>,
+            definition_json: &QString,
+        ) -> QString;
+        #[qinvokable]
+        #[cxx_name = "removeCustomProvider"]
+        fn remove_custom_provider(
+            self: Pin<&mut IpResearchModel>,
+            provider_id: &QString,
+        ) -> QString;
+    }
+}
+
+pub struct IpResearchModelRust {
+    source: cxx::UniquePtr<qobject::ResearchSource>,
+    state: ResearchState,
+}
+
+impl Default for IpResearchModelRust {
+    fn default() -> Self {
+        Self {
+            source: cxx::UniquePtr::null(),
+            state: ResearchState::default(),
+        }
+    }
+}
+
+const CONCRETE_CONNECTION: &str =
+    "Research unavailable: choose a concrete connection, not a program, domain, or host header.";
+const SESSION_UNAVAILABLE: &str =
+    "Research unavailable: the connection session is no longer current.";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RowTarget {
+    row_id: String,
+    session: String,
+    ip: CanonicalIp,
+    source_revision: u64,
+}
+
+impl RowTarget {
+    fn from_details(row_id: &str, session: &str, details: &str) -> Result<Self, String> {
+        let details: Value = serde_json::from_str(details).map_err(|_| CONCRETE_CONNECTION)?;
+        let raw = details
+            .get("dstIp")
+            .and_then(Value::as_str)
+            .ok_or(CONCRETE_CONNECTION)?;
+        let ip = classify_ip(raw).map_err(|reason| reason.to_string())?;
+        // The row must contain a canonical literal, never a display label or a
+        // mapped/ambiguous spelling. Classification still applies IPv4 policy
+        // before this comparison, so mapped special-use IPs cannot bypass it.
+        if ip.to_string() != raw {
+            return Err("Research unavailable: choose a canonical public IP address.".into());
+        }
+        Ok(Self {
+            row_id: row_id.into(),
+            session: session.into(),
+            ip,
+            source_revision: 0,
+        })
+    }
+}
+
+struct Preparation {
+    id: u64,
+    generation: u64,
+    row: RowTarget,
+    lookup: PreparedLookup,
+}
+
+#[derive(Default)]
+struct ResearchState {
+    next_id: u64,
+    pending: Option<Preparation>,
+}
+
+fn with_provider<T>(
+    settings: &IpResearchSettings,
+    id: &str,
+    use_provider: impl FnOnce(&ProviderDefinition<'_>) -> T,
+) -> Option<T> {
+    if let Some(provider) = PROVIDERS.iter().find(|provider| provider.id == id) {
+        return Some(use_provider(provider));
+    }
+    let custom = settings
+        .custom_definitions
+        .iter()
+        .find(|provider| provider.id == id)?;
+    let origin = validate_custom_template(&custom.template)
+        .ok()?
+        .initial_origin;
+    Some(use_provider(&ProviderDefinition {
+        id: &custom.id,
+        display_name: &custom.name,
+        category: ProviderCategory::Network,
+        template: &custom.template,
+        allowed_initial_origin: &origin,
+        default_enabled: false,
+        supports_ipv4: custom.supports_ipv4,
+        supports_ipv6: custom.supports_ipv6,
+        homepage_url: &origin,
+        terms_url: None,
+        privacy_url: None,
+        evidence_urls: &[],
+        verified_at: "",
+        auth_note: "Custom / unverified",
+        availability: Availability::NeedsAcceptance,
+        disclosure_note: "Custom / unverified. Sends this IP to this provider in your browser. Your browser may identify you, and the website may contact other services.",
+        is_intermediary: false,
+    }))
+}
+
+fn provider_ids(settings: &IpResearchSettings) -> impl Iterator<Item = &str> {
+    PROVIDERS.iter().map(|provider| provider.id).chain(
+        settings
+            .custom_definitions
+            .iter()
+            .map(|provider| provider.id.as_str()),
+    )
+}
+
+fn enabled(settings: &IpResearchSettings, id: &str) -> bool {
+    settings
+        .enabled_provider_ids
+        .iter()
+        .any(|enabled| enabled == id)
+}
+
+fn failure(reason: impl AsRef<str>) -> Value {
+    json!({"ok": false, "eligible": false, "url": "", "reason": reason.as_ref()})
+}
+
+fn target_result(row: Result<RowTarget, String>, settings: &IpResearchSettings) -> Value {
+    let row = match row {
+        Ok(row) => row,
+        Err(reason) => return failure(reason),
+    };
+    let available = provider_ids(settings).any(|id| {
+        with_provider(settings, id, |provider| {
+            build_lookup(provider, row.ip).is_ok()
+        })
+        .unwrap_or(false)
+    });
+    json!({
+        "eligible": available, "ip": row.ip.to_string(),
+        "reason": if available { "" } else { "Research unavailable: no provider supports this address family; IPv6 browser routes are unverified." }
+    })
+}
+
+fn providers_result(row: Result<RowTarget, String>, settings: &IpResearchSettings) -> Value {
+    let entries: Vec<_> = provider_ids(settings).filter_map(|id| with_provider(settings, id, |provider| {
+        let availability = row.as_ref().map_err(Clone::clone).and_then(|row| build_lookup(provider, row.ip).map_err(|error| error.to_string()));
+        json!({
+            "id": provider.id, "name": provider.display_name,
+            "enabled": enabled(settings, id), "intermediary": provider.is_intermediary,
+            "available": availability.is_ok(), "reason": availability.err().unwrap_or_default(),
+            "ipv4": provider.supports_ipv4, "ipv6": provider.supports_ipv6,
+            "custom": !PROVIDERS.iter().any(|builtin| builtin.id == id)
+        })
+    })).collect();
+    json!(entries)
+}
+
+impl ResearchState {
+    fn prepare(
+        &mut self,
+        row: Result<RowTarget, String>,
+        provider_id: &str,
+        settings: &IpResearchSettings,
+        generation: u64,
+    ) -> Value {
+        self.pending = None;
+        let row = match row {
+            Ok(row) => row,
+            Err(reason) => return failure(reason),
+        };
+        if !enabled(settings, provider_id) {
+            return failure("Research unavailable: enable this provider in settings first.");
+        }
+        let Some(result) = with_provider(settings, provider_id, |provider| {
+            build_lookup(provider, row.ip).map(|lookup| {
+                (
+                    lookup,
+                    provider.display_name.to_owned(),
+                    provider.is_intermediary,
+                    provider.disclosure_note.to_owned(),
+                )
+            })
+        }) else {
+            return failure("Research unavailable: unknown or invalid provider.");
+        };
+        let (lookup, name, intermediary, disclosure) = match result {
+            Ok(lookup) => lookup,
+            Err(error) => return failure(error.to_string()),
+        };
+        let Some(id) = self.next_id.checked_add(1) else {
+            return failure(
+                "Research unavailable: restart the application before preparing another lookup.",
+            );
+        };
+        self.next_id = id;
+        let preview = json!({
+            "ok": true, "preparationId": id.to_string(), "providerId": provider_id,
+            "name": name, "intermediary": intermediary, "disclosure": disclosure,
+            "providerHost": lookup.initial_origin.strip_prefix("https://").unwrap_or(""),
+            "initialOrigin": lookup.initial_origin, "url": lookup.exact_url,
+            "whatIsSent": lookup.indicator, "reason": ""
+        });
+        self.pending = Some(Preparation {
+            id,
+            generation,
+            row,
+            lookup,
+        });
+        preview
+    }
+
+    fn confirm(
+        &mut self,
+        id: &str,
+        row: Result<RowTarget, String>,
+        settings: &IpResearchSettings,
+        generation: u64,
+    ) -> Value {
+        // Single use, including a failed confirmation. Every retry needs a new preview.
+        let Some(prepared) = self.pending.take() else {
+            return failure("Research unavailable: prepare and preview this lookup first.");
+        };
+        if id != prepared.id.to_string() {
+            return failure("Research unavailable: this preview has expired.");
+        }
+        if generation != prepared.generation {
+            return failure("Research unavailable: provider settings changed; preview again.");
+        }
+        if !enabled(settings, &prepared.lookup.provider_id) {
+            return failure("Research unavailable: this provider is disabled.");
+        }
+        let row = match row {
+            Ok(row) => row,
+            Err(reason) => return failure(reason),
+        };
+        if row != prepared.row {
+            return failure(
+                "Research unavailable: the connection or its IP changed; select it again.",
+            );
+        }
+        let current = with_provider(settings, &prepared.lookup.provider_id, |provider| {
+            build_lookup(provider, row.ip)
+        });
+        if current != Some(Ok(prepared.lookup.clone())) {
+            return failure("Research unavailable: provider definition changed; preview again.");
+        }
+        json!({"ok": true, "url": prepared.lookup.exact_url, "reason": ""})
+    }
+}
+
+fn as_qstring(value: Value) -> QString {
+    QString::from(&value.to_string())
+}
+
+impl qobject::IpResearchModel {
+    unsafe fn attach_connections(mut self: Pin<&mut Self>, source: *mut qobject::QObject) {
+        // SAFETY: Qt supplies a live QObject (or null), and the native helper
+        // immediately stores a QPointer; Rust never dereferences the raw pointer.
+        let guarded = unsafe { qobject::new_research_source(source) };
+        let mut rust = self.as_mut().rust_mut();
+        rust.state.pending = None;
+        rust.source = guarded;
+    }
+
+    fn row_target(&self, row_id: &str) -> Result<RowTarget, String> {
+        let source = self
+            .source
+            .as_ref()
+            .filter(|source| source.readable())
+            .ok_or(CONCRETE_CONNECTION)?;
+        let session = source.session().to_string();
+        if session.is_empty() && !crate::demo::enabled() {
+            return Err(SESSION_UNAVAILABLE.into());
+        }
+        let mut row = RowTarget::from_details(
+            row_id,
+            &session,
+            &source.details(&QString::from(row_id)).to_string(),
+        )?;
+        if !session.is_empty() && !row_id.starts_with(&session) {
+            return Err(SESSION_UNAVAILABLE.into());
+        }
+        row.source_revision = source.revision();
+        Ok(row)
+    }
+
+    fn research_target_for(&self, row_id: &QString) -> QString {
+        let (settings, _) = ip_research_snapshot();
+        as_qstring(target_result(
+            self.row_target(&row_id.to_string()),
+            &settings,
+        ))
+    }
+
+    fn providers_for(&self, row_id: &QString) -> QString {
+        let (settings, _) = ip_research_snapshot();
+        as_qstring(providers_result(
+            self.row_target(&row_id.to_string()),
+            &settings,
+        ))
+    }
+
+    fn prepare(mut self: Pin<&mut Self>, row_id: &QString, provider_id: &QString) -> QString {
+        if !self.source.is_null() {
+            self.as_mut().rust_mut().source.pin_mut().watch(row_id);
+        }
+        let row = self.row_target(&row_id.to_string());
+        let (settings, generation) = ip_research_snapshot();
+        as_qstring(self.as_mut().rust_mut().state.prepare(
+            row,
+            &provider_id.to_string(),
+            &settings,
+            generation,
+        ))
+    }
+
+    fn confirm(mut self: Pin<&mut Self>, preparation_id: &QString) -> QString {
+        let row_id = self
+            .state
+            .pending
+            .as_ref()
+            .map(|prepared| prepared.row.row_id.clone())
+            .unwrap_or_default();
+        let row = self.row_target(&row_id);
+        let (settings, generation) = ip_research_snapshot();
+        as_qstring(self.as_mut().rust_mut().state.confirm(
+            &preparation_id.to_string(),
+            row,
+            &settings,
+            generation,
+        ))
+    }
+
+    fn set_provider_enabled(mut self: Pin<&mut Self>, provider_id: &QString, on: bool) -> QString {
+        self.as_mut().rust_mut().state.pending = None;
+        let id = provider_id.to_string();
+        mutation_result(mutate_ip_research(move |settings| {
+            if with_provider(settings, &id, |provider| {
+                provider.availability != Availability::Unavailable
+                    && (provider.supports_ipv4 || provider.supports_ipv6)
+            }) != Some(true)
+            {
+                return Err("Unknown or unavailable research provider.".into());
+            }
+            settings
+                .enabled_provider_ids
+                .retain(|enabled| enabled != &id);
+            if on {
+                settings.enabled_provider_ids.push(id);
+            }
+            Ok(())
+        }))
+    }
+
+    fn add_custom_provider(mut self: Pin<&mut Self>, definition_json: &QString) -> QString {
+        self.as_mut().rust_mut().state.pending = None;
+        let Ok(definition) =
+            serde_json::from_str::<CustomProviderDefinition>(&definition_json.to_string())
+        else {
+            return as_qstring(failure("Invalid custom provider definition."));
+        };
+        mutation_result(mutate_ip_research(move |settings| {
+            let mut candidate = settings.clone();
+            candidate
+                .custom_definitions
+                .retain(|custom| custom.id != definition.id);
+            candidate
+                .enabled_provider_ids
+                .retain(|id| id != &definition.id);
+            candidate.custom_definitions.push(definition.clone());
+            let checked = candidate.sanitized();
+            if !checked.custom_definitions.contains(&definition) {
+                return Err("Invalid custom provider definition or provider limit reached.".into());
+            }
+            *settings = checked;
+            Ok(())
+        }))
+    }
+
+    fn remove_custom_provider(mut self: Pin<&mut Self>, provider_id: &QString) -> QString {
+        self.as_mut().rust_mut().state.pending = None;
+        let id = provider_id.to_string();
+        mutation_result(mutate_ip_research(move |settings| {
+            if !settings
+                .custom_definitions
+                .iter()
+                .any(|custom| custom.id == id)
+            {
+                return Err("Unknown custom research provider.".into());
+            }
+            settings.custom_definitions.retain(|custom| custom.id != id);
+            settings
+                .enabled_provider_ids
+                .retain(|enabled| enabled != &id);
+            Ok(())
+        }))
+    }
+}
+
+fn mutation_result(result: Result<(IpResearchSettings, u64), String>) -> QString {
+    as_qstring(match result {
+        Ok((_, generation)) => {
+            json!({"ok": true, "generation": generation.to_string(), "reason": ""})
+        }
+        Err(reason) => failure(reason),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(ip: &str) -> Result<RowTarget, String> {
+        RowTarget::from_details(
+            "7:1",
+            "7:",
+            &json!({"dstIp": ip, "dstHost": "display.example"}).to_string(),
+        )
+    }
+
+    fn settings() -> IpResearchSettings {
+        IpResearchSettings {
+            enabled_provider_ids: vec!["hurricane-electric".into()],
+            ..Default::default()
+        }
+    }
+
+    fn prepare(state: &mut ResearchState, settings: &IpResearchSettings) -> Value {
+        state.prepare(row("8.8.8.8"), "hurricane-electric", settings, 1)
+    }
+
+    #[test]
+    fn ip_research_eligibility_is_from_concrete_stored_ip_only() {
+        let settings = settings();
+        assert_eq!(target_result(row("8.8.8.8"), &settings)["eligible"], true);
+        for group in [
+            "program:/usr/bin/app",
+            "domain:example.com",
+            "host:8.8.8.8",
+            "missing",
+        ] {
+            let result = target_result(RowTarget::from_details(group, "7:", "{}"), &settings);
+            assert_eq!(result["eligible"], false);
+            assert!(result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("concrete connection"));
+        }
+        for ip in [
+            "10.0.0.1",
+            "127.0.0.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "224.0.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "192.0.2.1",
+            "198.18.0.1",
+            "240.0.0.1",
+            "::ffff:8.8.8.8",
+            "64:ff9b::808:808",
+            "2002:0808:0808::1",
+            "2001::1",
+            "fe80::1%eth0",
+            "008.8.8.8",
+            "dns.google",
+        ] {
+            assert_eq!(target_result(row(ip), &settings)["eligible"], false, "{ip}");
+        }
+        // A public display hostname is not substituted for a private dstIp.
+        assert!(row("10.0.0.1").is_err());
+        let ipv6 = target_result(row("2606:4700::1111"), &settings);
+        assert_eq!(ipv6["eligible"], false);
+        assert!(ipv6["reason"].as_str().unwrap().contains("IPv6"));
+        for provider in providers_result(row("2606:4700::1111"), &settings)
+            .as_array()
+            .unwrap()
+        {
+            assert_eq!(provider["available"], false);
+            assert_eq!(provider["ipv6"], false);
+        }
+    }
+
+    #[test]
+    fn ip_research_prepare_confirm_returns_exact_preview_url_once() {
+        let mut state = ResearchState::default();
+        let settings = settings();
+        let preview = prepare(&mut state, &settings);
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["providerHost"], "bgp.he.net");
+        assert_eq!(preview["whatIsSent"], "8.8.8.8");
+        let id = preview["preparationId"].as_str().unwrap();
+        let confirmed = state.confirm(id, row("8.8.8.8"), &settings, 1);
+        assert_eq!(confirmed["ok"], true);
+        assert_eq!(confirmed["url"], preview["url"]);
+        assert_eq!(state.confirm(id, row("8.8.8.8"), &settings, 1)["url"], "");
+        let second = prepare(&mut state, &settings);
+        assert!(
+            second["preparationId"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+                > id.parse::<u64>().unwrap()
+        );
+    }
+
+    #[test]
+    fn ip_research_confirm_refuses_removed_changed_or_replaced_session_rows() {
+        let mut reinserted = row("8.8.8.8").unwrap();
+        reinserted.source_revision = 1;
+        for changed in [
+            Err(CONCRETE_CONNECTION.into()),
+            row("1.1.1.1"),
+            RowTarget::from_details("8:1", "8:", r#"{"dstIp":"8.8.8.8"}"#),
+            Err(SESSION_UNAVAILABLE.into()),
+            Ok(reinserted),
+        ] {
+            let mut state = ResearchState::default();
+            let settings = settings();
+            let preview = prepare(&mut state, &settings);
+            let result = state.confirm(
+                preview["preparationId"].as_str().unwrap(),
+                changed,
+                &settings,
+                1,
+            );
+            assert_eq!(result["ok"], false);
+            assert_eq!(result["url"], "");
+        }
+    }
+
+    #[test]
+    fn ip_research_confirm_refuses_disabled_provider_and_old_generation() {
+        for (enabled_ids, generation) in [(vec![], 1), (vec!["hurricane-electric".into()], 2)] {
+            let mut state = ResearchState::default();
+            let mut settings = settings();
+            let preview = prepare(&mut state, &settings);
+            settings.enabled_provider_ids = enabled_ids;
+            let result = state.confirm(
+                preview["preparationId"].as_str().unwrap(),
+                row("8.8.8.8"),
+                &settings,
+                generation,
+            );
+            assert_eq!(result["url"], "");
+        }
+    }
+
+    #[test]
+    fn ip_research_custom_template_edit_invalidates_preview_even_without_generation_change() {
+        let mut settings = IpResearchSettings {
+            enabled_provider_ids: vec!["custom-report".into()],
+            custom_definitions: vec![CustomProviderDefinition {
+                id: "custom-report".into(),
+                name: "Custom report".into(),
+                template: "https://reports.example.com/ip/{ip}".into(),
+                supports_ipv4: true,
+                supports_ipv6: false,
+            }],
+            ..Default::default()
+        };
+        for generation in [1, 2] {
+            settings.custom_definitions[0].template = "https://reports.example.com/ip/{ip}".into();
+            let mut state = ResearchState::default();
+            let preview = state.prepare(row("8.8.8.8"), "custom-report", &settings, 1);
+            assert_eq!(preview["ok"], true);
+            settings.custom_definitions[0].template =
+                "https://reports.example.com/report/{ip}".into();
+            assert_eq!(
+                state.confirm(
+                    preview["preparationId"].as_str().unwrap(),
+                    row("8.8.8.8"),
+                    &settings,
+                    generation
+                )["url"],
+                ""
+            );
+        }
+    }
+
+    #[test]
+    fn ip_research_default_off_unknown_provider_and_stale_preparation_fail_closed() {
+        let mut state = ResearchState::default();
+        assert_eq!(
+            state.prepare(
+                row("8.8.8.8"),
+                "hurricane-electric",
+                &IpResearchSettings::default(),
+                0
+            )["url"],
+            ""
+        );
+        let mut settings = settings();
+        settings.enabled_provider_ids.push("unknown".into());
+        assert_eq!(
+            state.prepare(row("8.8.8.8"), "unknown", &settings, 0)["url"],
+            ""
+        );
+        let first = prepare(&mut state, &settings);
+        let second = prepare(&mut state, &settings);
+        assert_ne!(first["preparationId"], second["preparationId"]);
+        assert_eq!(
+            state.confirm(
+                first["preparationId"].as_str().unwrap(),
+                row("8.8.8.8"),
+                &settings,
+                1
+            )["url"],
+            ""
+        );
+        state.next_id = u64::MAX;
+        assert_eq!(prepare(&mut state, &settings)["url"], "");
+    }
+}

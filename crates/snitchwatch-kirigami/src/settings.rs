@@ -12,6 +12,143 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ip_research::providers::{validate_custom_template, Availability, PROVIDERS};
+
+pub const IP_RESEARCH_SCHEMA_VERSION: u32 = 1;
+pub const MAX_CUSTOM_RESEARCH_PROVIDERS: usize = 32;
+
+/// A local browser template, never an API credential or a network request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomProviderDefinition {
+    pub id: String,
+    pub name: String,
+    pub template: String,
+    #[serde(default = "custom_ipv4_default")]
+    pub supports_ipv4: bool,
+    #[serde(default)]
+    pub supports_ipv6: bool,
+}
+
+fn custom_ipv4_default() -> bool {
+    true
+}
+
+/// Independent of pending-dialog RDAP; every provider starts disabled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IpResearchSettings {
+    pub schema_version: u32,
+    pub enabled_provider_ids: Vec<String>,
+    pub custom_definitions: Vec<CustomProviderDefinition>,
+}
+
+impl Default for IpResearchSettings {
+    fn default() -> Self {
+        Self {
+            schema_version: IP_RESEARCH_SCHEMA_VERSION,
+            enabled_provider_ids: Vec::new(),
+            custom_definitions: Vec::new(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for IpResearchSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            schema_version: u32,
+            #[serde(default)]
+            enabled_provider_ids: Vec<String>,
+            #[serde(default)]
+            custom_definitions: Vec<serde_json::Value>,
+        }
+        // A malformed research section must not discard unrelated preferences.
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let Ok(raw) = serde_json::from_value::<Raw>(value) else {
+            tracing::warn!("IP research settings ignored: malformed section");
+            return Ok(Self::default());
+        };
+        let custom_definitions = raw
+            .custom_definitions
+            .into_iter()
+            .filter_map(|value| match serde_json::from_value(value) {
+                Ok(definition) => Some(definition),
+                Err(_) => {
+                    tracing::warn!("IP research custom provider dropped: malformed definition");
+                    None
+                }
+            })
+            .collect();
+        Ok(Self {
+            schema_version: raw.schema_version,
+            enabled_provider_ids: raw.enabled_provider_ids,
+            custom_definitions,
+        }
+        .sanitized())
+    }
+}
+
+impl IpResearchSettings {
+    /// Revalidate both file input and edits before saving. Diagnostics contain
+    /// only fixed reasons, never provider input, indicators, or URLs.
+    pub fn sanitized(&self) -> Self {
+        if self.schema_version != IP_RESEARCH_SCHEMA_VERSION {
+            tracing::warn!("IP research settings ignored: unsupported schema version");
+            return Self::default();
+        }
+        let mut settings = Self::default();
+        let mut seen = std::collections::HashSet::new();
+        let mut duplicates = std::collections::HashSet::new();
+        for definition in &self.custom_definitions {
+            if !seen.insert(definition.id.as_str()) {
+                duplicates.insert(definition.id.as_str());
+            }
+        }
+        for definition in &self.custom_definitions {
+            let invalid_identity = definition.id.is_empty()
+                || definition.id.len() > 64
+                || !definition
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                || definition.name.trim().is_empty()
+                || definition.name.len() > 128
+                || definition.name.chars().any(char::is_control)
+                || PROVIDERS
+                    .iter()
+                    .any(|provider| provider.id == definition.id)
+                || duplicates.contains(definition.id.as_str());
+            if invalid_identity {
+                tracing::warn!(
+                    "IP research custom provider dropped: invalid or duplicate identity"
+                );
+                continue;
+            }
+            if let Err(reason) = validate_custom_template(&definition.template) {
+                tracing::warn!(%reason, "IP research custom provider dropped");
+                continue;
+            }
+            if settings.custom_definitions.len() == MAX_CUSTOM_RESEARCH_PROVIDERS {
+                tracing::warn!("IP research custom provider dropped: provider limit reached");
+                continue;
+            }
+            settings.custom_definitions.push(definition.clone());
+        }
+        for id in &self.enabled_provider_ids {
+            let available = PROVIDERS.iter().any(|provider| {
+                provider.id == id
+                    && provider.availability != Availability::Unavailable
+                    && (provider.supports_ipv4 || provider.supports_ipv6)
+            }) || settings.custom_definitions.iter().any(|provider| {
+                provider.id == *id && (provider.supports_ipv4 || provider.supports_ipv6)
+            });
+            if available && !settings.enabled_provider_ids.contains(id) {
+                settings.enabled_provider_ids.push(id.clone());
+            }
+        }
+        settings
+    }
+}
+
 /// What happens to a new prompt without anyone being asked (LS redesign
 /// phase 1). `Off` shows the alert; `Allow`/`Deny` answer it once at arrival
 /// and mark the row "needs a rule".
@@ -96,6 +233,8 @@ pub struct Settings {
     /// Reverse DNS (via the system resolver) is unaffected by this flag.
     #[serde(default)]
     pub rdap_enabled: bool,
+    #[serde(default)]
+    pub ip_research: IpResearchSettings,
     /// The duration token inline and notification Allow/Deny remember for
     /// (and the alert preselects). See [`normalize_duration`].
     #[serde(default = "default_duration")]
@@ -114,6 +253,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             rdap_enabled: false,
+            ip_research: IpResearchSettings::default(),
             default_duration: default_duration(),
             silent_mode: None,
             learning: None,
@@ -213,6 +353,7 @@ pub fn read_settings(path: &Path) -> Settings {
         .unwrap_or_default();
     Settings {
         learning: settings.learning.as_ref().map(Learning::clamped),
+        ip_research: settings.ip_research.sanitized(),
         ..settings
     }
 }
@@ -220,7 +361,11 @@ pub fn read_settings(path: &Path) -> Settings {
 /// Persist `settings` as pretty-printed JSON, into an owner-only directory it
 /// creates or re-checks (0700), as an owner-only file (0600).
 pub fn write_settings(path: &Path, settings: &Settings) -> std::io::Result<()> {
-    let body = serde_json::to_string_pretty(settings)
+    let settings = Settings {
+        ip_research: settings.ip_research.sanitized(),
+        ..settings.clone()
+    };
+    let body = serde_json::to_string_pretty(&settings)
         .unwrap_or_else(|_| "{\"rdap_enabled\":false}".to_string());
     // Re-checks the directory on every write (#170): the cached no-HOME root
     // check can go stale if `/tmp/snitchwatch-<uid>` is recreated meanwhile.
@@ -236,6 +381,117 @@ pub fn read_rdap_enabled(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn custom_provider(id: &str, template: &str) -> CustomProviderDefinition {
+        CustomProviderDefinition {
+            id: id.to_string(),
+            name: "Custom provider".to_string(),
+            template: template.to_string(),
+            supports_ipv4: true,
+            supports_ipv6: false,
+        }
+    }
+
+    #[test]
+    fn ip_research_defaults_and_old_settings_keep_every_provider_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert_eq!(
+            read_settings(&path).ip_research,
+            IpResearchSettings::default()
+        );
+        for body in [
+            "{}",
+            r#"{"rdap_enabled":true,"default_duration":"until_restart","silent_mode":"deny"}"#,
+        ] {
+            std::fs::write(&path, body).unwrap();
+            let settings = read_settings(&path);
+            assert_eq!(settings.ip_research, IpResearchSettings::default());
+            if body != "{}" {
+                assert!(settings.rdap_enabled);
+                assert_eq!(settings.default_duration, "until_restart");
+                assert_eq!(settings.silent_mode, Some(SilentMode::Deny));
+            }
+        }
+    }
+
+    #[test]
+    fn ip_research_load_drops_invalid_custom_definitions_and_unknown_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"rdap_enabled":true,"ip_research":{"schema_version":1,
+                "enabled_provider_ids":["unknown","valid","invalid","no-family","hurricane-electric","valid"],
+                "custom_definitions":[
+                    {"id":"valid","name":"Custom","template":"https://example.com/ip/{ip}"},
+                    {"id":"invalid","name":"Invalid","template":"http://example.com/{ip}"},
+                    {"id":"no-family","name":"Unavailable","template":"https://example.com/{ip}","supports_ipv4":false},
+                    {"id":"missing-fields"},
+                    {"id":"abuseipdb","name":"Collision","template":"https://example.com/{ip}"}
+                ]}}"#,
+        )
+        .unwrap();
+        let settings = read_settings(&path);
+        assert!(settings.rdap_enabled);
+        assert_eq!(
+            settings.ip_research.enabled_provider_ids,
+            ["valid", "hurricane-electric"]
+        );
+        assert_eq!(settings.ip_research.custom_definitions.len(), 2);
+        assert!(settings.ip_research.custom_definitions[0].supports_ipv4);
+        assert!(!settings.ip_research.custom_definitions[0].supports_ipv6);
+    }
+
+    #[test]
+    fn ip_research_save_revalidates_custom_definitions_and_preserves_rdap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings {
+            rdap_enabled: true,
+            ..Settings::default()
+        };
+        settings.ip_research.custom_definitions = vec![
+            custom_provider("valid", "https://example.com/{ip}"),
+            custom_provider("invalid", "https://localhost/{ip}"),
+            custom_provider("duplicate", "https://example.com/{ip}"),
+            custom_provider("duplicate", "https://other.com/{ip}"),
+        ];
+        settings.ip_research.enabled_provider_ids =
+            vec!["valid".into(), "invalid".into(), "duplicate".into()];
+        write_settings(&path, &settings).unwrap();
+        let loaded = read_settings(&path);
+        assert!(loaded.rdap_enabled);
+        assert_eq!(loaded.ip_research.enabled_provider_ids, ["valid"]);
+        assert_eq!(loaded.ip_research.custom_definitions.len(), 1);
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(!body.contains("localhost"));
+        assert!(!body.contains("duplicate"));
+        assert_eq!(
+            loaded.ip_research.schema_version,
+            IP_RESEARCH_SCHEMA_VERSION
+        );
+    }
+
+    #[test]
+    fn ip_research_unknown_schema_and_malformed_section_fail_closed_independently() {
+        for research in [
+            serde_json::json!({"schema_version": 999, "enabled_provider_ids": ["abuseipdb"]}),
+            serde_json::json!({"enabled_provider_ids": ["abuseipdb"]}),
+            serde_json::json!({"schema_version": 1, "custom_definitions": "invalid"}),
+            serde_json::Value::Null,
+        ] {
+            let settings: Settings = serde_json::from_value(serde_json::json!({
+                "rdap_enabled": true,
+                "default_duration": "until_restart",
+                "ip_research": research,
+            }))
+            .unwrap();
+            assert!(settings.rdap_enabled);
+            assert_eq!(settings.default_duration, "until_restart");
+            assert_eq!(settings.ip_research, IpResearchSettings::default());
+        }
+    }
 
     #[test]
     fn read_settings_defaults_to_rdap_disabled_when_file_missing() {
