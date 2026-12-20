@@ -423,8 +423,6 @@ fn a_cut_fetch_keeps_the_rows_before_the_first_undelivered_match() {
 #[test]
 fn a_filtered_page_whose_ledger_is_cut_is_kept_with_its_cursor() {
     let mut fx = Fx::new();
-    fx.live_session_start_ms = Some(1);
-    fx.session(1);
     rows(&fx, (1..=40).map(|t| (t, false)));
     fx.limits.query_deadline = Duration::ZERO;
     let scope = scope_with(host_filter(&["hit"]), None);
@@ -456,6 +454,37 @@ fn a_filtered_page_whose_ledger_is_cut_is_kept_with_its_cursor() {
         Some((1, 1)),
         "the oldest row it examined"
     );
+}
+
+#[test]
+fn a_ranged_read_whose_ledger_is_cut_is_more_not_range_start() {
+    let mut fx = Fx::new();
+    rows(&fx, (1..=40).map(|t| (t, false)));
+    fx.limits.query_deadline = Duration::ZERO;
+    let scope = scope_with(host_filter(&["hit"]), Some((0, 100)));
+    let ctx = fx.ctx();
+    let scoped = Scoped {
+        scope,
+        cursor_digest: None,
+    };
+    let mut read = Read::open_scoped(
+        &Request {
+            cursor: None,
+            limit: 10,
+        },
+        Some(scoped),
+        &ctx,
+    )
+    .unwrap_or_else(|o| panic!("{o:?}"));
+    read.load_events().unwrap_or_else(|o| panic!("{o:?}"));
+    read.load_ledger().unwrap_or_else(|o| panic!("{o:?}"));
+    let Outcome::Page(page) = read.finish() else {
+        panic!("a page")
+    };
+    // The range's start was reached, but the page is not the last word: the
+    // ledger for its window is unknown, so a later page says it.
+    assert_eq!(page.end, End::More);
+    assert!(page.next_cursor.is_some());
 }
 
 #[test]
@@ -581,4 +610,36 @@ fn a_page_trimmed_to_fit_its_scan_view_ends_at_its_last_kept_event() {
         assert!(json <= 8 * 1024, "{json} bytes really");
         assert!(page.bytes <= 8 * 1024, "{}", page.bytes);
     }
+}
+
+#[test]
+fn the_page_bound_counts_the_scan_view_it_carries() {
+    let fx = Fx::new();
+    let path = format!("/{}", "a".repeat(600));
+    put(&fx, 5, Some(&path), Some("h"), None, "allow");
+    let values: Vec<String> = (125..=128).map(|n| "a".repeat(n)).collect();
+    let big = Filter {
+        apps: Some(values),
+        ..Filter::default()
+    };
+    let small = Filter {
+        apps: strs(&["a"]),
+        ..Filter::default()
+    };
+    let big = fx.page_scoped(&scope_with(big, None), None, 10);
+    let small = fx.page_scoped(&scope_with(small, None), None, 10);
+    assert_eq!(big.events, small.events);
+    // The echo of four 128-character values is over 500 bytes wider.
+    assert!(
+        big.bytes >= small.bytes + 500,
+        "big {} against small {}",
+        big.bytes,
+        small.bytes
+    );
+    let json = serde_json::to_vec(&big).unwrap().len();
+    assert!(
+        json <= big.bytes,
+        "{json} bytes really, {} counted",
+        big.bytes
+    );
 }

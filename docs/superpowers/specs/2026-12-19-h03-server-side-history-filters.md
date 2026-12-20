@@ -208,7 +208,8 @@ is two statements:
 2. **Fetch statement.** It reads the full columns and the bounded
    `possible_duplicate` flag (`reader_sql.rs:281-299`), from the
    `history_events` view as today, for the matched ids only:
-   `WHERE id IN (?, …)` with at most `limit + 1` ids, `ORDER BY ts_ms DESC, id
+   `WHERE id IN (?, …)` with at most `limit` ids (the `limit + 1`-th match is only
+   counted, to learn that more exist; its row is not fetched), `ORDER BY ts_ms DESC, id
    DESC`. These are rowid lookups. Retention or a clear can evict an id between
    the window statement and the fetch, so **getting fewer rows back than ids
    sent is not an error**. The page carries the rows that are still there, and
