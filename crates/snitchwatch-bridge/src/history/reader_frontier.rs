@@ -247,21 +247,22 @@ impl Read<'_> {
             (true, Some(r)) => r.from_ms,
             _ => run.after.map_or(to, |k| k.0),
         };
+        // The ledger window ends no later than the head: a range may end past
+        // the clock, and the stretch after now is not recorded time. The scanned
+        // span ends there too, so a page has one upper edge.
+        let hi = self
+            .request
+            .cursor
+            .map_or_else(|| head.min(to), |c| c.ts_ms);
         let view = ScanView {
             filter: scoped.scope.echo(),
             range,
             examined: run.scanned,
             matched: run.scan.counted,
-            scanned_from_ms: from,
-            scanned_to_ms: to,
+            scanned_from_ms: from.min(hi),
+            scanned_to_ms: to.min(hi),
             gaps_scope: GAPS_SCOPE_WINDOW,
         };
-        // The ledger window ends no later than the head: a range may end past
-        // the clock, and the stretch after now is not recorded time.
-        let hi = self
-            .request
-            .cursor
-            .map_or_else(|| head.min(to), |c| c.ts_ms);
         let range_from = scoped.scope.range().filter(|_| reached).map(|r| r.from_ms);
         self.loaded.scan = Some(Scan::new(view, run.after, hi, range_from));
         self.loaded.events = run.rows;

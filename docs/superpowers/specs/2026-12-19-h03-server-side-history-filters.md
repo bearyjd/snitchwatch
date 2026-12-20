@@ -372,7 +372,7 @@ and `tests/mock_opensnitchd` to generate events.
    or near-tied text) and a filter with the maximum values at the maximum
    substring length (4 values of 128 characters, near-matching text) that
    matches nothing. VM steps cannot see this cost, so the test measures
-   wall-clock and process CPU time. It asserts that the first request either
+   wall-clock and thread CPU time (`CLOCK_THREAD_CPUTIME_ID`). It asserts that the first request either
    completes its window within the statement budget plus a generous margin,
    or is cut **after stepping at least one row** and so moves the frontier,
    or, when the seek or a single row's predicate alone exceeds the budget, ends
@@ -426,17 +426,21 @@ and `tests/mock_opensnitchd` to generate events.
   block or allow decision must never be derived from a history filter.
 - **Predicate cost per row** (a 4096-character `process_path` against four
   128-character patterns, and the same for host and IP). Measured in H03-1c
-  (test 3b, SQLite as bundled): 1.3 to 2.1 ms per row in the worst case, against
+  (test 3b, SQLite as bundled, fixture at the schema's full column lengths:
+  4096, 253 and 39 characters): about 2.8 ms per row in the worst case, against
   about 5 microseconds for ordinary rows. One `LIKE` cannot be interrupted, and
-  the statement budget is only read at the progress handler's ticks (1,000 VM
-  operations, about 23 worst-case rows, 25 to 55 ms), so the longest statement
-  is the 100 ms budget plus one tick: about 150 ms, against the writer's 250 ms
-  busy timeout. That is kept (OD2 numbers unchanged). It leaves about 1.7 times
-  headroom on the measuring machine, and less on slower hardware, and only
-  adversarial rows reach it. Halving the pattern length to 64 halves the per-row
-  cost (measured 0.8 to 0.9 ms), which is the lever if a slower host needs it.
-  The same rows make a request step about 70 rows (not 512), so a worst-case
-  store takes many requests to cross; the cursor still advances every time.
+  the statement budget is only read at the progress handler's ticks. The tick
+  is 100 VM operations (about 2 worst-case rows, a few milliseconds), so the
+  longest statement is the 100 ms budget plus one tick: about 110 ms, against
+  the writer's 250 ms busy timeout, and the overrun does not grow with a slower
+  CPU the way a thousand-operation tick (about 70 ms here) would. That is kept
+  (OD2 numbers unchanged). Test 3b gates the property itself: a cut page ends
+  within the budget plus a margin and examines less than one window, and a
+  writer with the 250 ms timeout commits throughout worst-case reads without
+  being refused. Halving the pattern length to 64 halves the per-row cost,
+  which stays the lever if a slower host needs it. The same rows make a
+  request step about 40 rows (not 512), so a worst-case store takes many
+  requests to cross; the cursor still advances every time.
 - **Ledger semantics** for filtered pages are new. Reviewers must check
   `coverage` labels against the learning: `Unexplained` must never be shown as
   "recorded".

@@ -154,7 +154,15 @@ impl Loaded {
     /// The rows overlapping the window of `n` kept events.
     fn rows(&self, n: usize, ctx: &Context<'_>) -> Rows {
         let (lo, hi) = (self.lo_for(n), self.hi_ms);
-        if self.ledger_unknown {
+        // A range that starts after the window's end (after the clock) has
+        // nothing of the ledger in it: the clamped window is a point at `hi`,
+        // which must not pick up a row of the recorded past.
+        let beyond = self
+            .scan
+            .as_ref()
+            .and_then(|s| s.range_from_ms)
+            .is_some_and(|from| from > hi);
+        if self.ledger_unknown || beyond {
             return Rows {
                 lo_ms: lo,
                 gaps: Vec::new(),

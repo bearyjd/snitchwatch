@@ -189,3 +189,42 @@ fn only_filtered_or_ranged_pages_say_what_their_gaps_cover() {
         "window"
     );
 }
+
+#[test]
+fn a_range_wholly_after_the_clock_carries_no_ledger_rows() {
+    let mut fx = Fx::new();
+    fx.now_ms = 100;
+    fx.live_session_start_ms = Some(1);
+    fx.session(1);
+    rows(&fx, (10..=20).map(|t| (t, false)));
+    // An outage that ended at the clock: outside the range, which starts after it.
+    fx.gap(90, 100, GapCause::UpstreamLoss, 1);
+    let scope = scope_with(host_filter(&["hit"]), Some((101, 120)));
+    let page = fx.page_scoped(&scope, None, 10);
+    assert!(page.gaps.is_empty(), "{:?}", page.gaps);
+    assert!(page.sessions.is_empty(), "{:?}", page.sessions);
+    assert!(page.events.is_empty());
+}
+
+#[test]
+fn a_range_that_ends_after_the_clock_reports_the_scanned_span_up_to_the_clock() {
+    let mut fx = Fx::new();
+    fx.now_ms = 100;
+    fx.live_session_start_ms = Some(1);
+    fx.session(1);
+    rows(&fx, (10..=20).map(|t| (t, false)));
+    for range in [(5, 100 + 3_600_000), (100 + 10, 100 + 3_600_000)] {
+        let scope = scope_with(host_filter(&["hit"]), Some(range));
+        let page = fx.page_scoped(&scope, None, 10);
+        let json = serde_json::to_value(&page).unwrap();
+        let (from, to) = (&json["scannedFromMs"], &json["scannedToMs"]);
+        assert_eq!(
+            *to, page.window_hi_ms,
+            "{range:?}: one upper edge, the clock"
+        );
+        assert!(
+            from.as_i64() <= to.as_i64(),
+            "{range:?}: scanned {from}..{to}, the future is not scanned"
+        );
+    }
+}

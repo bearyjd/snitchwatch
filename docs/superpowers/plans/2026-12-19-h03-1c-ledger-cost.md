@@ -29,16 +29,16 @@ what they were (existing reader tests pass unmodified). No GUI change.
 - OD7: gaps under a filter are shown for the scanned window, labelled
   `gapsScope: "window"`, never filtered.
 - OD3: no index, no schema change.
-- Caps kept (OD2). Measured worst case is 1.3 to 2.1 ms per row, so the
-  trigger "milliseconds per row" fired and this is a decision, not an
-  omission. What matters is the longest single statement: the budget (100 ms)
-  is read at ticks of 1,000 VM operations (about 23 worst-case rows, 25 to 55
-  ms), so a statement ends at about 150 ms, against the writer's 250 ms busy
-  timeout. That is about 1.7x headroom on this machine, less on slow hardware,
-  and only for rows built to hit it (ordinary rows cost about 5 microseconds).
-  Tightening `SUBSTRING_CHARS_MAX` to 64 halves the cost (measured) and stays
-  available as an owner call; it would change the OD2 numbers, so it is not
-  done silently here.
+- Caps kept (OD2). Measured worst case is about 2.8 ms per row at the
+  schema's full column lengths, so the trigger "milliseconds per row" fired and
+  this is a decision, not an omission. What matters is the longest single
+  statement: the budget (100 ms) is read at ticks of 100 VM operations (about
+  2 worst-case rows), so a statement ends at about 110 ms, against the writer's
+  250 ms busy timeout; the tick was 1,000 operations (about 70 ms of overrun,
+  150 ms in all) until review. Ordinary rows cost about 5 microseconds.
+  Tightening `SUBSTRING_CHARS_MAX` to 64 halves the cost and stays available
+  as an owner call; it would change the OD2 numbers, so it is not done
+  silently here.
 
 ## Design
 
@@ -84,16 +84,20 @@ Unfiltered pages (`scan == None`) take the same code path as today.
 - Unfiltered pages carry no `gapsScope`; a range-only page does.
 - 3b (measures thread CPU time, `CLOCK_THREAD_CPUTIME_ID`, not process time: the
   reader runs on the calling thread and a parallel test run would inflate the
-  process figure): rows with 4096-character paths, 253-character hosts and 45-character
-  IPs, a filter with 4 x 128-character values per substring field that nearly
-  matches and matches nothing. Wall clock and process CPU time are measured.
-  Gate: the request ends in the deadline plus a margin; a page that ends cut
-  with zero matches has stepped at least one row and its cursor is exactly the
-  last row stepped; a cut before any row is `TooExpensive`.
+  process figure): rows with 4096-character paths, 253-character hosts and
+  39-character IPs (the schema's maxima, asserted with `length()`), a filter
+  with 4 x 128-character values per substring field that nearly matches and
+  matches nothing. Wall clock and thread CPU time are measured.
+  Gate: the request ends in the deadline plus a margin; a page cut by the
+  statement budget ends within the budget plus a margin and examined less than
+  a window; a spent budget steps no more than a few rows; a writer with the
+  250 ms busy timeout is never refused while worst-case reads run; a page that
+  ends cut with zero matches has stepped at least one row and its cursor is
+  exactly the last row stepped; a cut before any row is `TooExpensive`.
 - Not verified end to end: "a first window cut before any row ends
   `TooExpensive` after one identical retry". The budget is read only at
-  progress ticks of 1,000 VM operations, so a window statement is never cut
-  before it steps about 23 rows; the branch is unreachable from a store. Its
+  progress ticks of 100 VM operations, so a window statement is never cut
+  before it steps a row; the branch is unreachable from a store. Its
   only coverage is the 1b unit test of `retry_first`. The 3b tests assert the
   reachable side: a cut window with zero matches always moves the frontier.
 - VM-step cost at depth with a range was added in 1b
@@ -108,3 +112,19 @@ Each new guard is mutation-checked (result in the PR body).
   measurement.
 - A window hi of `toMs` for a ranged read changes `window_hi_ms` for that
   page only; unranged and unfiltered are unchanged.
+
+## Review fixes (PR #497)
+
+- Progress tick 1,000 -> 100 VM operations (`reader_sql.rs`): the overrun past
+  the statement budget is a few rows, not a fraction of a window.
+- 3b gates the writer-facing property: a cut page ends within the budget plus a
+  margin and under one window; a spent budget steps at most a few rows; a
+  writer with the 250 ms timeout is never refused during worst-case reads. The
+  fixture now has the schema's full column lengths (the IP maximum is 39).
+- `scannedFromMs`/`scannedToMs` stop at the window's upper edge (the clock), so
+  a page has one upper edge. A range wholly after the clock carries no gap or
+  session rows.
+- Tracked, not fixed here: an unranged cursor read's upper edge is the client's
+  cursor timestamp (cap it at H03-2 cursor admission); `RangeStart` vs
+  `RetentionFloor` precedence for a range below the floor; a ledger timeout on a
+  page that reached the range start reports `More` rather than `RangeStart`.
