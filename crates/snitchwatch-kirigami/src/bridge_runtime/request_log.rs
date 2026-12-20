@@ -50,7 +50,8 @@ impl RequestLog {
 
     fn reply_id(&self, message: &ServerMessage) -> Option<&str> {
         let id = match message {
-            ServerMessage::HistoryResult { request_id, .. }
+            ServerMessage::ProfileAudit { request_id, .. }
+            | ServerMessage::HistoryResult { request_id, .. }
             | ServerMessage::HistoryControlResult { request_id, .. }
             | ServerMessage::ThreatFeedsResult { request_id, .. }
             | ServerMessage::CacheSummaryExport { request_id, .. }

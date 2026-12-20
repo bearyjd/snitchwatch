@@ -30,6 +30,7 @@
 //! reason. A rule the `ProfileRule` policy refuses is never installed.
 
 pub mod audit;
+pub mod audit_router;
 pub mod audit_writer;
 mod audit_writer_shared;
 pub mod enforcer;
@@ -560,8 +561,9 @@ fn refusal_text(problems: &[RuleProblem]) -> String {
 #[cfg(test)]
 pub mod test_helpers;
 
-#[cfg(test)]
-mod audit_writer_gates;
+#[cfg(any(test, feature = "audit-writer-test-seams"))]
+#[doc(hidden)]
+pub mod audit_writer_gates;
 #[cfg(test)]
 mod lock_order_tests;
 #[cfg(test)]

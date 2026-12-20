@@ -83,6 +83,7 @@ fn error(request_id: Option<String>, reason: ExportError) -> IntentDecodeError {
         history_control: false,
         history_api: false,
         threat_feeds: false,
+        profile_audit: false,
         request_id,
     }
 }

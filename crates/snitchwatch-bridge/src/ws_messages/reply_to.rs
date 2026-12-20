@@ -1,6 +1,21 @@
 //! The per-connection reply channel, re-exported from `ws_messages`.
 
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
 use super::ServerMessage;
+
+const MAX_PROFILE_AUDIT_IN_FLIGHT: usize = 4;
+
+pub(crate) struct ProfileAuditSlot(Arc<AtomicUsize>);
+
+impl Drop for ProfileAuditSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// A channel back to one WebSocket connection, stamped on rule import and
 /// export requests by `ws_server` so their answers reach only the GUI that
@@ -10,6 +25,7 @@ use super::ServerMessage;
 pub struct ReplyTo {
     tx: tokio::sync::mpsc::Sender<ServerMessage>,
     stalled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    audit_in_flight: Arc<AtomicUsize>,
 }
 
 impl ReplyTo {
@@ -18,6 +34,7 @@ impl ReplyTo {
         Self {
             tx,
             stalled: std::sync::Arc::default(),
+            audit_in_flight: Arc::default(),
         }
     }
 
@@ -42,6 +59,16 @@ impl ReplyTo {
     /// Reserve a private result before taking work out of the socket pump.
     pub(crate) fn try_reserve_slot(&self) -> Option<tokio::sync::mpsc::OwnedPermit<ServerMessage>> {
         self.tx.clone().try_reserve_owned().ok()
+    }
+
+    #[allow(deprecated)] // The release builder predates AtomicUsize::try_update.
+    pub(crate) fn try_profile_audit_slot(&self) -> Option<ProfileAuditSlot> {
+        self.audit_in_flight
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count < MAX_PROFILE_AUDIT_IN_FLIGHT).then_some(count + 1)
+            })
+            .ok()?;
+        Some(ProfileAuditSlot(self.audit_in_flight.clone()))
     }
 
     /// Whether the connection was found not reading its answers.

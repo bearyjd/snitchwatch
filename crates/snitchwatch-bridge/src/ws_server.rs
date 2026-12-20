@@ -494,7 +494,14 @@ async fn pump_authenticated<S, R>(
                         // Never log submitted fields or decoder errors: a
                         // malformed ticket may otherwise appear in diagnostics.
                         warn!("client message rejected by protocol validation");
-                        if error.threat_feeds {
+                        if error.profile_audit {
+                            if let Some(request_id) = error.request_id {
+                                let _ = reply_to.try_send(ServerMessage::ProfileAudit {
+                                    request_id,
+                                    outcome: crate::ws_messages::ProfileAuditOutcome::InvalidRequest,
+                                });
+                            }
+                        } else if error.threat_feeds {
                             if let Some(request_id) = error.request_id {
                                 let _ = reply_to.try_send(ServerMessage::ThreatFeedsResult {
                                     request_id,
@@ -731,7 +738,10 @@ fn stamp_reply(
         | ClientMessage::AddProfileRule { reply, .. }
         | ClientMessage::CreateProfile { reply, .. }
         | ClientMessage::UpdateProfile { reply, .. }
-        | ClientMessage::RequestBlocklistEntries { reply, .. } => *reply = Some(reply_to.clone()),
+        | ClientMessage::RequestBlocklistEntries { reply, .. }
+        | ClientMessage::ProfileAudit { reply, .. }
+        | ClientMessage::ProfileAuditClear { reply, .. }
+        | ClientMessage::ProfileAuditNetworks { reply, .. } => *reply = Some(reply_to.clone()),
         ClientMessage::SetCuratedDefaults { reply, .. }
         | ClientMessage::PrepareCuratedBroadOptIn { reply, .. }
         | ClientMessage::EnableCuratedBroadDefault { reply, .. }
@@ -763,6 +773,12 @@ fn stamp_intent(
 /// names who asked. Overwrites whatever the message carried; neither field is
 /// ever deserialized from the wire anyway.
 fn stamp_sender(message: ClientMessage, generation: u64, peer_uid: Option<u32>) -> ClientMessage {
+    let mut message = message;
+    match &mut message {
+        ClientMessage::ProfileAuditClear { sender_uid, .. }
+        | ClientMessage::ProfileAuditNetworks { sender_uid, .. } => *sender_uid = peer_uid,
+        _ => {}
+    }
     match message {
         ClientMessage::SetFilteringPaused {
             paused,

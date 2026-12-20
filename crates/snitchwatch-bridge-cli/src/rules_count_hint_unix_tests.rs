@@ -52,6 +52,7 @@ async fn start(dir: &std::path::Path, names: &[&str]) -> (RunningBridge, Pinger)
             mode: BridgeMode::System,
         },
         ANSWER_TIMEOUT,
+        Default::default(),
     )
     .await
     .unwrap();

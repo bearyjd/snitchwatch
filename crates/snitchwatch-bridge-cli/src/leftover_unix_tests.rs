@@ -93,6 +93,7 @@ async fn rules_nothing_manages_are_counted_with_their_cause_and_removable() {
         None,
         options,
         ANSWER_TIMEOUT,
+        Default::default(),
     )
     .await
     .unwrap();

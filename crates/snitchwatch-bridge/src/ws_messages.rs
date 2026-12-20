@@ -11,6 +11,7 @@ mod curated_wire;
 mod diagnostic_wire;
 mod history_control_wire;
 pub(crate) mod history_wire;
+mod profile_audit_wire;
 mod profile_wire;
 mod reply_to;
 mod request_id;
@@ -37,6 +38,7 @@ pub use history_wire::{
     HISTORY_CONSENT_TEXT_ID, HistoryConsent, HistoryCursor, HistoryHealth, HistoryOutcome,
     HistoryStatus, QueryCursor,
 };
+pub use profile_audit_wire::{PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID, ProfileAuditConsent, ProfileAuditOutcome};
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
 pub use rule_wire::{RuleCommandOutcome, RuleHitWire};
@@ -61,6 +63,11 @@ use crate::tray_state::TrayState;
     rename_all_fields = "camelCase"
 )]
 pub enum ServerMessage {
+    ProfileAudit {
+        request_id: String,
+        #[serde(flatten)]
+        outcome: ProfileAuditOutcome,
+    },
     HistoryInvalidated {
         generation: HistoryControlToken,
     },
@@ -501,6 +508,29 @@ macro_rules! client_message {
     };
 }
 client_message! {
+    ProfileAudit {
+        request_id: String,
+        before_seq: Option<u64>,
+        limit: usize,
+        #[serde(skip)]
+        reply: Option<ReplyTo>,
+    },
+    ProfileAuditClear {
+        request_id: String,
+        #[serde(skip)]
+        sender_uid: Option<u32>,
+        #[serde(skip)]
+        reply: Option<ReplyTo>,
+    },
+    ProfileAuditNetworks {
+        request_id: String,
+        enabled: bool,
+        consent_text_id: Option<String>,
+        #[serde(skip)]
+        sender_uid: Option<u32>,
+        #[serde(skip)]
+        reply: Option<ReplyTo>,
+    },
     ThreatFeedsStatus { request_id: String },
     ThreatFeedsEnable {
         request_id: String,
@@ -849,6 +879,9 @@ impl<'de> Deserialize<'de> for ClientMessage {
 impl std::fmt::Debug for ClientMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ProfileAudit { .. }
+            | Self::ProfileAuditClear { .. }
+            | Self::ProfileAuditNetworks { .. } => f.write_str("ClientMessage(ProfileAudit)"),
             Self::HistoryStatus { .. }
             | Self::HistoryQuery { .. }
             | Self::HistoryEvidence { .. }
@@ -876,6 +909,7 @@ impl std::fmt::Debug for ClientMessage {
 impl std::fmt::Debug for ServerMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ProfileAudit { .. } => f.write_str("ServerMessage(ProfileAudit)"),
             Self::ThreatFeedsResult { .. } => f.write_str("ServerMessage(ThreatFeedsResult)"),
             Self::HistoryInvalidated { .. } => f.write_str("ServerMessage(HistoryInvalidated)"),
             Self::HistoryResult { .. } => f.write_str("ServerMessage(HistoryResult)"),

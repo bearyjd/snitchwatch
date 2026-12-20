@@ -255,6 +255,7 @@ async fn activated_unix_ask_rule_roundtrip_preserves_socket_ownership_and_modes(
         Some(token_path.clone()),
         RunOptions::in_process(),
         ANSWER_TIMEOUT,
+        Default::default(),
     )
     .await
     .unwrap();
