@@ -107,26 +107,20 @@ fn service_is_unprivileged_socket_activation_only() {
     );
 }
 
-/// PR 10b: the retention reduction compares the wall clock with a steady one
-/// from the moment the bridge starts, so a first NTP step after that would
-/// refuse reductions until a restart. Order after the time sync target (as
-/// systemd.special advises for services that need correct time) without
-/// pulling it in, so a machine with no sync service starts as before.
+/// Clock synchronization must not delay the socket-activated bridge (#479).
 #[test]
-fn service_starts_after_the_clock_is_synchronised_without_waiting_for_it() {
+fn service_does_not_wait_for_time_sync() {
     let body = file("packaging/system/snitchwatch-system-bridge.service");
-    let lines = active_lines(&body);
-    assert!(
-        lines.contains(&"After=time-sync.target"),
-        "the service must order after time-sync.target"
-    );
-    assert!(
-        !lines
-            .iter()
-            .any(|l| (l.starts_with("Wants=") || l.starts_with("Requires="))
-                && l.contains("time-sync")),
-        "time-sync.target is ordered after, never pulled in"
-    );
+    for line in active_lines(&body) {
+        if let Some((_, units)) = line.split_once('=') {
+            assert!(
+                !units
+                    .split_whitespace()
+                    .any(|unit| unit == "time-sync.target"),
+                "the service must not depend on time-sync.target: {line}"
+            );
+        }
+    }
 }
 
 /// Issue #45: both bridge units cap the bridge's memory, so a hostile or
