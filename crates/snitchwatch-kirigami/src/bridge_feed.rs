@@ -305,6 +305,7 @@ impl qobject::BridgeFeed {
                     // and the rows still waiting (the runtime pump keeps them
                     // without loss) are swept.
                     Err(RecvError::Lagged(missed)) => {
+                        crate::gui_lag::record_feed_lag(missed);
                         tracing::warn!(missed, "BridgeFeed: the feed lagged");
                         crate::silent_mode::on_lagged(&handles);
                         continue;

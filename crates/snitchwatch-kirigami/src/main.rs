@@ -89,7 +89,8 @@ fn main() {
         ));
     }
 
-    if let Some(app) = app.as_mut() {
+    if let Some(mut app) = app.as_mut() {
+        application::start_gui_lag_timer(app.as_mut());
         let code = app.exec();
         // Release the bus name first: a launch from here on starts afresh
         // instead of asking this exiting process to raise its window.

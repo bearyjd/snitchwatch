@@ -19,6 +19,9 @@ mod ffi {
         #[namespace = "snitchwatch"]
         #[rust_name = "widget_application_smoke"]
         fn widgetApplicationSmoke(app: &QGuiApplication) -> bool;
+        #[namespace = "snitchwatch"]
+        #[rust_name = "start_gui_lag_timer"]
+        fn startGuiLagTimer(app: Pin<&mut QGuiApplication>, report: fn(u64));
     }
 }
 
@@ -33,6 +36,11 @@ pub fn new() -> cxx::UniquePtr<QGuiApplication> {
         args.append(QByteArray::from(arg.as_bytes()));
     }
     ffi::new_widget_application(&args)
+}
+
+/// Start the heartbeat on Qt's main thread. The application owns its timer.
+pub fn start_gui_lag_timer(app: std::pin::Pin<&mut QGuiApplication>) {
+    ffi::start_gui_lag_timer(app, crate::gui_lag::record_timeout);
 }
 
 /// Used by the separate single-process widget regression test.
