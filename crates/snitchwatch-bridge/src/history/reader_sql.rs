@@ -16,6 +16,7 @@ use rusqlite::{Connection, ErrorCode, Row};
 
 use super::ledger::{Gap, GapCause};
 use super::reader::{EventView, Limits};
+use super::reader_filter::{Param, Range, Scope, Statement};
 use super::reader_registry::CancelToken;
 use super::session::{Session, SessionEnd};
 
@@ -318,18 +319,122 @@ pub(super) enum Seek {
     Older,
 }
 
-pub(super) fn events_sql(seek: Seek, cap: usize) -> String {
-    let (filter, limit) = match seek {
-        Seek::Head => ("", "?1"),
-        Seek::Ties => ("WHERE ts_ms = ?1 AND id < ?2", "?3"),
-        Seek::Older => ("WHERE ts_ms < ?1", "?2"),
+/// The seek's `WHERE`. With a range, `Head` and `Older` also stop at its start
+/// and `Head` at its end (`to` exclusive, `from` inclusive); `Ties` stays at
+/// one instant already inside the range. Each is a pure range on `events_ts`.
+fn seek_where(seek: Seek, ranged: bool) -> &'static str {
+    match (seek, ranged) {
+        (Seek::Head, false) => "",
+        (Seek::Head, true) => "WHERE ts_ms < ?2 AND ts_ms >= ?3",
+        (Seek::Ties, _) => "WHERE ts_ms = ?1 AND id < ?2",
+        (Seek::Older, false) => "WHERE ts_ms < ?1",
+        (Seek::Older, true) => "WHERE ts_ms < ?1 AND ts_ms >= ?3",
+    }
+}
+
+fn seek_limit(seek: Seek) -> &'static str {
+    match seek {
+        Seek::Head => "?1",
+        Seek::Ties => "?3",
+        Seek::Older => "?2",
+    }
+}
+
+/// How many parameters the seek binds; a filter's follow.
+fn seek_param_count(seek: Seek, ranged: bool) -> usize {
+    match (seek, ranged) {
+        (Seek::Head, false) => 1,
+        (Seek::Older, false) => 2,
+        _ => 3,
+    }
+}
+
+/// The seek's parameters, in the order [`seek_where`] and [`seek_limit`] number
+/// them: Head `limit` (+ `to`, `from`); Ties `ts`, `id`, `limit`; Older `ts`,
+/// `limit` (+ `from`).
+fn seek_params(seek: Seek, after: (i64, i64), limit: usize, range: Option<Range>) -> Vec<Param> {
+    let limit = Param::Int(i64::try_from(limit).unwrap_or(i64::MAX));
+    let mut params = match seek {
+        Seek::Head => vec![limit],
+        Seek::Ties => vec![Param::Int(after.0), Param::Int(after.1), limit],
+        Seek::Older => vec![Param::Int(after.0), limit],
     };
+    if let Some(r) = range {
+        match seek {
+            Seek::Head => params.extend([Param::Int(r.to_ms), Param::Int(r.from_ms)]),
+            Seek::Ties => {}
+            Seek::Older => params.push(Param::Int(r.from_ms)),
+        }
+    }
+    params
+}
+
+pub(super) fn events_sql(seek: Seek, cap: usize) -> String {
+    events_sql_ranged(seek, cap, false)
+}
+
+/// [`events_sql`], narrowed to a time range when `ranged`. Unranged, the text
+/// is today's, byte for byte.
+pub(super) fn events_sql_ranged(seek: Seek, cap: usize, ranged: bool) -> String {
     format!(
         "SELECT {columns}, {flag} FROM history_events h {filter} \
          ORDER BY ts_ms DESC, id DESC LIMIT {limit}",
         columns = event_columns(),
-        flag = possible_duplicate_sql(cap)
+        flag = possible_duplicate_sql(cap),
+        filter = seek_where(seek, ranged),
+        limit = seek_limit(seek)
     )
+}
+
+/// The filtered page's first statement: `ts_ms`, `id` and whether the row
+/// matches, for up to `limit` rows of the seek's range, read from the base
+/// table through the `events_ts` range (not the `history_events` view, whose
+/// duplicate lookup the match does not need). The seek's parameters come
+/// first, then the filter's.
+#[allow(dead_code)] // H03-1b runs it
+pub(super) fn window_statement(
+    seek: Seek,
+    after: (i64, i64),
+    limit: usize,
+    scope: &Scope,
+) -> Statement {
+    let range = scope.range();
+    let mut params = seek_params(seek, after, limit, range);
+    let first = seek_param_count(seek, range.is_some()) + 1;
+    let predicate = scope.predicate(first);
+    let (matches, filter_params) = match predicate {
+        Some(p) => (p.sql, p.params),
+        None => ("1".to_owned(), Vec::new()),
+    };
+    params.extend(filter_params);
+    let filter = seek_where(seek, range.is_some());
+    let gap = if filter.is_empty() { "" } else { " " };
+    Statement {
+        sql: format!(
+            "SELECT ts_ms, id, ({matches}) AS m FROM events{gap}{filter} \
+             ORDER BY ts_ms DESC, id DESC LIMIT {limit}",
+            limit = seek_limit(seek)
+        ),
+        params,
+    }
+}
+
+/// The filtered page's second statement: the full rows of the matched ids,
+/// from the view, in page order. An id evicted since the window statement is
+/// simply absent. The caller bounds `ids` (at most the page limit plus one).
+#[allow(dead_code)] // H03-1b runs it
+pub(super) fn fetch_statement(cap: usize, ids: &[i64]) -> Statement {
+    let marks: Vec<String> = (1..=ids.len()).map(|n| format!("?{n}")).collect();
+    Statement {
+        sql: format!(
+            "SELECT {columns}, {flag} FROM history_events h WHERE id IN ({marks}) \
+             ORDER BY ts_ms DESC, id DESC",
+            columns = event_columns(),
+            flag = possible_duplicate_sql(cap),
+            marks = marks.join(", ")
+        ),
+        params: ids.iter().map(|id| Param::Int(*id)).collect(),
+    }
 }
 
 /// One statement's rows into `chunk`.
