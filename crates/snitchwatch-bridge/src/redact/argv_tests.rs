@@ -155,6 +155,8 @@ fn shell_strings_with_full_option_parsing() {
     ]);
     // Later operands are scanned as plain words.
     must_hide(&[&["bash", "-c", "true", "x", "--password", "S3cret"]]);
+    // An unbalanced quote applies every row to the plain words; a balanced one does not.
+    must_hide(&[&["sh", "-c", "x -pS3cret 'oops"], &["sh", "-c", "x -pS3cret \"oops"]]);
     // No `c` means no command string: the first operand is a script.
     assert_eq!(
         out(&["bash", "script.sh", "-c"]),
@@ -236,6 +238,14 @@ fn separated_values_and_names() {
             "http.extraHeader=Authorization: Bearer S3cret",
             "fetch",
         ],
+        &["curl", "-ume:S3cret", "x"],
+        &["curl", "-Ume:S3cret", "x"],
+        &["curl", "--proxy-user=me:S3cret", "x"],
+        &["smbclient", "-Ume%S3cret"],
+        &["docker", "login", "-pS3cret"],
+        &["wget", "--password=S3cret", "x"],
+        &["sshpass", "-pS3cret", "x"],
+        &["openssl", "x", "-passout", "pass:S3cret"],
         &["app", "--clientSecret=S3cret"],
         &["app", "awsSecretAccessKey=S3cret"],
         &["app", "--access-tokens=S3cret"],
@@ -296,6 +306,15 @@ fn generic_dash_p_and_other_uncovered_shapes_survive() {
         &["scp", "-P", "22", "a", "h:b"],
         &["curl", "-u", "me", "https://x"],
         &["nc", "-p", "80", "h"],
+        &["redis-cli", "-p", "6379", "-h", "h"],
+        &["ldapsearch", "-p", "389", "-h", "h"],
+        &["sshpass", "-e", "ssh", "h"],
+        &["wget", "-p", "x"],
+        &["curl", "-p", "x", "-x", "proxy:80"],
+        &["docker", "login", "-u", "me", "registry"],
+        &["smbclient", "-L", "h", "-N"],
+        &["openssl", "s_client", "-connect", "h:443"],
+        &["bash", "-c", "x -pS3cret 'ok'"],
         &["echo", "hello", "world"],
         &["app", "--keyboard", "--passive", "--author", "me"],
         &["sudo", "-p", "prompt", "ls", "-p"],
@@ -492,4 +511,15 @@ fn a_stray_quote_in_one_element_does_not_swallow_the_others() {
         &["curl", "it's", "-u", "me:S3cret", "x"],
         &["app", "'", "--token=S3cret", "'"],
     ]);
+}
+
+#[test]
+fn empty_elements_are_kept_and_harmless() {
+    // `--password` with an empty last element once indexed past the text.
+    assert_eq!(out(&["--password", ""]), ["--password", ""]);
+    assert_eq!(out(&["", "", "--password"]), ["", "", "--password"]);
+    assert_eq!(out(&["--token", "", "x"]), ["--token", "", "x"]);
+    assert_eq!(out(&["sh", "-c", ""]), ["sh", "-c", ""]);
+    assert_eq!(out(&["curl", "-u", ""]), ["curl", "-u", ""]);
+    assert_eq!(out(&["mysql", "-p", ""]), ["mysql", "-p", ""]);
 }

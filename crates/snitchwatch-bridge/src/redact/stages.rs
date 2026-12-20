@@ -187,7 +187,8 @@ fn separated_flag(
     if name.starts_with('-') && name.len() > 2 && is_sensitive_name(name) {
         let value = &s.text[next.clone()];
         let b = s.bytes;
-        let hide_to = if matches!(b[next.start], b'\'' | b'"') {
+        // An empty argv element is an empty range, possibly at the very end.
+        let hide_to = if matches!(b.get(next.start), Some(b'\'' | b'"')) {
             // A quoted value is hidden whole, whatever follows its quote, and
             // through its closing quote even when the word split cut it short
             // (`["--password","blue moon"]` splits on the comma and the space).
