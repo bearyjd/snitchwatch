@@ -1,7 +1,7 @@
 # Snitchwatch roadmap
 
-The 2026-12-20 snapshot of merged work covers main through [`fa601b67`](https://github.com/bearyjd/snitchwatch/commit/fa601b67).
-The Connections section also tracks proposals outside that snapshot.
+The 2026-12-20 snapshot of merged work covers main through [`43b22051`](https://github.com/bearyjd/snitchwatch/commit/43b22051).
+The Connections section also covers IP research in the r17 source.
 See the [changelog](CHANGELOG.md) for published release history.
 
 ## Publication and deployment
