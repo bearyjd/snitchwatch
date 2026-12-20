@@ -262,10 +262,27 @@ same code. Each stage is a pure function, and stages run in order.
       "a", "password": "x"}'` body), so the element stays one word.
    The final output of every field also passes through `strip_display_hazards`,
    which by then has no whitespace to glue. `redact_text` has no argv: it first
-   runs the **header rule** (stage 8, first bullet) over the whole line, then
-   splits the rest on space and control whitespace **with quotes in mind**
-   (single and double quotes group, so `password='a b'` is one word for
-   stage 7), then applies step 1 to each word.
+   applies step 1 to the **whole line** (which keeps control whitespace, so it
+   cannot glue words, and lets a header name such as `Author\u200bization` be
+   seen by the next step; amended from "step 1 on each word" in issue #485
+   work), then runs the **header rule** (stage 8, first bullet) over the whole
+   line, then splits the rest on space and control whitespace **with quotes in
+   mind** (single and double quotes group, so `password='a b'` is one word for
+   stage 7).
+   - **Unbalanced and stray quotes (issue #485, M2).** The quote-aware split
+     never fails and never swallows the line: a quote that is never closed runs
+     to the end of the text and the split reports `balanced: false`. Because one
+     stray apostrophe (`couldn't auth token=S3cret`) or a pair of them
+     (`couldn't ... don't`) can also hide words inside a "balanced" quoted
+     span, `redact_text` and the shell-string splitter do not trust the
+     quote-aware split alone. Whenever the text holds a quote character they
+     run the stages (4, 5, 7, 8-rest, 9, 10 for `redact_text`; those plus 6 for
+     a shell string) over **both** the quote-aware words and a **plain split**
+     on space and control whitespace that ignores quotes. A value is hidden if
+     **either** pass hides it (the union of the redacted spans), so the result
+     over-redacts rather than misses. Inside a word, the `name=value` scanner
+     of stage 7 also starts at a quote or any whitespace, so `'password=a` and
+     a quoted `"host=h password=x"` are seen.
 3. **Unwrap and split commands.** This runs before the per-program table, so the
    table sees the real program.
    - *Wrappers.* When a word's basename is one of `sudo`, `doas`, `env`, `nice`,
@@ -274,7 +291,8 @@ same code. Each stage is a pure function, and stages run in order.
      skip its own options and their values (a fixed per-wrapper table, such as `sudo -u USER`, `nice -n N`, `timeout 5s`, `env -u NAME`,
      `stdbuf -oL`, `ionice -c3`, `taskset 0x3`, `runuser -u USER --`,
      `systemd-run --user`) and `NAME=value` words, and use the first remaining
-     word as the program. Wrappers may nest, to a depth of 4. Three of them
+     word as the program. Wrappers may nest, to a depth of 4 (see **Nesting
+     caps** below). Three of them
      carry a **command string** and not an argv, and that string goes through
      the shell-string rule below: `su -c STRING` and `runuser -c STRING`, `ssh
      HOST STRING…` (every word after the host, joined, and also as an argv),
@@ -295,10 +313,25 @@ same code. Each stage is a pure function, and stages run in order.
      contains whitespace (`watch 'curl -u me:S3cret x'`, `script -c 'mysql
      -pS3cret'`, whose `-c` takes a command string that no wrapper row names)
      is split into words **with quotes in mind** and **rescanned as an argv**
-     through stage 3 (it counts toward the nesting depth), as well as being
-     kept as one word for stages 4 to 9. The rescan applies only the rows it
-     finds, **never the every-row fallback** (so a JSON body with spaces is
-     not over-redacted by it).
+     through stage 3, as well as being kept as one word for stages 4 to 9. The
+     rescan has **its own depth counter** (**Nesting caps** below) and does not
+     consume the wrapper or shell budget. It applies only the rows it finds,
+     **never the every-row fallback** (so a JSON body with spaces is not
+     over-redacted by it).
+   - *Nesting caps (issue #485, M3).* Three counters, independent of each
+     other, each starting at its cap: **wrapper depth 4**, **shell-string depth
+     3** and **leftover-rescan depth 2**. Entering a wrapper spends only the
+     wrapper counter, entering a shell string only the shell counter, and
+     entering a leftover rescan only the rescan counter, so an ordinary
+     leftover element (`watch 'curl -u me:S3cret x'`, one rescan level) can
+     never reach a cap by itself, and a deep chain of one kind cannot starve the
+     others. The counters are the pure type `DepthBudget` (`enter_wrapper`,
+     `enter_shell`, `enter_rescan`, each returning the child budget or a
+     `CapHit` that names the scope that ran out). **Hitting a cap applies the
+     every-row stage 6 scan to the words of the over-deep string only**, never
+     to the whole argv: the string that would have been entered is scanned as
+     free text (stages 4, 5, 6 every row, 7, 8 and 9) and is not parsed any
+     deeper, and the surrounding levels carry on as normal.
    - *Shell strings.* The rule applies **wherever a word's basename is `sh`,
      `bash`, `dash`, `zsh`, `ksh` or `fish`**, not only for the program the
      wrapper list identified (`firejail bash -c '…'`, `podman exec c sh -c
@@ -317,10 +350,12 @@ same code. Each stage is a pure function, and stages run in order.
      splitter (single quotes, double quotes, `$'…'` and backslash; no
      expansion). **`;`, `|`, `&`, `&&`, `||`, a newline, `(`, `)`, `$(` and a
      backtick are command separators**, and each separated command is **one
-     argv**, run through stage 3 again (depth at most 3) and then stages 4 to 9.
-     Join the results back. If the splitter fails (an unbalanced quote), scan
-     the whole string as free text with **stages 4, 5, 6 (every row, to every
-     word), 7, 8 and 9**.
+     argv**, run through stage 3 again (shell-string depth at most 3) and then
+     stages 4 to 9. Join the results back. If the splitter fails (an unbalanced
+     quote), the quote-aware words that closed before the open quote are
+     processed as above **and** the whole string is also split plainly and
+     scanned as free text with **stages 4, 5, 6 (every row, to every word), 7,
+     8 and 9**; the union of both results is hidden (the M2 rule of stage 2).
 4. **URL credentials.** Replace the userinfo in `scheme://user[:pass]@host`
    with `[redacted]@`. Replace the values of query parameters whose names are
    sensitive (rules below) with `[redacted]`.
@@ -460,7 +495,14 @@ on `_`, `-`, `.` and camelCase boundaries (`awsSecretAccessKey` gives `aws`,
   splits the line with quotes in mind (stage 2's rule for strings), and runs
   **stages 4, 5, 7, 8 (the rest), 9 and 10** on the words. Stage 6 is not run,
   because there is no program; stage 3 is not run either, because a log line is
-  not a command. It never reads the environment or the filesystem. A URL with
+  not a command. Both the quote-aware and the plain split are used (stage 2,
+  M2). The `"name": value` scanner of stage 8 runs over the whole line, not per
+  word, because a JSON object with spaces is several words. Control whitespace
+  characters in the result become one space each, and the result is capped at
+  the 8192-character total bound with `…`. A stage error makes `redact_text`
+  return the fixed `[redacted: redaction failed]` (its fallible twin,
+  `try_redact_text`, returns the error). It never reads the environment or the
+  filesystem. A URL with
   credentials in a log line is therefore redacted by stage 4, a `token=…` by
   stage 7, and a hex or JWT token by stage 9. It does **not** hide hosts, IP
   addresses or non-home paths, and O04 says so.
@@ -670,6 +712,20 @@ Other outcomes carry no `details`:
    - hex runs of 32 or more characters, and a token that straddles the 16 KiB
      cut.
 
+   **Unbalanced quotes (issue #485, M2).** `couldn't auth ghp_<36 chars>` and
+   `couldn't auth token=S3cret` hide the token and the value; a stray `"`
+   before `https://me:S3cretURL@h/` hides the userinfo; two stray apostrophes
+   around `--password hunter2` (`don't use --password hunter2 it's`) still hide
+   `hunter2`; and `'password=a` hides `a`. A realistic leak that both splits
+   miss goes in `KNOWN_MISSES` (`couldn't parse 'password=a b'`: the `b`).
+
+   **Nesting caps (issue #485, M3).** `DepthBudget` unit tests: the 4th wrapper
+   is accepted and the 5th is `CapHit` for the wrapper scope; the 3rd shell
+   string is accepted and the 4th is `CapHit` for the shell scope; the 2nd
+   rescan is accepted and the 3rd is `CapHit` for the rescan scope; spending
+   any one scope never changes the other two; the `Copy` parent keeps its
+   counters when a child is entered.
+
    **`redact_text`.** Its own table: a line with `https://user:S3cretURL@host/x`,
    `token=S3cret`, a JWT, a 32-hex run and `/home/other/x` (credentials, the
    token and the other user's home are hidden); and a line with a host, an IP
@@ -772,6 +828,7 @@ Other outcomes carry no `details`:
 
 | PR | Scope | Files | Conflict hotspots |
 |---|---|---|---|
+| C06-1a / C06-1b | **Split in two (issue #485).** **1a**: `redact_text`, the leaf rules (stages 1, 2 step 1, 4, 5, 7, 8, 9, 10), the quote-aware splitter with the M2 union, the output types and the `DepthBudget` type (M3), plan `2026-12-19-c06-1a-redactor-core.md`. **1b**: `redact_argv`, the stage 3 splitter that consumes `DepthBudget`, the stage 6 table and the argv corpus. The row below is the combined scope |
 | C06-1 | Redactor only: pure module with **two entry points**, `redact_argv(argv, owner_home)` and `redact_text(line, owner_home)` (O04 uses the second; `owner_home: Option<&str>` is a parameter), corpus with the shape, separator, `redact_text` and known-miss tables, property and fuzz tests. No wiring | new `crates/snitchwatch-bridge/src/redact.rs`, `redact_tests.rs`; `lib.rs` (one `pub mod`) | `lib.rs` module list (trivial) |
 | C06-2 | Intake, store, setting file, wire, capability, protocol tests | `translator/connection.rs`; `grpc_server.rs` (around `:370`, `:463`); `cache/connections.rs` (eviction hook); new `process_details/{mod,store,settings}.rs`; **`cache/rules_sync.rs` (`:349-392`: the non-awaiting home lookup, sharing the batch loop with `learn_account_names`)**; new `ws_messages/process_details_wire.rs`; `ws_messages.rs` (client/server enums, decode routing, fixed-string `Debug` arms at `:807-866`); `ws_server.rs` (uid stamping in `stamp_sender`, reply stamping in `stamp_reply`); **`accounts.rs` (the cached home directory and the `AccountLookup` type change, `:21`, `:70-74`, `:149`, `:255`) with its callers and fakes: `grpc_server.rs:130,197`, `bridge-cli/src/running.rs:105`, `bridge-cli/src/lib.rs:203,284`, `curated/manager_resolver.rs:143`, and the test fakes in `accounts/tests.rs`, `cache/rules_accounts_tests.rs`, `grpc_server/tests/daemon_redial.rs`, `grpc_server/tests/rules_snapshot.rs`, `curated/manager_resolver_tests.rs`**; `crates/snitchwatch-bridge-cli/src/lib.rs` (route the new messages in the `try_route` chain); `bridge_capabilities.rs` and its pinned list test (`:125-145`); new `tests/bridge_protocol_test/process_details.rs` | `ws_messages.rs` enums and `bridge_capabilities.rs` are touched by P07, H03 and O04 too. Land them one after another and rebase. `grpc_server.rs` is shared with any history capture work |
 | C06-3 | GUI: inspector section, settings switch, consent sheet, demo data | `qml/InspectorPanel.qml`; new `qml/ProcessDetailsSection.qml`; `src/bridge_dispatch*`; a small controller; settings page QML; `src/demo.rs` | `InspectorPanel.qml` (recent C04/D01 work); `bridge_dispatch` |

@@ -32,6 +32,7 @@ pub mod notice;
 pub mod pause_answers;
 pub mod profiles;
 pub mod prompt_slot;
+pub mod redact;
 pub mod rule_io;
 pub mod rule_name;
 pub mod rule_policy;
