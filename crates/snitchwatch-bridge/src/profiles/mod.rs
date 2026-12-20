@@ -560,6 +560,8 @@ fn refusal_text(problems: &[RuleProblem]) -> String {
 pub mod test_helpers;
 
 #[cfg(test)]
+mod audit_writer_gates;
+#[cfg(test)]
 mod lock_order_tests;
 #[cfg(test)]
 mod tests;

@@ -1,1 +1,745 @@
-//! stub
+//! The audit writer: one task that owns the ring and the file (P07-1c; spec
+//! `2026-12-19-p07-profile-transition-audit-log.md`, "Write path").
+//!
+//! Producers hold an [`AuditHandle`]. A record is offered with `try_reserve`
+//! on a bounded channel (32) and is dropped, and counted, when it is full.
+//! Clear and network recording on go on a separate priority channel (4) and
+//! are answered `Busy` when it is full; network recording **off** never is: it
+//! raises `off_epoch` and wakes the writer, which checks `off_epoch` before
+//! every other source. Page reads have their own channel (8).
+//!
+//! Every producer operation is one critical section under the handle's std
+//! mutex (never held across an `await` or I/O): it draws the epoch and the
+//! seq, and flips the network mirror only after the command was accepted. The
+//! epoch lives in memory only (a seq-to-epoch map here, never in the file or
+//! in [`Record`]).
+//!
+//! The writer is the authority on `network`: a record keeps it only when
+//! recording is on **and** its epoch is at least `on_epoch`. A Clear raises
+//! `drop_floor`, discarding records built before it and keeping those built
+//! after. A disable strips `network` from everything and deletes nothing.
+//! An enable older than the last applied disable is a no-op (issue #485 H).
+//! All file I/O runs in `spawn_blocking`. Logs name only error kinds.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, oneshot, watch, Notify};
+use tokio::task::JoinHandle;
+use tracing::error;
+
+use crate::profiles::audit::{AuditStore, Kind, NetworkIds, Page, Record, Trigger};
+
+pub const RECORD_CHANNEL: usize = 32;
+pub const PRIORITY_CHANNEL: usize = 4;
+pub const READ_CHANNEL: usize = 8;
+/// Disable waiters kept at once, whatever the number of connections.
+pub const MAX_DISABLE_WAITERS: usize = 16;
+
+pub const CLEAR_FAILED_REASON: &str = "the saved profile history couldn't be cleared";
+pub const ERASE_FAILED_REASON: &str = "the saved network names couldn't be erased";
+
+/// Wall-clock milliseconds; injectable so tests need no real time.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+pub fn system_clock() -> Clock {
+    Arc::new(|| chrono::Utc::now().timestamp_millis())
+}
+
+/// The outcome of a Clear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearAnswer {
+    pub cleared: bool,
+    pub reason: Option<&'static str>,
+}
+
+/// The network recording setting after a command. `erased` is `Some` after a
+/// disable and `None` after an enable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworksAnswer {
+    pub settings: NetworkIds,
+    pub erased: Option<bool>,
+    pub reason: Option<&'static str>,
+}
+
+/// A page of the log with the state the reply reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageReply {
+    pub page: Page,
+    pub persistent: bool,
+    pub reason: Option<&'static str>,
+    pub dropped_since_load: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offered {
+    Queued,
+    /// The record channel was full; the record is counted and dropped.
+    Dropped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The channel is full; nothing was changed.
+    Busy,
+    Gone,
+}
+
+/// The writer task has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriterGone;
+
+/// An answer on its way: await it under the caller's own timeout.
+pub enum Pending<T> {
+    One(oneshot::Receiver<T>),
+    Shared(watch::Receiver<Option<T>>),
+}
+
+impl<T: Clone> Pending<T> {
+    pub async fn wait(self) -> Result<T, WriterGone> {
+        match self {
+            Self::One(rx) => rx.await.map_err(|_| WriterGone),
+            Self::Shared(mut rx) => {
+                let seen = rx.wait_for(Option::is_some).await.map_err(|_| WriterGone)?;
+                seen.clone().ok_or(WriterGone)
+            }
+        }
+    }
+
+    /// The answer if it has already arrived.
+    pub fn try_get(&mut self) -> Option<T> {
+        match self {
+            Self::One(rx) => rx.try_recv().ok(),
+            Self::Shared(rx) => rx.borrow().clone(),
+        }
+    }
+}
+
+struct Queued {
+    epoch: u64,
+    record: Record,
+}
+
+enum Command {
+    Clear {
+        epoch: u64,
+        record: Record,
+        reply: oneshot::Sender<ClearAnswer>,
+    },
+    Enable {
+        epoch: u64,
+        consent_text_id: String,
+        accepted_ms: i64,
+        uid: Option<u32>,
+        reply: oneshot::Sender<NetworksAnswer>,
+    },
+}
+
+struct ReadRequest {
+    before_seq: Option<u64>,
+    limit: usize,
+    reply: oneshot::Sender<PageReply>,
+}
+
+struct Waiter {
+    epoch: u64,
+    uid: Option<u32>,
+    tx: watch::Sender<Option<NetworksAnswer>>,
+}
+
+fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What producers and the writer share.
+pub(crate) struct Shared {
+    producer: StdMutex<()>,
+    epoch: AtomicU64,
+    next_seq: AtomicU64,
+    off_epoch: AtomicU64,
+    off_wake: Notify,
+    mirror: AtomicBool,
+    dropped_pending: AtomicU64,
+    dropped_since_load: AtomicU64,
+    waiters: StdMutex<Vec<Waiter>>,
+}
+
+impl Shared {
+    pub(crate) fn new(next_seq: u64, mirror: bool) -> Self {
+        Self {
+            producer: StdMutex::new(()),
+            epoch: AtomicU64::new(0),
+            next_seq: AtomicU64::new(next_seq.max(1)),
+            off_epoch: AtomicU64::new(0),
+            off_wake: Notify::new(),
+            mirror: AtomicBool::new(mirror),
+            dropped_pending: AtomicU64::new(0),
+            dropped_since_load: AtomicU64::new(0),
+            waiters: StdMutex::new(Vec::new()),
+        }
+    }
+
+    /// Registers a disable. A full list coalesces onto its newest entry,
+    /// which then answers once `epoch` is applied.
+    pub(crate) fn register_waiter(&self, epoch: u64, uid: Option<u32>) -> Pending<NetworksAnswer> {
+        let mut waiters = lock(&self.waiters);
+        if waiters.len() >= MAX_DISABLE_WAITERS {
+            if let Some(newest) = waiters.last_mut() {
+                newest.epoch = epoch;
+                newest.uid = uid;
+                return Pending::Shared(newest.tx.subscribe());
+            }
+        }
+        let (tx, rx) = watch::channel(None);
+        waiters.push(Waiter { epoch, uid, tx });
+        Pending::Shared(rx)
+    }
+
+    pub(crate) fn waiter_count(&self) -> usize {
+        lock(&self.waiters).len()
+    }
+
+    /// The uid of the newest waiter the application of `applied` answers.
+    fn newest_uid_up_to(&self, applied: u64) -> Option<u32> {
+        let waiters = lock(&self.waiters);
+        waiters
+            .iter()
+            .rfind(|w| w.epoch <= applied)
+            .and_then(|w| w.uid)
+    }
+
+    /// Answers the waiters whose own epoch is at most `applied`; later ones
+    /// stay queued for the next application.
+    pub(crate) fn answer_waiters(&self, applied: u64, answer: &NetworksAnswer) {
+        let mut waiters = lock(&self.waiters);
+        let (done, later): (Vec<_>, Vec<_>) = waiters.drain(..).partition(|w| w.epoch <= applied);
+        *waiters = later;
+        drop(waiters);
+        for waiter in done {
+            waiter.tx.send_replace(Some(answer.clone()));
+        }
+    }
+}
+
+/// The producer side of the writer. Cheap to clone.
+#[derive(Clone)]
+pub struct AuditHandle {
+    shared: Arc<Shared>,
+    clock: Clock,
+    records: mpsc::Sender<Queued>,
+    priority: mpsc::Sender<Command>,
+    reads: mpsc::Sender<ReadRequest>,
+}
+
+pub(crate) struct Receivers {
+    records: mpsc::Receiver<Queued>,
+    priority: mpsc::Receiver<Command>,
+    reads: mpsc::Receiver<ReadRequest>,
+}
+
+fn refused<T>(e: TrySendError<T>) -> Refused {
+    match e {
+        TrySendError::Full(_) => Refused::Busy,
+        TrySendError::Closed(_) => Refused::Gone,
+    }
+}
+
+impl AuditHandle {
+    /// Offers `record` (its `seq` and `droppedBefore` are set here). Never
+    /// waits.
+    pub fn record(&self, mut record: Record) -> Result<Offered, WriterGone> {
+        let shared = &self.shared;
+        let _producer = lock(&shared.producer);
+        let permit = match self.records.try_reserve() {
+            Ok(permit) => permit,
+            Err(TrySendError::Full(())) => {
+                shared.dropped_pending.fetch_add(1, Ordering::SeqCst);
+                shared.dropped_since_load.fetch_add(1, Ordering::SeqCst);
+                return Ok(Offered::Dropped);
+            }
+            Err(TrySendError::Closed(())) => return Err(WriterGone),
+        };
+        record.seq = shared.next_seq.fetch_add(1, Ordering::SeqCst);
+        if !shared.mirror.load(Ordering::SeqCst) {
+            record.network = None;
+        }
+        let carried = shared.dropped_pending.load(Ordering::SeqCst);
+        record.dropped_before = (carried > 0).then_some(carried);
+        permit.send(Queued {
+            epoch: shared.epoch.load(Ordering::SeqCst),
+            record,
+        });
+        // Reset only once the record that carries the count is queued.
+        shared.dropped_pending.fetch_sub(carried, Ordering::SeqCst);
+        Ok(Offered::Queued)
+    }
+
+    /// Clears the log. `Busy` (nothing changed) when the priority channel is
+    /// full.
+    pub fn clear(&self, uid: Option<u32>) -> Result<Pending<ClearAnswer>, Refused> {
+        let shared = &self.shared;
+        let _producer = lock(&shared.producer);
+        let permit = self.priority.try_reserve().map_err(refused)?;
+        let epoch = shared.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let record = Record {
+            seq: shared.next_seq.fetch_add(1, Ordering::SeqCst),
+            at_ms: (self.clock)(),
+            kind: Kind::Cleared,
+            from: None,
+            to: None,
+            trigger: Trigger::Manual,
+            network: None,
+            actor_uid: uid,
+            enforcement: None,
+            dropped_before: None,
+        };
+        let (reply, rx) = oneshot::channel();
+        permit.send(Command::Clear {
+            epoch,
+            record,
+            reply,
+        });
+        Ok(Pending::One(rx))
+    }
+
+    /// Turns network recording on. `Busy` (epoch, seq and mirror untouched)
+    /// when the priority channel is full; the mirror flips after the command
+    /// is queued.
+    pub fn enable_networks(
+        &self,
+        uid: Option<u32>,
+        consent_text_id: &str,
+    ) -> Result<Pending<NetworksAnswer>, Refused> {
+        let shared = &self.shared;
+        let _producer = lock(&shared.producer);
+        let permit = self.priority.try_reserve().map_err(refused)?;
+        let epoch = shared.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let (reply, rx) = oneshot::channel();
+        permit.send(Command::Enable {
+            epoch,
+            consent_text_id: consent_text_id.to_string(),
+            accepted_ms: (self.clock)(),
+            uid,
+            reply,
+        });
+        shared.mirror.store(true, Ordering::SeqCst);
+        Ok(Pending::One(rx))
+    }
+
+    /// Turns network recording off and erases the stored ids. Never refused
+    /// for room.
+    pub fn disable_networks(
+        &self,
+        uid: Option<u32>,
+    ) -> Result<Pending<NetworksAnswer>, WriterGone> {
+        let shared = &self.shared;
+        let _producer = lock(&shared.producer);
+        if self.records.is_closed() {
+            return Err(WriterGone);
+        }
+        let epoch = shared.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        shared.off_epoch.fetch_max(epoch, Ordering::SeqCst);
+        let pending = shared.register_waiter(epoch, uid);
+        shared.mirror.store(false, Ordering::SeqCst);
+        shared.off_wake.notify_one();
+        Ok(pending)
+    }
+
+    /// Asks for a page. `Busy` when the read channel is full.
+    pub fn read(
+        &self,
+        before_seq: Option<u64>,
+        limit: usize,
+    ) -> Result<Pending<PageReply>, Refused> {
+        let permit = self.reads.try_reserve().map_err(refused)?;
+        let (reply, rx) = oneshot::channel();
+        permit.send(ReadRequest {
+            before_seq,
+            limit,
+            reply,
+        });
+        Ok(Pending::One(rx))
+    }
+
+    /// Records dropped for a full channel since the bridge started.
+    pub fn dropped_since_load(&self) -> u64 {
+        self.shared.dropped_since_load.load(Ordering::SeqCst)
+    }
+
+    /// The producers' copy of "network ids are on" (an optimisation only).
+    pub fn network_mirror(&self) -> bool {
+        self.shared.mirror.load(Ordering::SeqCst)
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.shared.epoch.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+}
+
+/// Starts the writer over `store`. The task ends when every handle is gone.
+pub fn spawn(store: AuditStore, clock: Clock) -> (AuditHandle, JoinHandle<()>) {
+    let (handle, writer, receivers) = build(store, clock);
+    (handle, tokio::spawn(writer.run(receivers)))
+}
+
+pub(crate) fn build(store: AuditStore, clock: Clock) -> (AuditHandle, Writer, Receivers) {
+    let shared = Arc::new(Shared::new(
+        store.ring().next_seq(),
+        store.ring().network_ids().enabled,
+    ));
+    let (records, records_rx) = mpsc::channel(RECORD_CHANNEL);
+    let (priority, priority_rx) = mpsc::channel(PRIORITY_CHANNEL);
+    let (reads, reads_rx) = mpsc::channel(READ_CHANNEL);
+    let handle = AuditHandle {
+        shared: shared.clone(),
+        clock: clock.clone(),
+        records,
+        priority,
+        reads,
+    };
+    let receivers = Receivers {
+        records: records_rx,
+        priority: priority_rx,
+        reads: reads_rx,
+    };
+    (handle, Writer::new(store, shared, clock), receivers)
+}
+
+pub(crate) struct Writer {
+    store: AuditStore,
+    shared: Arc<Shared>,
+    clock: Clock,
+    /// Records read from the channel and not yet in the ring.
+    pending: Vec<Queued>,
+    /// The epoch of each record in the ring (absent: loaded from the file, 0).
+    epochs: HashMap<u64, u64>,
+    drop_floor: u64,
+    on_epoch: u64,
+    applied_off_epoch: u64,
+    dead: bool,
+    #[cfg(test)]
+    pub(crate) gates: super::audit_writer_gates::Gates,
+}
+
+impl Writer {
+    pub(crate) fn new(store: AuditStore, shared: Arc<Shared>, clock: Clock) -> Self {
+        Self {
+            store,
+            shared,
+            clock,
+            pending: Vec::new(),
+            epochs: HashMap::new(),
+            drop_floor: 0,
+            on_epoch: 0,
+            applied_off_epoch: 0,
+            dead: false,
+            #[cfg(test)]
+            gates: Default::default(),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    fn keeps_network(&self, epoch: u64) -> bool {
+        self.store.ring().network_ids().enabled && epoch >= self.on_epoch
+    }
+
+    /// Moves the records read so far into the ring: those below the drop
+    /// floor are dropped, `network` goes unless the keep rule holds.
+    pub(crate) fn merge_pending(&mut self) {
+        let now = self.now();
+        for Queued { epoch, mut record } in std::mem::take(&mut self.pending) {
+            if epoch < self.drop_floor {
+                continue;
+            }
+            if !self.keeps_network(epoch) {
+                record.network = None;
+            }
+            let seq = record.seq;
+            if self.store.ring_mut().insert_by_seq(record, now) {
+                self.epochs.insert(seq, epoch);
+            }
+        }
+        let live: HashSet<u64> = self.store.ring().records().iter().map(|r| r.seq).collect();
+        self.epochs.retain(|seq, _| live.contains(seq));
+    }
+
+    /// Clear at epoch `epoch`: raises the floor (never lowers it), keeps the
+    /// records built at or after it, inserts the `cleared` record by seq.
+    pub(crate) fn apply_clear(&mut self, epoch: u64, record: Record) {
+        self.drop_floor = self.drop_floor.max(epoch);
+        let floor = self.drop_floor;
+        self.pending.retain(|q| q.epoch >= floor);
+        let epochs = &self.epochs;
+        self.store
+            .ring_mut()
+            .retain(|r| epochs.get(&r.seq).copied().unwrap_or(0) >= floor);
+        self.merge_pending();
+        if epoch >= floor {
+            let (seq, now) = (record.seq, self.now());
+            if self.store.ring_mut().insert_by_seq(record, now) {
+                self.epochs.insert(seq, epoch);
+            }
+        }
+        self.shared.dropped_pending.store(0, Ordering::SeqCst);
+        self.shared.dropped_since_load.store(0, Ordering::SeqCst);
+    }
+
+    /// Network recording off, applied up to `applied`: nothing is deleted
+    /// except, on a file that could not be read, what that file held.
+    pub(crate) fn apply_disable(&mut self, applied: u64, uid: Option<u32>) {
+        self.applied_off_epoch = self.applied_off_epoch.max(applied);
+        let mut ids = self.store.ring().network_ids().clone();
+        ids.enabled = false;
+        self.store.ring_mut().set_network_ids(ids);
+        self.store.ring_mut().strip_network_all();
+        for queued in &mut self.pending {
+            queued.record.network = None;
+        }
+        if self.store.read_blocked() {
+            let seq = self.shared.next_seq.fetch_add(1, Ordering::SeqCst);
+            let now = self.now();
+            let record = Record {
+                seq,
+                at_ms: now,
+                kind: Kind::Cleared,
+                from: None,
+                to: None,
+                trigger: Trigger::Manual,
+                network: None,
+                actor_uid: uid,
+                enforcement: None,
+                dropped_before: None,
+            };
+            if self.store.ring_mut().insert_by_seq(record, now) {
+                self.epochs.insert(seq, applied);
+            }
+        }
+        self.merge_pending();
+    }
+
+    /// Network recording on at `epoch`. `changed` is false for the no-op of
+    /// an enable older than an applied disable.
+    pub(crate) fn apply_enable(
+        &mut self,
+        epoch: u64,
+        consent_text_id: String,
+        accepted_ms: i64,
+        uid: Option<u32>,
+    ) -> (NetworksAnswer, bool) {
+        let changed = epoch >= self.applied_off_epoch;
+        if changed {
+            self.store.ring_mut().set_network_ids(NetworkIds {
+                enabled: true,
+                consent_text_id: Some(consent_text_id),
+                accepted_ms: Some(accepted_ms),
+                accepted_by_uid: uid,
+            });
+            self.on_epoch = self.on_epoch.max(epoch);
+        }
+        let answer = NetworksAnswer {
+            settings: self.store.ring().network_ids().clone(),
+            erased: None,
+            reason: None,
+        };
+        (answer, changed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drop_floor(&self) -> u64 {
+        self.drop_floor
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_pending(&mut self, epoch: u64, record: Record) {
+        self.pending.push(Queued { epoch, record });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> &AuditStore {
+        &self.store
+    }
+
+    /// Runs `work` on the store in `spawn_blocking`.
+    async fn blocking<R: Default + Send + 'static>(
+        &mut self,
+        work: impl FnOnce(&mut AuditStore, i64) -> R + Send + 'static,
+    ) -> R {
+        let mut store = std::mem::replace(&mut self.store, AuditStore::in_memory());
+        let now = self.now();
+        #[cfg(test)]
+        let gate = self.gates.in_write.clone();
+        let joined = tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.pass_blocking();
+            }
+            let out = work(&mut store, now);
+            (store, out)
+        })
+        .await;
+        match joined {
+            Ok((store, out)) => {
+                self.store = store;
+                out
+            }
+            Err(_) => {
+                error!("the profile history writer's file task failed; stopping it");
+                self.dead = true;
+                R::default()
+            }
+        }
+    }
+
+    async fn save(&mut self) {
+        self.blocking(|store, now| store.save(now)).await;
+    }
+
+    async fn save_replacing(&mut self) -> bool {
+        self.blocking(|store, now| store.save_replacing(now).is_ok())
+            .await
+    }
+
+    /// Applies a disable that is due: reads `off_epoch` first, strips and
+    /// writes, then answers the waiters that value covers.
+    async fn apply_off_if_due(&mut self) {
+        let applied = self.shared.off_epoch.load(Ordering::SeqCst);
+        if applied <= self.applied_off_epoch {
+            return;
+        }
+        let uid = self.shared.newest_uid_up_to(applied);
+        self.apply_disable(applied, uid);
+        let erased = self.save_replacing().await;
+        let answer = NetworksAnswer {
+            settings: self.store.ring().network_ids().clone(),
+            erased: Some(erased),
+            reason: (!erased).then_some(ERASE_FAILED_REASON),
+        };
+        self.shared.answer_waiters(applied, &answer);
+    }
+
+    async fn command(&mut self, command: Command) {
+        #[cfg(test)]
+        if let Some(gate) = self.gates.before_command.clone() {
+            gate.pass().await;
+        }
+        // A level check, not a wake-up: a disable registered while this
+        // command was in hand must be applied before it.
+        self.apply_off_if_due().await;
+        match command {
+            Command::Clear {
+                epoch,
+                record,
+                reply,
+            } => {
+                self.apply_clear(epoch, record);
+                let cleared = self.save_replacing().await;
+                let _ = reply.send(ClearAnswer {
+                    cleared,
+                    reason: (!cleared).then_some(CLEAR_FAILED_REASON),
+                });
+            }
+            Command::Enable {
+                epoch,
+                consent_text_id,
+                accepted_ms,
+                uid,
+                reply,
+            } => {
+                let (answer, changed) = self.apply_enable(epoch, consent_text_id, accepted_ms, uid);
+                if changed {
+                    self.merge_pending();
+                    self.save().await;
+                }
+                let _ = reply.send(answer);
+            }
+        }
+    }
+
+    /// Merges what has been read and writes once.
+    async fn flush(&mut self) {
+        self.apply_off_if_due().await;
+        if !self.pending.is_empty() {
+            self.merge_pending();
+            self.save().await;
+        }
+    }
+
+    /// `first` was just read: coalesce the queue, apply what is due and
+    /// queued as commands (so a record built after one sees it), then write.
+    async fn take_records(&mut self, first: Queued, receivers: &mut Receivers) {
+        self.pending.push(first);
+        #[cfg(test)]
+        if let Some(gate) = self.gates.after_record.clone() {
+            gate.pass().await;
+        }
+        while let Ok(queued) = receivers.records.try_recv() {
+            self.pending.push(queued);
+        }
+        self.apply_off_if_due().await;
+        while let Ok(command) = receivers.priority.try_recv() {
+            self.command(command).await;
+        }
+        self.flush().await;
+    }
+
+    fn serve(&self, request: ReadRequest) {
+        let page = self.store.ring().page(request.before_seq, request.limit);
+        let _ = request.reply.send(PageReply {
+            page,
+            persistent: self.store.persistent(),
+            reason: self.store.reason(),
+            dropped_since_load: self.shared.dropped_since_load.load(Ordering::SeqCst),
+        });
+    }
+
+    pub(crate) async fn run(mut self, mut receivers: Receivers) {
+        let shared = self.shared.clone();
+        loop {
+            #[cfg(test)]
+            if let Some(gate) = self.gates.top.clone() {
+                gate.pass().await;
+            }
+            if self.dead {
+                break;
+            }
+            self.apply_off_if_due().await;
+            tokio::select! {
+                biased;
+                () = shared.off_wake.notified() => {}
+                command = receivers.priority.recv() => match command {
+                    Some(command) => self.command(command).await,
+                    None => break,
+                },
+                queued = receivers.records.recv() => match queued {
+                    Some(queued) => self.take_records(queued, &mut receivers).await,
+                    None => break,
+                },
+                request = receivers.reads.recv() => match request {
+                    Some(request) => self.serve(request),
+                    None => break,
+                },
+            }
+        }
+        self.flush().await;
+        lock(&shared.waiters).clear();
+    }
+}
+
+#[cfg(test)]
+#[path = "audit_writer_tests.rs"]
+mod tests;
+#[cfg(test)]
+#[path = "audit_writer_task_tests.rs"]
+mod task_tests;
