@@ -240,10 +240,10 @@ is two statements:
   not accepted and ignored. It falls out of the types: `HistoryCursor` is `Copy`
   and `deny_unknown_fields` (`history_wire.rs:11-17`) and **keeps today's three
   fields**. H03-2 adds a separate `QueryCursor { generation, tsMs, id,
-  filterDigest? }` used by `RequestDto::Query` and by the page's `nextCursor`,
+  filterDigest? }` used by `RequestDto::Query` and by the page's `next_cursor`,
   so Evidence refuses the extra field without new code. The GUI builds the
   Evidence cursor from the event row's own key, never from a page's
-  `nextCursor`.
+  `next_cursor`.
 
 **Cut rules for filtered queries:**
 

@@ -49,7 +49,6 @@ mod reader_coverage_tests;
 mod reader_cut_tests;
 #[cfg(test)]
 mod reader_evidence_tests;
-#[allow(dead_code)] // H03-2 builds a Scope from the wire
 mod reader_filter;
 #[cfg(test)]
 mod reader_filter_sql_tests;
@@ -88,6 +87,7 @@ pub mod reader_registry;
 mod reader_registry_guard_tests;
 #[cfg(test)]
 mod reader_repair_tests;
+pub mod reader_scope;
 #[cfg(test)]
 mod reader_settings_tests;
 mod reader_size;

@@ -705,9 +705,8 @@ pub fn read_page(request: &Request, ctx: &Context<'_>) -> Outcome {
     read_scoped(request, None, ctx)
 }
 
-/// [`read_page`] with a filter and a time range (H03-1b). Nothing outside the
-/// tests calls it before the wire does (H03-2).
-#[allow(dead_code)]
+/// [`read_page`] with a filter and a time range (H03-1b); the wire reaches it
+/// through [`super::reader_scope`] (H03-2).
 pub(super) fn read_page_scoped(request: &Request, scoped: Scoped, ctx: &Context<'_>) -> Outcome {
     read_scoped(request, Some(scoped), ctx)
 }

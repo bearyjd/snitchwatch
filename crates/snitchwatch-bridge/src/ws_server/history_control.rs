@@ -9,7 +9,8 @@ use crate::history::reader;
 use crate::history::reader_registry::{
     CancelToken, ConnectionReads, RESPONSE_SLOTS, ResponseSlot, ResponseSlots, SEND_DEADLINE,
 };
-use crate::ws_messages::{HistoryCursor, HistoryOutcome};
+use crate::history::reader_scope;
+use crate::ws_messages::{HistoryCursor, HistoryOutcome, QueryCursor};
 
 use crate::history::control::Refused;
 use crate::history::control_preview::Preview;
@@ -134,8 +135,17 @@ enum Api {
 }
 
 enum Read {
-    Page(Option<HistoryCursor>, Option<usize>),
+    Page(Box<PageQuery>),
     Evidence(HistoryCursor),
+}
+
+/// A `historyQuery`: the filter and range are the client's, unchecked until
+/// the reader context gives the clock.
+struct PageQuery {
+    cursor: Option<QueryCursor>,
+    limit: Option<usize>,
+    filter: Option<reader_scope::Filter>,
+    range: Option<reader_scope::Range>,
 }
 
 struct QueryDelivery {
@@ -155,9 +165,16 @@ impl Request {
                 request_id,
                 cursor,
                 limit,
+                filter,
+                range,
             } => (
                 request_id,
-                Command::Api(Api::Read(Read::Page(*cursor, *limit))),
+                Command::Api(Api::Read(Read::Page(Box::new(PageQuery {
+                    cursor: cursor.clone(),
+                    limit: *limit,
+                    filter: filter.clone(),
+                    range: *range,
+                })))),
             ),
             ClientMessage::HistoryEvidence { request_id, event } => {
                 (request_id, Command::Api(Api::Read(Read::Evidence(*event))))
@@ -490,15 +507,46 @@ fn run_read(
         expires,
     };
     let outcome = owner.with_reader_context(&pending.cancel, |ctx| match read {
-        Read::Page(cursor, limit) => {
+        Read::Page(query) => {
+            let PageQuery {
+                cursor,
+                limit,
+                filter,
+                range,
+            } = *query;
+            let (cursor, carried) = cursor.map_or((None, None), |c| {
+                let (cursor, digest) = c.into_parts();
+                (Some(cursor), digest)
+            });
             let request = reader::Request {
-                cursor: cursor.map(Into::into),
+                cursor,
                 limit: limit.unwrap_or(100),
             };
-            match reader::read_page(&request, ctx) {
-                reader::Outcome::Page(page) => crate::ws_messages::history_wire::page_value(*page)
-                    .map(|page| HistoryOutcome::Page { page })
-                    .map_err(|_| HistoryOutcome::Unavailable),
+            // No filter, range or digest: the read is today's, untouched.
+            let scope = if filter.is_none() && range.is_none() && carried.is_none() {
+                None
+            } else {
+                match reader_scope::ReadScope::new(
+                    filter.unwrap_or_default(),
+                    range,
+                    carried,
+                    ctx.now_ms,
+                ) {
+                    Ok(scope) => Some(scope),
+                    Err(reader_scope::Refused) => return Err(HistoryOutcome::InvalidRequest),
+                }
+            };
+            let digest = scope.as_ref().and_then(reader_scope::ReadScope::digest);
+            let outcome = match scope {
+                Some(scope) => reader_scope::read_page_filtered(&request, scope, ctx),
+                None => reader::read_page(&request, ctx),
+            };
+            match outcome {
+                reader::Outcome::Page(page) => {
+                    crate::ws_messages::history_wire::page_value(*page, digest)
+                        .map(|page| HistoryOutcome::Page { page })
+                        .map_err(|_| HistoryOutcome::Unavailable)
+                }
                 other => Err(read_failure(other)),
             }
         }

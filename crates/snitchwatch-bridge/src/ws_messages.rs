@@ -34,7 +34,7 @@ pub use diagnostic_wire::{
 pub use history_control_wire::{HistoryControlOutcome, HistoryControlToken};
 pub use history_wire::{
     HISTORY_CONSENT_TEXT_ID, HistoryConsent, HistoryCursor, HistoryHealth, HistoryOutcome,
-    HistoryStatus,
+    HistoryStatus, QueryCursor,
 };
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
@@ -511,7 +511,16 @@ client_message! {
     ThreatFeedsDisable { request_id: String },
     ThreatFeedsFindings { request_id: String },
     HistoryStatus { request_id: String },
-    HistoryQuery { request_id: String, cursor: Option<HistoryCursor>, limit: Option<usize> },
+    HistoryQuery {
+        request_id: String,
+        cursor: Option<QueryCursor>,
+        limit: Option<usize>,
+        // Absent, never `null`: a bridge without `historyFilterV1` rejects them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<history_wire::Filter>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<history_wire::Range>,
+    },
     HistoryEvidence { request_id: String, event: HistoryCursor },
     HistoryEnable { request_id: String, consent_text_id: String },
     HistoryDisable { request_id: String },

@@ -35,4 +35,4 @@ gRPC `ui.proto` is built by `crates/snitchwatch-proto/build.rs`. WebSocket
 JSON is defined in `ws_messages.rs`. `history_control_wire.rs` defines the
 history preview, clear and delete requests and replies. `history_wire.rs`
 defines `historyV1` requests and replies, including exact cursor generations
-and selected-event evidence. Preview tokens use hex strings. The bridge binds them to one WebSocket connection.
+and selected-event evidence. With `historyFilterV1` (pushed with `historyV1`), `historyQuery` also takes `filter` and `range` (H03 spec), and its cursor, a `QueryCursor`, carries the `filterDigest` of the filter and range it was made under; `historyEvidence` keeps the three-field `HistoryCursor` and refuses a digest. Every bound is checked at decode except the range end's `now + 1 day`, which the router checks, and the reader refuses a cursor that does not belong to the request. Preview tokens use hex strings. The bridge binds them to one WebSocket connection.
