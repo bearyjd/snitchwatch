@@ -500,9 +500,12 @@ query key, a header name or a JSON key) is lowercased and split into segments
 on `_`, `-`, `.` and camelCase boundaries (`awsSecretAccessKey` gives `aws`,
 `secret`, `access`, `key`). It is sensitive when any of these holds:
 - **Strong stems, as substrings.** The name with its separators removed
-  contains `password`, `passwd`, `passphrase`, `secret`, `token`, `apikey` or
-  `credential`. `DB_PASSWORD`, `clientsecret`, `X-Auth-Token` and
-  `--access-tokens` match. Over-redaction (`tokenizer`) is accepted.
+  contains `password`, `passwd`, `passphrase`, `secret`, `token`, `apikey`,
+  `credential`, or a lowercase compound of two weak words that is one word on
+  a command line (`authkey`, `accesskey`, `privatekey`, `privkey`,
+  `masterkey`, `sessionkey`, `signingkey`). `DB_PASSWORD`, `clientsecret`,
+  `X-Auth-Token`, `--authkey` and `--access-tokens` match. Over-redaction
+  (`tokenizer`) is accepted.
 - **Weak names, as whole segments only:** `key`, `pass`, `pwd`, `sig`,
   `signature`, `auth`, `authorization`, `session`, `cookie`, `bearer`,
   `private`. `keyboard`, `--passive` and `--author` do not match.

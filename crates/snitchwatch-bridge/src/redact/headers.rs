@@ -2,6 +2,7 @@
 //! the spaced `name = value` rule. All are literal scanners (no regex, no JSON parser), and both look at the
 //! text before any split, because their values contain spaces.
 
+use super::brackets;
 use super::hazards::is_ws;
 use super::names::{is_sensitive_json_key, is_sensitive_name};
 use super::spans::Scan;
@@ -61,9 +62,11 @@ pub(super) fn header_rule(s: &mut Scan) -> Result<(), RedactError> {
             start -= 1;
         }
         s.tick(colon - start)?;
+        if start == name_end || !is_sensitive_name(&s.text[start..name_end]) {
+            continue;
+        }
         // `scheme://token:pw@host` is URL userinfo (stage 4), not a header.
-        let in_url = start >= 3 && &s.bytes[start - 3..start] == b"://";
-        if in_url || start == name_end || !is_sensitive_name(&s.text[start..name_end]) {
+        if url_userinfo(s, start, colon)? {
             continue;
         }
         let mut value = colon + 1;
@@ -79,6 +82,29 @@ pub(super) fn header_rule(s: &mut Scan) -> Result<(), RedactError> {
         skip_until = end;
     }
     Ok(())
+}
+
+/// Longest stretch after a colon that is looked through for the `@` of a
+/// scheme-relative URL's userinfo.
+const MAX_USERINFO_BYTES: usize = 128;
+
+/// Is the sensitive name at `start..colon` the user of a URL: right after
+/// `scheme://`, or after a scheme-relative `//` with an `@` in the same word?
+fn url_userinfo(s: &mut Scan, start: usize, colon: usize) -> Result<bool, RedactError> {
+    let b = s.bytes;
+    if start >= 3 && &b[start - 3..start] == b"://" {
+        return Ok(true);
+    }
+    if start < 2 || &b[start - 2..start] != b"//" {
+        return Ok(false);
+    }
+    let word = b[colon + 1..]
+        .iter()
+        .take(MAX_USERINFO_BYTES)
+        .take_while(|&&c| !is_ws(c))
+        .count();
+    s.tick(word)?;
+    Ok(b[colon + 1..colon + 1 + word].contains(&b'@'))
 }
 
 /// Literal scanner for `"name": value`, `'name': value` and the escaped form
@@ -181,12 +207,24 @@ pub(super) fn spaced_assignment_rule(s: &mut Scan) -> Result<(), RedactError> {
         while name_end > 0 && blank(s.bytes[name_end - 1]) {
             name_end -= 1;
         }
-        let mut start = name_end;
-        while start > 0 && is_name_byte(s.bytes[start - 1]) {
-            start -= 1;
-        }
+        // `token[0] = x`, `user[password] = x`: groups after a name are looked at.
+        let (start, hit) = if name_end > 0 && s.bytes[name_end - 1] == b']' {
+            match brackets::backward(s, name_end)? {
+                Some(found) => found,
+                None => continue,
+            }
+        } else {
+            let mut start = name_end;
+            while start > 0 && is_name_byte(s.bytes[start - 1]) {
+                start -= 1;
+            }
+            (
+                start,
+                start < name_end && is_sensitive_name(&s.text[start..name_end]),
+            )
+        };
         s.tick(eq - start)?;
-        if start == name_end || !is_sensitive_name(&s.text[start..name_end]) {
+        if start == name_end || !hit {
             continue;
         }
         let mut v = after;
@@ -197,13 +235,10 @@ pub(super) fn spaced_assignment_rule(s: &mut Scan) -> Result<(), RedactError> {
         if v >= n || matches!(s.bytes[v], b'=' | b'\n' | b'\r') {
             continue;
         }
-        let end = if matches!(s.bytes[v], b'\'' | b'"') {
-            quoted_end(s.bytes, v, n)
-        } else {
-            // Escaped spaces, quoted runs and braces stay inside the value.
-            let end = value_end(s.bytes, v, n, false, false, false);
-            extend_scheme(s.bytes, v, end)
-        };
+        // Escaped spaces, quoted runs (glued ones too: `"blue"violet`) and
+        // braces stay inside the value.
+        let end = value_end(s.bytes, v, n, false, false, false);
+        let end = extend_scheme(s.bytes, v, end);
         s.tick(end - v)?;
         s.secret(v, end);
         skip_until = end;
@@ -257,14 +292,26 @@ const AUTH_SCHEMES: [&str; 7] = [
 ];
 
 /// `bytes[v..end]` is a sensitive value. When it is only an auth scheme word
-/// (`Authorization=Bearer tok`), the credential is the next word on the same
-/// line: return the end of that word (a quoted one runs to its closing quote),
-/// else `end`.
+/// (`Authorization=Bearer tok`), possibly wrapped (`[Bearer`, `"Bearer"`), the
+/// credential is the next word on the same line: return the end of that word
+/// (escapes and quoted runs stay inside it, as in the value scanner), else
+/// `end`. After a wrapped scheme the closing wrappers of the list stay visible
+/// (`[Bearer tok]`).
 pub(super) fn extend_scheme(bytes: &[u8], v: usize, end: usize) -> usize {
     let word = &bytes[v..end];
+    let lead = word
+        .iter()
+        .take_while(|c| matches!(c, b'[' | b'(' | b'{' | b'\'' | b'"'))
+        .count();
+    let trail = word[lead..]
+        .iter()
+        .rev()
+        .take_while(|c| matches!(c, b']' | b')' | b'}' | b'\'' | b'"'))
+        .count();
+    let core = &word[lead..word.len() - trail];
     if !AUTH_SCHEMES
         .iter()
-        .any(|s| word.eq_ignore_ascii_case(s.as_bytes()))
+        .any(|s| core.eq_ignore_ascii_case(s.as_bytes()))
     {
         return end;
     }
@@ -275,13 +322,21 @@ pub(super) fn extend_scheme(bytes: &[u8], v: usize, end: usize) -> usize {
     if next == end || next >= bytes.len() || matches!(bytes[next], b'\n' | b'\r') {
         return end;
     }
-    if matches!(bytes[next], b'\'' | b'"') {
-        return quoted_end_in_line(bytes, next);
+    let mut e = next;
+    while e < bytes.len() && !is_ws(bytes[e]) {
+        match bytes[e] {
+            b'\\' if matches!(bytes.get(e + 1), Some(b'\n' | b'\r')) => e += 1,
+            b'\\' => e = (e + 2).min(bytes.len()),
+            b'\'' | b'"' => e = quoted_end_in_line(bytes, e),
+            _ => e += 1,
+        }
     }
-    while next < bytes.len() && !is_ws(bytes[next]) {
-        next += 1;
+    if lead > 0 {
+        while e > next && matches!(bytes[e - 1], b']' | b')' | b'}') {
+            e -= 1;
+        }
     }
-    next
+    e.max(next)
 }
 
 /// The end of the line that holds a position, found once per line.

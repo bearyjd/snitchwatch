@@ -14,7 +14,7 @@ pub(crate) fn is_ws(b: u8) -> bool {
 
 /// Make the line safe to display without ever joining two words.
 ///
-/// - A complete ANSI CSI sequence (`ESC [`, parameter bytes 0x30-0x3f,
+/// - A complete ANSI CSI sequence (`ESC [` or the 8-bit U+009B, parameter bytes 0x30-0x3f,
 ///   intermediate bytes 0x21-0x2f, one final byte) is removed as one unit, so a
 ///   coloured `name=value` field keeps its shape. An incomplete one (`ESC [ `
 ///   then a space) is one space and removes no text.
@@ -29,10 +29,13 @@ pub fn strip_hazards_keep_whitespace(input: &str) -> String {
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\u{1b}' if chars.peek() == Some(&'[') => {
-                // Look through the final byte before consuming anything.
+            '\u{1b}' | '\u{9b}' if c == '\u{9b}' || chars.peek() == Some(&'[') => {
+                // Look through the final byte before consuming anything. The
+                // 8-bit C1 form (U+009B) has no `[`.
                 let mut ahead = chars.clone();
-                ahead.next();
+                if c == '\u{1b}' {
+                    ahead.next();
+                }
                 let mut ok = false;
                 while ahead
                     .next_if(|p| matches!(p, '\u{30}'..='\u{3f}'))
@@ -53,7 +56,9 @@ pub fn strip_hazards_keep_whitespace(input: &str) -> String {
                 } else {
                     // Not a complete sequence: the ESC and `[` are one space,
                     // and the text after them stays (it may be a word).
-                    chars.next();
+                    if c == '\u{1b}' {
+                        chars.next();
+                    }
                     out.push(' ');
                 }
             }

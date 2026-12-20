@@ -3,6 +3,7 @@
 //! form-body part of stage 8. Each works on a word's range of the canonical
 //! text and reports spans; nothing is rewritten here.
 
+use super::brackets::{self, is_pct_name_byte};
 use super::hazards::is_ws;
 use super::headers::{extend_scheme, is_name_byte, quoted_end, quoted_end_in_line};
 use super::names::{is_sensitive_encoded, is_sensitive_name};
@@ -41,29 +42,46 @@ fn url_rules(s: &mut Scan, r: &Range<usize>) -> Result<(), RedactError> {
     s.tick(r.len())?;
     let mut i = r.start;
     while i + 2 <= r.end {
-        let scheme = i + 3 <= r.end
-            && &b[i..i + 3] == b"://"
+        let rest = &b[i..r.end];
+        // `://`, or `:\/\/` as JSON writes it.
+        let sep = if rest.starts_with(b"://") {
+            3
+        } else if rest.starts_with(b":\\/\\/") {
+            5
+        } else {
+            0
+        };
+        let scheme = sep > 0
             && i > r.start
             && (b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'+' | b'-' | b'.'));
-        // A scheme-relative `//user:pass@host` at the start of a word or value.
-        let relative =
-            &b[i..i + 2] == b"//" && (i == r.start || matches!(b[i - 1], b'=' | b'\'' | b'"'));
+        // A scheme-relative `//user:pass@host` at the start of a word, of a
+        // value, or after an opening or list delimiter.
+        let relative = rest.starts_with(b"//")
+            && (i == r.start
+                || matches!(
+                    b[i - 1],
+                    b'=' | b'\'' | b'"' | b'(' | b'[' | b'{' | b'<' | b',' | b';' | b'|' | b'&'
+                ));
         let auth = if scheme {
-            i + 3
+            i + sep
         } else if relative {
             i + 2
         } else {
             i += 1;
             continue;
         };
-        let mut end = auth;
-        while end < r.end && !matches!(b[end], b'/' | b'?' | b'#' | b'"') && !is_ws(b[end]) {
-            end += 1;
+        let mut full_end = auth;
+        while full_end < r.end && !is_authority_end(b, full_end) {
+            full_end += 1;
         }
-        s.tick(end - auth)?;
+        s.tick(full_end - auth)?;
+        // Another `scheme://` inside the run starts another URL (a list of
+        // endpoints): this authority ends where its scheme starts.
+        let mut end = scheme_start_in(b, auth, full_end).unwrap_or(full_end);
         if let Some(at) = b[auth..end].iter().rposition(|&c| c == b'@') {
             s.secret(auth, auth + at);
-        } else if let Some(at) = word_at.filter(|&at| at > end && has_password_colon(b, auth, end))
+        } else if let Some(at) =
+            word_at.filter(|&at| at > full_end && has_password_colon(b, auth, end))
         {
             // `user:p/ss@host`: the password holds an unescaped `/`, `?` or
             // `#`. Hide through the last `@` of the word (over-hiding is
@@ -91,6 +109,36 @@ fn url_rules(s: &mut Scan, r: &Range<usize>) -> Result<(), RedactError> {
         seg = end + 1;
     }
     Ok(())
+}
+
+/// Does the authority end at `b[e]`? At `/`, `?`, `#`, a quote, whitespace, or
+/// the `\` of a JSON-escaped `\/`.
+fn is_authority_end(b: &[u8], e: usize) -> bool {
+    matches!(b[e], b'/' | b'?' | b'#' | b'"')
+        || is_ws(b[e])
+        || (b[e] == b'\\' && b.get(e + 1) == Some(&b'/'))
+}
+
+/// Where a second `scheme://` starts inside the authority run `b[auth..end]`.
+/// The run stops at the first `/`, so the separator can only sit at its very
+/// end: the scheme is the letters, digits, `+`, `-` and `.` before the colon.
+fn scheme_start_in(b: &[u8], auth: usize, end: usize) -> Option<usize> {
+    let sep_follows = b[end..].starts_with(b"//") || b[end..].starts_with(b"\\/\\/");
+    if end <= auth || b[end - 1] != b':' || !sep_follows {
+        return None;
+    }
+    let colon = end - 1;
+    let mut start = colon;
+    while start > auth
+        && (b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'+' | b'-' | b'.'))
+    {
+        start -= 1;
+    }
+    // A scheme starts with a letter.
+    while start < colon && !b[start].is_ascii_alphabetic() {
+        start += 1;
+    }
+    (start < colon).then_some(start)
 }
 
 /// Is there a `user:password` pair (not `host:port`) in `b[auth..end]`? An IPv6
@@ -144,8 +192,8 @@ fn separated_flag(
             // through its closing quote even when the word split cut it short
             // (`["--password","blue moon"]` splits on the comma and the space).
             let close = quoted_end_in_line(b, next.start);
-            s.tick(close - next.start)?;
-            next.end.max(close)
+            // `--auth "Bearer" tok`: the quoted word is only a scheme.
+            extend_scheme(b, next.start, next.end.max(close))
         } else {
             // Closing wrappers stay visible (`hunter2)`, `hunter2]`).
             let trail = value.len() - value.trim_end_matches(is_wrapper).len();
@@ -157,6 +205,7 @@ fn separated_flag(
             // `--auth Bearer tok`: the credential is the word after the scheme.
             extend_scheme(b, next.start, end)
         };
+        s.tick(hide_to - next.start)?;
         s.secret(next.start, hide_to);
     }
     Ok(())
@@ -212,22 +261,15 @@ fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactE
             j += 1;
         }
         s.tick(j - i)?;
-        // `password[]=x`, `token[0]=x`: a bracket suffix does not change the name.
+        // `password[]=x`, `user[password]=x`: the name, or any `[...]` group
+        // after it, may be the sensitive one.
         let name_end = j;
-        if j < r.end && b[j] == b'[' {
-            // Look at name bytes up to the first other byte, and charge only
-            // those (at most MAX_INDEX_BYTES + 2).
-            let reach = r.end.min(j + MAX_INDEX_BYTES + 2);
-            let mut k = j + 1;
-            while k < reach && is_pct_name_byte(b[k]) {
-                k += 1;
-            }
-            s.tick(k - j)?;
-            if k < reach && b[k] == b']' {
-                j = k + 1;
-            }
-        }
-        if j < r.end && b[j] == b'=' && is_sensitive_encoded(&s.text[i..name_end]) {
+        let j = brackets::forward(s, j, r.end)?;
+        if j < r.end
+            && b[j] == b'='
+            && (is_sensitive_encoded(&s.text[i..name_end])
+                || brackets::groups_sensitive(s.text, name_end, j))
+        {
             let flag = b[i] == b'-';
             // `name=>value` (Ruby, Perl, PHP) is one separator.
             let v = if b.get(j + 1) == Some(&b'>') && j + 1 < r.end {
@@ -252,18 +294,10 @@ fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactE
     Ok(())
 }
 
-/// Longest `[...]` suffix of a field name that is looked through.
-const MAX_INDEX_BYTES: usize = 64;
-
 fn name_boundary(b: &[u8], start: usize, i: usize) -> bool {
     // Any byte that cannot continue a name starts one (`$password=`,
     // `:password=`, `/password=`): over-hiding is preferred.
     i == start || !is_pct_name_byte(b[i - 1])
-}
-
-/// A name byte, or the `%` of a percent-escape (`%74oken` is `token`).
-fn is_pct_name_byte(b: u8) -> bool {
-    is_name_byte(b) || b == b'%'
 }
 
 /// End of the value that starts at `v`. A quoted value runs to its closing
@@ -286,11 +320,20 @@ pub(super) fn value_end(
         return end;
     }
     // An ODBC braced value (`PWD={a;b}`) runs to its closing brace.
+    // A doubled `}}` is an escaped brace, not the end.
     if b[v] == b'{' {
-        return b[v..end]
-            .iter()
-            .position(|&c| c == b'}')
-            .map_or(end, |p| v + p + 1);
+        let mut j = v + 1;
+        while j < end {
+            if b[j] == b'}' {
+                if j + 1 < end && b[j + 1] == b'}' {
+                    j += 2;
+                    continue;
+                }
+                return j + 1;
+            }
+            j += 1;
+        }
+        return end;
     }
     // Quoted runs, escapes and plain bytes can follow each other
     // (`'blue'violet`, `my\ secret`): the value ends at whitespace or `;`

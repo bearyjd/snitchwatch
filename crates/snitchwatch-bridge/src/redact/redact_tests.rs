@@ -562,6 +562,20 @@ const KNOWN_MISSES: &[(&str, &str)] = &[
     ("{\"password\\\"hint\":\"S3cretEK\"}", "S3cretEK"),
     ("{\"x\\ud83d\\udd11key\":\"S3cretSP\"}", "S3cretSP"),
     ("/home/+private/docs", "private"),
+    // Review round 5, kept as known misses (listed in the PR comment).
+    // A password that holds `://` reads as a second URL.
+    ("https://u:pa://ss@h/x", "pa:"),
+    // Escaped-JSON keys: an even run of backslashes before the quote, and a
+    // `\u` escape inside the escaped form.
+    ("{\"password\\\\\":\"violet\"}", "violet"),
+    ("{\\\"pass\\u0077ord\\\":\\\"violet\\\"}", "violet"),
+    // Words that are not a name followed by `=`/`:`/a flag.
+    ("Authorization header was Bearer SECRETBR", "SECRETBR"),
+    ("invalid token \"SECRETIT\"", "SECRETIT"),
+    ("password    SECRETWS", "SECRETWS"),
+    ("--password'SECRETPQ'", "SECRETPQ"),
+    ("curl -u me:SECRETCU https://x", "SECRETCU"),
+    ("mysql -pSECRETMY", "SECRETMY"),
 ];
 
 #[test]
@@ -645,6 +659,20 @@ fn adversarial_shapes_stay_linear_by_step_count() {
         "a[]",
         "x=a[",
         "a[b",
+        // Review round 5.
+        "a[b][c]",
+        "a[b][c][d][e]",
+        "a[b] = ",
+        "https:\\/\\/",
+        "//a:",
+        "https://h,",
+        "https://u:p@h,",
+        "Authorization=Bearer ",
+        "--auth [Bearer ",
+        "\"=/",
+        "PWD={a}}",
+        "\u{9b}0",
+        "FILE://LOCALHOST/home/a ",
     ] {
         // A leading quote makes both word passes run: measure that too.
         for prefix in ["", "\""] {

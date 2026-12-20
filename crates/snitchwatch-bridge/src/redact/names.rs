@@ -2,7 +2,7 @@
 //! names and JSON keys.
 
 /// Strong stems: matched as substrings of the name with separators removed.
-const STRONG_STEMS: [&str; 7] = [
+const STRONG_STEMS: [&str; 14] = [
     "password",
     "passwd",
     "passphrase",
@@ -10,6 +10,16 @@ const STRONG_STEMS: [&str; 7] = [
     "token",
     "apikey",
     "credential",
+    // Compounds of weak words that are one word when written in lowercase
+    // (`--authkey`, `TS_AUTHKEY`, `--privatekey`); as separate segments they
+    // are weak names already.
+    "authkey",
+    "accesskey",
+    "privatekey",
+    "privkey",
+    "masterkey",
+    "sessionkey",
+    "signingkey",
 ];
 
 /// Weak names: matched only as a whole segment.

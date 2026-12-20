@@ -89,7 +89,7 @@ fn path_start(b: &[u8], i: usize) -> bool {
     if p == b'/' {
         return i >= 3 && b[i - 2] == b'/' && b[i - 3] == b':';
     }
-    if b[..i].ends_with(b"file://localhost") {
+    if i >= 16 && b[i - 16..i].eq_ignore_ascii_case(b"file://localhost") {
         return true;
     }
     p.is_ascii_alphabetic() && i >= 2 && b[i - 2] == b'-' && (i == 2 || !is_user_byte(b[i - 3]))
@@ -130,7 +130,9 @@ pub(super) fn scan(s: &mut Scan, owner_home: Option<&str>) -> Result<(), RedactE
         .map(|h| h[1..].split('/').collect())
         .collect();
     let mut work = 0;
+    let mut quote = OpenQuote::default();
     for i in 0..n {
+        quote.step(b, i);
         if b[i] != b'/' {
             continue;
         }
@@ -146,7 +148,7 @@ pub(super) fn scan(s: &mut Scan, owner_home: Option<&str>) -> Result<(), RedactE
             s.tick(1)?;
             continue;
         }
-        let quoted = opens_quote(b, i);
+        let quoted = quote.holds_path_start();
         if let Some(end) = homes
             .iter()
             .find_map(|h| match_components(b, i, h, &mut work, quoted))
@@ -161,17 +163,50 @@ pub(super) fn scan(s: &mut Scan, owner_home: Option<&str>) -> Result<(), RedactE
     Ok(())
 }
 
-/// Is the path at `i` right after an opening quote? A quote after a word byte
-/// closes a string instead (`"a"/home/bob and more`).
-fn opens_quote(b: &[u8], i: usize) -> bool {
-    i >= 1
-        && matches!(b[i - 1], b'\'' | b'"')
-        && (i < 2
-            || !(b[i - 2].is_ascii_alphanumeric()
-                || matches!(
-                    b[i - 2],
-                    b'/' | b'.' | b'_' | b'-' | b'\'' | b'"' | b')' | b']'
-                )))
+/// The quote that is open at the current byte, if any. A quote opens when it
+/// does not follow a word byte (`don't` opens nothing; `a"/home/x` neither) and
+/// an unescaped quote of the same kind closes it.
+#[derive(Default)]
+struct OpenQuote {
+    quote: Option<u8>,
+    /// Whitespace has been seen since the quote opened.
+    spaced: bool,
+}
+
+impl OpenQuote {
+    /// Account for the byte at `i`; call for every `i` in order.
+    fn step(&mut self, b: &[u8], i: usize) {
+        let c = b[i];
+        if self.quote.is_some() && c.is_ascii_whitespace() {
+            self.spaced = true;
+        }
+        if !matches!(c, b'\'' | b'"') || (i >= 1 && b[i - 1] == b'\\') {
+            return;
+        }
+        match self.quote {
+            Some(q) if q == c => self.quote = None,
+            Some(_) => {}
+            None => {
+                let after_word = i >= 1
+                    && (b[i - 1].is_ascii_alphanumeric()
+                        || matches!(
+                            b[i - 1],
+                            b'/' | b'.' | b'_' | b'-' | b'\'' | b'"' | b')' | b']'
+                        ));
+                if !after_word {
+                    self.quote = Some(c);
+                    self.spaced = false;
+                }
+            }
+        }
+    }
+
+    /// Is the path starting at `i` in the first word of an open quote
+    /// (`"/home/Alex Smith"`, `"--path=/home/Ada Lovelace/x"`)? A path after
+    /// whitespace inside the quote is one word of a longer text.
+    fn holds_path_start(&self) -> bool {
+        self.quote.is_some() && !self.spaced
+    }
 }
 
 /// A `/` inside a path that starts another account's home: right after a `..`
@@ -229,9 +264,28 @@ fn match_components(
 /// separator, a quote or a bracket. (`+` and `@` can, so `/srv/u+old` is a
 /// different directory from `/srv/u`.)
 ///
-/// Inside a quoted path a plain space continues the name (`"/home/Alex Smith"`).
+/// Inside a quoted path only a separator, a quote, a line break or tab, and
+/// the URL delimiters end the name: a space, a comma, a semicolon or a bracket
+/// continue it (`"/home/Alex Smith"`, `"/home/Alex,Smith"`).
 fn ends_component(c: u8, quoted: bool) -> bool {
-    (c.is_ascii_whitespace() && !(quoted && c == b' '))
+    if quoted {
+        return matches!(
+            c,
+            b'/' | b'\''
+                | b'"'
+                | b':'
+                | b'='
+                | b'&'
+                | b'?'
+                | b'#'
+                | b'\n'
+                | b'\r'
+                | b'\t'
+                | 0x0b
+                | 0x0c
+        );
+    }
+    c.is_ascii_whitespace()
         || c == 0x0b
         || matches!(
             c,
@@ -275,7 +329,12 @@ fn shape_end(b: &[u8], i: usize, quoted: bool) -> Option<usize> {
     let user = |from: usize| {
         user_component_end(b, from).map(|(_, mut e)| {
             while e < b.len() && !ends_component(b[e], quoted) && b[e] != b'=' {
-                e += 1;
+                // A backslash-escaped space or tab belongs to the name.
+                e += if b[e] == b'\\' && matches!(b.get(e + 1), Some(b' ' | b'\t')) {
+                    2
+                } else {
+                    1
+                };
             }
             e
         })

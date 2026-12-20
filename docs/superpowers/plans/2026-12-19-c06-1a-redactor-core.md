@@ -185,3 +185,39 @@ Fixed, each with a failing-first row in `redact/review4_tests.rs` (mutation-chec
 Left open (tracked in a PR comment): uncharged comparison work in the home scanners,
 URL port after userinfo read as a header colon, JSON string value that looks like a
 flag, CSI space intermediate and NBSP at the cut, `--privatekey` and `--user` names.
+
+## Review round 5 (PR #493)
+
+Fixed, each with a failing-first row in `redact/review5_tests.rs` (mutation-checked):
+
+- HIGH: several credentialed URLs in one word (`https://u:a@h1,https://v:b@h2`,
+  `;`, `|`, `&`, and a first URL with no userinfo). The authority of a URL now ends
+  where a second `scheme://` starts, and scanning resumes at that scheme.
+- HIGH: nested and indexed form keys (`user[password]=`, `data[a][token]=`,
+  `password[0][value]=`). A new `redact/brackets.rs` walks every `[...]` group after
+  a name (bounded by one 66-byte budget for the whole chain, charged) and the key is
+  sensitive when the name or any group is. The spaced rule uses the same module
+  backward from the `=` (`token[0] = x`).
+- HIGH/MEDIUM: an auth scheme is found through wrappers and quotes (`[Bearer x]`,
+  `"Bearer" x`, `(Basic x)`), the credential word uses the escape- and quote-aware
+  scan (`blue\ moon`, `'blue'violet`), and the closing wrappers of the list stay.
+  A quoted scheme word after a separated flag extends too.
+- MEDIUM: the spaced assignment uses the value scanner for quoted values as well
+  (`password = 'blue'violet`); a scheme-relative URL after an opening delimiter
+  or list separator is userinfo; `//token:pw@host` is not a header; the home
+  scanner follows an open quote (its first word), backslash-escaped spaces, and
+  punctuation inside a quoted path; `file://localhost` is matched case-insensitively.
+- LOW: compound weak names (`--authkey`, `--privatekey`, ...) are strong stems (spec
+  sensitive-name rules amended); JSON-escaped `:\/\/` URLs; the 8-bit C1 CSI
+  (U+009B); ODBC `}}` is an escaped brace.
+- LOW, kept as known misses (`KNOWN_MISSES`): a password that holds `://`, escaped-JSON
+  keys with an even backslash run or a `\u` escape, standalone `Bearer x`, `invalid
+  token "x"`, `password    x`, `--password'x'`, `curl -u me:pw`, `mysql -pX` (the last
+  two are stage 6, which `redact_text` does not run). The owner's own home written with
+  an escaped space is shown as `/home/[user]` (safe direction).
+- Test-plan gaps (spec test 2): the "uncovered positions survive unchanged" property and
+  a real coverage count of the corpus move to C06-1b, where `redact_argv` gives them a
+  stable corpus; until then the corpus count is `KNOWN_MISSES.len()` and the
+  must-hide tables are the coverage record.
+
+Open (LOW, tracked in the PR comment): see "Known misses" above.

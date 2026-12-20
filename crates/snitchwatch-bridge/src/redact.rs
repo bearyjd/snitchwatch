@@ -13,6 +13,7 @@
 //! M2) can both report and the union is hidden.
 
 pub mod bounds;
+mod brackets;
 pub mod depth;
 mod hazards;
 mod headers;
@@ -33,6 +34,8 @@ mod review2_tests;
 mod review3_tests;
 #[cfg(test)]
 mod review4_tests;
+#[cfg(test)]
+mod review5_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
