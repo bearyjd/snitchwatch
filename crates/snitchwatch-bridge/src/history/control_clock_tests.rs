@@ -47,7 +47,7 @@ fn a_clock_stepped_forward_cannot_make_a_retention_preview_name_history_old() {
     assert_eq!(rows(&rig), 42);
     assert_eq!(saved(&rig).retention_days, 30);
     // A range names its own bounds: the clock plays no part in it.
-    assert!(client.preview_range(0, i64::MAX).is_ok());
+    assert!(client.preview_range(0, now_ms() - 7 * DAY_MS).is_ok());
     // Put right, the same preview answers.
     rig.gate.0.clock.step_for_test(0);
     assert_eq!(client.preview_retention(7).unwrap().count, 40);

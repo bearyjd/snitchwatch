@@ -109,7 +109,7 @@ fn a_recheck_that_outlasts_its_limit_refuses_with_nothing_removed() {
         recheck: Duration::ZERO,
         ..Limits::default()
     });
-    seed(&rig, &[("a", 100)]);
+    seed(&rig, &[("a", 100), ("kept", 1_000)]);
     grow(&rig, 6000);
     let client = rig.gate.preview_client();
     let token = client.preview_range(0, 1_000).unwrap().token;
@@ -119,6 +119,6 @@ fn a_recheck_that_outlasts_its_limit_refuses_with_nothing_removed() {
         panic!("a recheck past its limit is not a retry");
     };
     assert!(reason.contains("nothing was removed"), "{reason}");
-    assert_eq!(rows(&rig), 6001, "nothing was removed");
+    assert_eq!(rows(&rig), 6002, "nothing was removed");
     assert!(rig.gate.slot().get().is_some(), "recording restarted");
 }

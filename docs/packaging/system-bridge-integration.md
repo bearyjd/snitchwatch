@@ -316,6 +316,17 @@ that authorized GUI users can *read* the history; the control powers (enable,
 disable, clear, delete) are documented here, not in that text. Membership in `snitchwatch-ui` is the only
 boundary: there is no polkit step or per-user filter for history in v1.
 
+### History removal and clock changes
+
+A date-range deletion must leave at least one event. If the selected range
+would remove every stored event, use Clear history and review its preview.
+Clear history erases the stored events while keeping the recording settings.
+
+The system bridge starts without waiting for time synchronization. A large
+wall clock step after startup can make retention reduction refuse. Once the
+host clock is correct and stable, restart `snitchwatch-system-bridge.service`
+and request a fresh retention preview.
+
 ### Removing history, and uninstalling
 
 Removing the Flatpak GUI does **not** stop recording: the host bridge keeps

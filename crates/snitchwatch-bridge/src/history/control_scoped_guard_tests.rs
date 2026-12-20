@@ -31,11 +31,14 @@ fn a_preview_that_meets_the_writers_lock_is_busy_not_unavailable() {
     rig.gate.slot().get().unwrap().quiesce_writer_for_test();
     let client = rig.gate.preview_client();
     let held = lock(&rig);
-    assert_eq!(client.preview_range(0, i64::MAX).err(), Some(Refused::Busy));
+    assert_eq!(
+        client.preview_range(0, now_ms() - 7 * DAY_MS).err(),
+        Some(Refused::Busy)
+    );
     assert_eq!(client.preview_retention(7).err(), Some(Refused::Busy));
     assert_eq!(survivor_after(&rig.location, 0), Err(Refused::Busy));
     held.execute_batch("ROLLBACK").unwrap();
-    assert!(client.preview_range(0, i64::MAX).is_ok());
+    assert!(client.preview_range(0, now_ms() - 7 * DAY_MS).is_ok());
 }
 
 #[test]
@@ -206,10 +209,10 @@ fn a_generation_that_moves_before_the_reader_ticket_is_refused() {
     // generation it started at: a clear, delete or removal that closes the
     // store before it has a ticket makes that stale.
     let result = with_fault(Fault::AdvanceBeforeTicket, || {
-        client.preview_range(0, i64::MAX)
+        client.preview_range(0, now_ms() - 7 * DAY_MS)
     });
     assert_eq!(result.err(), Some(Refused::Changed));
-    assert!(client.preview_range(0, i64::MAX).is_ok());
+    assert!(client.preview_range(0, now_ms() - 7 * DAY_MS).is_ok());
 }
 
 #[test]

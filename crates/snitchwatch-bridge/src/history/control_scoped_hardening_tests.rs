@@ -77,7 +77,10 @@ fn a_refusal_does_not_resurrect_a_reduction_another_removal_ended() {
     // A clear, delete or disable since: the frozen cutoff is no longer the
     // store's.
     rig.gate.generation().advance_for_test().unwrap();
-    let token = client.preview_range(0, i64::MAX).unwrap().token;
+    let token = client
+        .preview_range(0, now_ms() - 7 * DAY_MS)
+        .unwrap()
+        .token;
     db(&rig)
         .execute("DELETE FROM events WHERE dst_host = 'old30'", [])
         .unwrap();
@@ -95,9 +98,9 @@ fn confirm_after(change: &str) {
     rig.gate.slot().get().unwrap().quiesce_writer_for_test();
     let db = db(&rig);
     let add = |ts| insert_event(&db, &event(ts, "/usr/bin/p", Action::Allow)).unwrap();
-    assert_eq!([add(100), add(200)], [1, 2]);
+    assert_eq!([add(100), add(200), add(2 * OLD_MODULUS)], [1, 2, 3]);
     let client = rig.gate.preview_client();
-    let preview = client.preview_range(0, i64::MAX).unwrap();
+    let preview = client.preview_range(0, 2 * OLD_MODULUS).unwrap();
     assert_eq!(preview.count, 2);
     db.execute_batch(change).unwrap();
     drop(db);
@@ -106,12 +109,12 @@ fn confirm_after(change: &str) {
         Err(Refused::Changed),
         "{change}"
     );
-    assert_eq!(rows(&rig), 2, "nothing was removed");
+    assert_eq!(rows(&rig), 3, "nothing was removed");
 }
 
 #[test]
 fn swapped_timestamps_are_a_changed_set() {
-    confirm_after("UPDATE events SET ts_ms = 300 - ts_ms");
+    confirm_after("UPDATE events SET ts_ms = 300 - ts_ms WHERE id IN (1, 2)");
 }
 
 #[test]

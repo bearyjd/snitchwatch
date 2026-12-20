@@ -143,10 +143,22 @@ impl PreviewSession {
         let scan = gate.scan_file_in(&ticket, &location.db_path(), scope.filter(), upto)?;
         // Confirming would stop recording, advance the generation (every
         // other preview token dies) and write a gap, to remove nothing.
-        if matches!(scope, TokenScope::Range { .. }) && scan.checksum.rows <= 0 {
-            return Err(Refused::Unavailable(
-                "no events are stored in that range".into(),
-            ));
+        if let TokenScope::Range { from_ms, to_ms } = scope {
+            if scan.checksum.rows <= 0 {
+                return Err(Refused::Unavailable(
+                    "no events are stored in that range".into(),
+                ));
+            }
+            let conn = crate::sqlite_file::open_owner_only_readonly(&location.db_path())
+                .map_err(|e| Refused::Unavailable(e.to_string()))?;
+            conn.busy_timeout(Duration::from_millis(20))
+                .map_err(|e| Refused::from(sql(e)))?;
+            let cancel = ticket.cancel_token();
+            cancel.attach(conn.get_interrupt_handle());
+            if cancel.is_cancelled() {
+                return Err(Refused::from(ScanError::Cancelled));
+            }
+            require_range_survivor(&conn, from_ms, to_ms, scan.max_id)?;
         }
         if let TokenScope::Retention {
             cutoff_ms,
@@ -300,6 +312,32 @@ pub(super) fn survivor_after(location: &Location, cutoff_ms: i64) -> Result<bool
     )
     // A writer holding the lock is `busy` (try again), not a broken store.
     .map_err(|e| Refused::from(sql(e)))
+}
+
+/// Keep whole-store removal behind Clear. Each predicate can seek its own
+/// index, and rows newer than the token ceiling survive even inside the window.
+fn require_range_survivor(
+    conn: &rusqlite::Connection,
+    from_ms: i64,
+    to_ms: i64,
+    max_id: i64,
+) -> Result<(), Refused> {
+    let survives = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE ts_ms < ?1)
+                 OR EXISTS (SELECT 1 FROM events WHERE ts_ms >= ?2)
+                 OR EXISTS (SELECT 1 FROM events WHERE id > ?3)",
+            [from_ms, to_ms, max_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| Refused::from(sql(e)))?;
+    if survives {
+        Ok(())
+    } else {
+        Err(Refused::Unavailable(
+            "that range would remove every stored event; clear the history to do that".into(),
+        ))
+    }
 }
 
 /// What the work did before it stopped.
@@ -467,6 +505,10 @@ impl ControlGate {
         }
         if scan.checksum != token.checksum {
             return Err(Refused::Changed);
+        }
+        // A survivor from preview may have expired before the writer stopped.
+        if let TokenScope::Range { from_ms, to_ms } = token.scope {
+            require_range_survivor(&conn, from_ms, to_ms, token.max_id)?;
         }
         // The preview refused a reduction that would leave nothing; the
         // survivors it saw may have gone since (the writer's own expiry, a
