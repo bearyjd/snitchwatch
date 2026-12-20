@@ -58,3 +58,40 @@ fn the_accessor_reports_the_id_as_sent_even_when_it_is_invalid() {
     };
     assert_eq!(message.request_id(), Some("has space"));
 }
+
+#[test]
+fn profile_audit_wire_is_strict_and_debug_is_fixed() {
+    let decoded = decode(json!({"action": "profileAudit", "requestId": "pa-1"}));
+    assert!(matches!(
+        decoded,
+        ClientMessage::ProfileAudit { limit: 50, .. }
+    ));
+    assert_eq!(decoded.action(), "profileAudit");
+    assert_eq!(decoded.request_id(), Some("pa-1"));
+    assert_eq!(format!("{decoded:?}"), "ClientMessage(ProfileAudit)");
+    for rejected in [
+        r#"{"action":"profileAudit","requestId":"pa-1","limit":101}"#,
+        r#"{"action":"profileAudit","requestId":"pa-1","limit":0}"#,
+        r#"{"action":"profileAudit","requestId":"pa-1","limit":null}"#,
+        r#"{"action":"profileAudit","requestId":"pa-1","limit":1,"limit":2}"#,
+        r#"{"action":"profileAuditClear","requestId":"pa-1","senderUid":42}"#,
+        r#"{"action":"profileAuditNetworks","requestId":"pa-1","enabled":true,"consentTextId":"bad"}"#,
+    ] {
+        assert!(decode_client_message(rejected).is_err(), "{rejected}");
+    }
+}
+
+#[test]
+fn a_profile_audit_page_never_displays_its_records_in_debug() {
+    let message: crate::ws_messages::ServerMessage = serde_json::from_value(json!({
+        "action": "profileAudit", "requestId": "pa-1", "outcome": "page",
+        "records": [{
+            "seq": 1, "atMs": 1, "kind": "activated", "trigger": "network",
+            "to": {"id": "canary-id", "name": "canary-name"}, "network": "canary-network"
+        }],
+        "nextBeforeSeq": null, "persistent": true, "reason": null,
+        "droppedSinceLoad": 0, "recordsKept": 200, "maxAgeDays": 90
+    }))
+    .unwrap();
+    assert_eq!(format!("{message:?}"), "ServerMessage(ProfileAudit)");
+}

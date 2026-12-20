@@ -25,6 +25,7 @@ serde_json = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+snitchwatch-bridge = { path = "../snitchwatch-bridge", default-features = false, features = ["audit-writer-test-seams"] }
 # Exercise the same log -> tracing adapter used by tungstenite frame records.
 log = "0.4"
 tempfile = { workspace = true }

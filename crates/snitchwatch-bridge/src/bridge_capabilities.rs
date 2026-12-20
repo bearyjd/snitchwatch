@@ -98,6 +98,9 @@ pub const THREAT_FEEDS_V1: &str = "threatFeedsV1";
 /// string sends no digest (an older bridge would reject the field).
 pub const THREAT_FEEDS_CONSENT_V2: &str = "threatFeedsConsentV2";
 
+/// Private profile transition audit pages and controls (P07).
+pub const PROFILE_AUDIT_V1: &str = "profileAuditV1";
+
 /// What this bridge advertises to every authenticated client.
 pub fn advertised() -> Vec<String> {
     vec![
@@ -112,6 +115,7 @@ pub fn advertised() -> Vec<String> {
         BLOCKLIST_LEFTOVERS.to_string(),
         AI_CACHE_SUMMARY_EXPORT_V1.to_string(),
         DAEMON_POLICY_V1.to_string(),
+        PROFILE_AUDIT_V1.to_string(),
     ]
 }
 
@@ -163,7 +167,8 @@ mod tests {
                     "curatedGroupsV1",
                     "blocklistLeftovers",
                     "aiCacheSummaryExportV1",
-                    "daemonPolicyV1"
+                    "daemonPolicyV1",
+                    "profileAuditV1"
                 ],
             })
         );

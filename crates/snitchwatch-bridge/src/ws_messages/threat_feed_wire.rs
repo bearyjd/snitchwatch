@@ -123,6 +123,7 @@ pub(super) fn decode_fields(
         history_control: false,
         history_api: false,
         threat_feeds: true,
+        profile_audit: false,
         request_id: super::curated_wire::request_id(&fields),
     };
     if nested_duplicate {

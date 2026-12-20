@@ -22,6 +22,13 @@ impl ClientMessage {
 
     fn name_and_request_id(&self) -> (&'static str, Option<&str>) {
         match self {
+            Self::ProfileAudit { request_id, .. } => ("profileAudit", Some(request_id.as_str())),
+            Self::ProfileAuditClear { request_id, .. } => {
+                ("profileAuditClear", Some(request_id.as_str()))
+            }
+            Self::ProfileAuditNetworks { request_id, .. } => {
+                ("profileAuditNetworks", Some(request_id.as_str()))
+            }
             Self::ThreatFeedsStatus { request_id } => {
                 ("threatFeedsStatus", Some(request_id.as_str()))
             }

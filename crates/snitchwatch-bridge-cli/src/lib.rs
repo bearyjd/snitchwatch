@@ -25,6 +25,8 @@ mod config;
 pub mod curated_storage;
 pub mod logging;
 mod profile_actions;
+#[cfg(test)]
+mod profile_audit_tests;
 mod profile_storage;
 mod relays;
 mod replier;
@@ -145,6 +147,8 @@ async fn run_user_unix(
         None,
         options,
         answer_timeout,
+        #[cfg(test)]
+        Default::default(),
     )
     .await
 }
@@ -175,6 +179,8 @@ async fn run_dev_tcp(
         None,
         options,
         answer_timeout,
+        #[cfg(test)]
+        Default::default(),
     )
     .await
 }
@@ -196,6 +202,8 @@ pub async fn run_system(listeners: activation::ActivatedListeners) -> Result<Run
             mode: BridgeMode::System,
         },
         ANSWER_TIMEOUT,
+        #[cfg(test)]
+        Default::default(),
     )
     .await?;
     // The one bridge that installs recommended rules reads the host's
@@ -248,6 +256,8 @@ fn threat_feeds(
     Some(ThreatFeeds::new(fetcher, Some(Store::new(dir))))
 }
 
+// The writer gate is injected only by the stalled-writer regression test.
+#[cfg_attr(test, allow(clippy::too_many_arguments))]
 async fn run_with_incoming<I, IO>(
     config: BridgeConfig,
     grpc_endpoint: GrpcEndpoint,
@@ -256,6 +266,7 @@ async fn run_with_incoming<I, IO>(
     system_token_path: Option<PathBuf>,
     mut options: RunOptions,
     answer_timeout: std::time::Duration,
+    #[cfg(test)] audit_gates: snitchwatch_bridge::profiles::audit_writer_gates::Gates,
 ) -> Result<RunningBridge>
 where
     I: tokio_stream::Stream<Item = std::io::Result<IO>> + Send + 'static,
@@ -350,6 +361,7 @@ where
     // The profile store opens in the same state directory but tracks its
     // own storage status (issue #46 Part 1).
     let profiles_storage = options.storage.clone();
+    let audit_storage = profiles_storage.clone();
     let profiles_mode = options.mode;
     let rule_hits = ui_service_inner.rule_hits_handle();
     rule_hits_storage::configure(&rule_hits, &options.storage);
@@ -426,6 +438,23 @@ where
     };
     // Spawned after the last fallible step, so a failed start leaves no
     // blocklist worker or refresh loop running.
+    let audit_clock = snitchwatch_bridge::profiles::audit_writer::system_clock();
+    let audit_store = match audit_storage {
+        storage::Storage::Persistent(dir) => snitchwatch_bridge::profiles::audit::AuditStore::load(
+            dir.join(snitchwatch_bridge::profiles::audit::AUDIT_FILE_NAME),
+            audit_clock(),
+        ),
+        storage::Storage::Ephemeral(_) => snitchwatch_bridge::profiles::audit::AuditStore::in_memory(),
+    };
+    #[cfg(not(test))]
+    let (audit_writer, audit_task) =
+        snitchwatch_bridge::profiles::audit_writer::spawn(audit_store, audit_clock);
+    #[cfg(test)]
+    let (audit_writer, audit_task) =
+        snitchwatch_bridge::profiles::audit_writer::spawn_with_gates(audit_store, audit_clock, audit_gates);
+    profile_tasks.push(audit_task);
+    let profile_audit =
+        snitchwatch_bridge::profiles::audit_router::ProfileAuditRouter::new(audit_writer);
     let blocklist_tasks = BlocklistTasks::spawn(
         blocklists_mgr.clone(),
         broadcast_tx.clone(),
@@ -600,7 +629,8 @@ where
                 action = message.action()
             );
             let routed = span.in_scope(|| {
-                let msg = exports_for_pump.try_route(message, &corr)?;
+                let msg = profile_audit.try_route(message, &corr)?;
+                let msg = exports_for_pump.try_route(msg, &corr)?;
                 // Blocklist messages go to the single blocklist worker;
                 // queueing never waits on a fetch (issue #45).
                 let msg = blocklist_worker.try_route(msg, &corr)?;

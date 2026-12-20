@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+audit-writer-test-seams = []
+
 [dependencies]
 snitchwatch-proto = { path = "../snitchwatch-proto" }
 tokio = { workspace = true }

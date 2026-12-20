@@ -105,6 +105,7 @@ async fn the_system_socket_peers_share_one_key() {
             mode: BridgeMode::System,
         },
         ANSWER_TIMEOUT,
+        Default::default(),
     )
     .await
     .unwrap();

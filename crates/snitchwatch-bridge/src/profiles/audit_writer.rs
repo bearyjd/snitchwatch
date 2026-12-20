@@ -317,6 +317,18 @@ pub fn spawn(store: AuditStore, clock: Clock) -> (AuditHandle, JoinHandle<()>) {
     (handle, tokio::spawn(writer.run(receivers)))
 }
 
+#[cfg(feature = "audit-writer-test-seams")]
+#[doc(hidden)]
+pub fn spawn_with_gates(
+    store: AuditStore,
+    clock: Clock,
+    gates: super::audit_writer_gates::Gates,
+) -> (AuditHandle, JoinHandle<()>) {
+    let (handle, mut writer, receivers) = build(store, clock);
+    writer.gates = gates;
+    (handle, tokio::spawn(writer.run(receivers)))
+}
+
 pub(crate) fn build(store: AuditStore, clock: Clock) -> (AuditHandle, Writer, Receivers) {
     let shared = Arc::new(Shared::new(
         store.ring().next_seq(),
@@ -352,7 +364,7 @@ pub(crate) struct Writer {
     on_epoch: u64,
     applied_off_epoch: u64,
     dead: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "audit-writer-test-seams"))]
     pub(crate) gates: super::audit_writer_gates::Gates,
 }
 
@@ -373,7 +385,7 @@ impl Writer {
             on_epoch: 0,
             applied_off_epoch: 0,
             dead: false,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "audit-writer-test-seams"))]
             gates: Default::default(),
         }
     }
@@ -516,10 +528,10 @@ impl Writer {
     ) -> R {
         let mut store = std::mem::replace(&mut self.store, AuditStore::in_memory());
         let now = self.now();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "audit-writer-test-seams"))]
         let gate = self.gates.in_write.clone();
         let joined = tokio::task::spawn_blocking(move || {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "audit-writer-test-seams"))]
             if let Some(gate) = gate {
                 gate.pass_blocking();
             }
@@ -583,7 +595,7 @@ impl Writer {
     }
 
     async fn command(&mut self, command: Command) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "audit-writer-test-seams"))]
         if let Some(gate) = self.gates.before_command.clone() {
             gate.pass().await;
         }
@@ -656,7 +668,7 @@ impl Writer {
     /// queued as commands (so a record built after one sees it), then write.
     async fn take_records(&mut self, first: Queued, receivers: &mut Receivers) {
         self.pending.push(first);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "audit-writer-test-seams"))]
         if let Some(gate) = self.gates.after_record.clone() {
             gate.pass().await;
         }
@@ -712,7 +724,7 @@ impl Writer {
         };
         async move {
             loop {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "audit-writer-test-seams"))]
                 if let Some(gate) = self.gates.top.clone() {
                     gate.pass().await;
                 }

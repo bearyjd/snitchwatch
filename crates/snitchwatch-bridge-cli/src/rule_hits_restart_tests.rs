@@ -108,6 +108,7 @@ async fn start_with(transport: Transport, dir: &Path, state: &Path, n: u32, hell
                 None,
                 options,
                 ANSWER_TIMEOUT,
+                Default::default(),
             )
             .await
             .unwrap();

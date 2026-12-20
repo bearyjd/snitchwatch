@@ -28,6 +28,8 @@ mod ask_rule;
 mod diagnostics;
 #[path = "bridge_protocol_test/gui_lifecycle.rs"]
 mod gui_lifecycle;
+#[path = "bridge_protocol_test/profile_audit.rs"]
+mod profile_audit;
 #[path = "bridge_protocol_test/rules.rs"]
 mod rules;
 #[path = "bridge_protocol_test/source_network.rs"]

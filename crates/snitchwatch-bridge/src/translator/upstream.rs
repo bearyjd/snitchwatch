@@ -96,6 +96,10 @@ pub fn apply(
         | ClientMessage::Redo
         | ClientMessage::SetFilteringPaused { .. }
         | ClientMessage::RecheckDiagnostics
+        // Profile audit requests use the private async router.
+        | ClientMessage::ProfileAudit { .. }
+        | ClientMessage::ProfileAuditClear { .. }
+        | ClientMessage::ProfileAuditNetworks { .. }
         // Threat feed requests are answered by the authenticated socket itself.
         | ClientMessage::ThreatFeedsStatus { .. }
         | ClientMessage::ThreatFeedsEnable { .. }
