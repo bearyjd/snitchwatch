@@ -1,8 +1,15 @@
 use super::*;
 use crate::profiles::audit::AuditStore;
-use crate::profiles::audit_writer::{build, system_clock};
+use crate::profiles::audit_writer::{build, spawn, system_clock};
+use crate::profiles::store::ProfileStore;
 use crate::ws_messages::ReplyTo;
 use tokio::sync::mpsc;
+
+fn manager() -> Arc<ProfilesManager> {
+    Arc::new(ProfilesManager::new(Arc::new(
+        ProfileStore::open_in_memory().unwrap(),
+    )))
+}
 
 fn read(request_id: &str, reply: &ReplyTo) -> ClientMessage {
     ClientMessage::ProfileAudit {
@@ -24,7 +31,7 @@ fn clear(request_id: &str, uid: u32, reply: &ReplyTo) -> ClientMessage {
 #[tokio::test(start_paused = true)]
 async fn audit_timeout_and_connection_limit() {
     let (handle, _writer, _receivers) = build(AuditStore::in_memory(), system_clock());
-    let router = ProfileAuditRouter::new(handle);
+    let router = ProfileAuditRouter::new(handle, manager());
     let corr = Corr::internal("test");
     let (tx, mut answers) = mpsc::channel(8);
     let reply = ReplyTo::new(tx);
@@ -62,7 +69,7 @@ async fn audit_timeout_and_connection_limit() {
 #[tokio::test(start_paused = true)]
 async fn audit_uid_limit_spans_connections_and_requires_a_reply_slot() {
     let (handle, _writer, _receivers) = build(AuditStore::in_memory(), system_clock());
-    let router = ProfileAuditRouter::new(handle);
+    let router = ProfileAuditRouter::new(handle, manager());
     let corr = Corr::internal("test");
     let (tx, mut first) = mpsc::channel(1);
     let reply = ReplyTo::new(tx);
@@ -93,7 +100,7 @@ async fn audit_uid_limit_spans_connections_and_requires_a_reply_slot() {
 #[tokio::test(start_paused = true)]
 async fn audit_timeout_keeps_the_uid_slot_until_the_writer_finishes() {
     let (handle, writer, receivers) = build(AuditStore::in_memory(), system_clock());
-    let router = ProfileAuditRouter::new(handle);
+    let router = ProfileAuditRouter::new(handle, manager());
     let corr = Corr::internal("test");
     let (tx, mut answers) = mpsc::channel(4);
     let reply = ReplyTo::new(tx);
@@ -130,5 +137,62 @@ async fn audit_timeout_keeps_the_uid_slot_until_the_writer_finishes() {
         ServerMessage::ProfileAudit { request_id, outcome: Outcome::Cleared { .. } }
             if request_id == "after-writer"
     ));
+    writer.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn audit_clear_does_not_get_admitted_after_its_switch_lock_deadline() {
+    let (handle, writer) = spawn(AuditStore::in_memory(), system_clock());
+    let manager = manager();
+    manager.attach_audit(handle.clone()).await;
+    let router = ProfileAuditRouter::new(handle, manager.clone());
+    let corr = Corr::internal("test");
+    let (tx, mut answers) = mpsc::channel(4);
+    let reply = ReplyTo::new(tx);
+
+    let switch = manager.switch_lock.lock().await;
+    router.try_route(clear("wait-for-switch", 10, &reply), &corr);
+    assert!(matches!(
+        answers.recv().await.unwrap(),
+        ServerMessage::ProfileAudit { request_id, outcome: Outcome::Unavailable }
+            if request_id == "wait-for-switch"
+    ));
+    drop(switch);
+    router.try_route(read("after-timeout", &reply), &corr);
+    assert!(matches!(
+        answers.recv().await.unwrap(),
+        ServerMessage::ProfileAudit { outcome: Outcome::Page { records, .. }, .. }
+            if records.len() == 1 && records[0].kind == super::super::audit::Kind::Startup
+    ));
+    writer.abort();
+}
+
+#[tokio::test]
+async fn audit_clear_follows_the_transition_waiting_first_for_the_switch_lock() {
+    let (handle, writer) = spawn(AuditStore::in_memory(), system_clock());
+    let manager = manager();
+    manager.attach_audit(handle.clone()).await;
+    manager
+        .create_profile("home", "Home", Vec::new())
+        .await
+        .unwrap();
+
+    let switch = manager.switch_lock.lock().await;
+    let activation = manager.activate("home", Some(10));
+    tokio::pin!(activation);
+    assert!(futures_util::poll!(activation.as_mut()).is_pending());
+    let clear = Command::Clear(Some(20)).submit(&handle, &manager, Instant::now() + TIMEOUT);
+    tokio::pin!(clear);
+    assert!(futures_util::poll!(clear.as_mut()).is_pending());
+    drop(switch);
+    activation.await.unwrap();
+    assert!(matches!(
+        clear.await.unwrap().answer().await,
+        Outcome::Cleared { .. }
+    ));
+    let page = handle.read(None, 5).unwrap().wait().await.unwrap().page;
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].kind, super::super::audit::Kind::Cleared);
+    assert_eq!(manager.store().get_active().unwrap().unwrap().id, "home");
     writer.abort();
 }

@@ -126,3 +126,82 @@ async fn profile_audit_replies_are_private_and_writer_backed() {
     assert_eq!(last["outcome"], "page");
     bridge.shutdown();
 }
+
+#[tokio::test]
+async fn profile_audit_records_restored_startup_and_manual_switches() {
+    use snitchwatch_bridge::profiles::store::{Profile, ProfileStore};
+
+    let runtime = tempfile::tempdir().unwrap();
+    let state = runtime.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let uid = std::fs::metadata(&state).unwrap().uid();
+    {
+        let store = ProfileStore::open(&state.join("profiles.sqlite3")).unwrap();
+        for (id, name, active) in [("home", "Home", true), ("office", "Office", false)] {
+            store
+                .upsert_profile(&Profile {
+                    id: id.into(),
+                    name: name.into(),
+                    active,
+                    network_matchers: vec![],
+                    rules: vec![],
+                })
+                .unwrap();
+        }
+    }
+    let config = BridgeConfig {
+        grpc_listen: GrpcListen::UserUnix(runtime.path().join("g").join("daemon.sock")),
+        ws_socket_path: runtime.path().join("w").join("bridge.sock"),
+        cache_capacity: 64,
+    };
+    let mut options = RunOptions::in_process();
+    options.storage = Storage::Persistent(state);
+    let bridge = run_with_options(config, options).await.unwrap();
+    let mut ws = connect_stream(&bridge.ws_socket_path, bridge.ws_token.as_str()).await;
+    let startup = request(
+        &mut ws,
+        json!({"action": "profileAudit", "requestId": "startup"}),
+    )
+    .await;
+    let records = startup["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "startup");
+    assert_eq!(records[0]["trigger"], "startup");
+    assert_eq!(records[0]["to"], json!({"id": "home", "name": "Home"}));
+    assert_eq!(records[0]["actorUid"], Value::Null);
+    assert_eq!(records[0]["network"], Value::Null);
+
+    for id in ["office", "office"] {
+        ws.send(Message::Text(
+            json!({"action": "activateProfile", "id": id}).to_string(),
+        ))
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let ServerMessage::ProfileChanged {
+                    active_profile_id: active,
+                } = next_server_message(&mut ws).await
+                {
+                    assert_eq!(active.as_deref(), Some(id));
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+    let page = request(
+        &mut ws,
+        json!({"action": "profileAudit", "requestId": "changed"}),
+    )
+    .await;
+    let records = page["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["kind"], "activated");
+    assert_eq!(records[0]["trigger"], "manual");
+    assert_eq!(records[0]["actorUid"], uid);
+    assert_eq!(records[0]["from"], json!({"id": "home", "name": "Home"}));
+    assert_eq!(records[0]["to"], json!({"id": "office", "name": "Office"}));
+    bridge.shutdown();
+}

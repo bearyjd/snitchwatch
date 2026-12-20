@@ -41,7 +41,7 @@ pub mod store;
 pub mod tasks;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, OnceLock};
 
 use tokio::sync::{broadcast, Mutex, Notify};
 use tracing::{error, info};
@@ -53,6 +53,8 @@ use crate::profiles::materializer::{materialize_profile_in, materialize_rule_in,
 use crate::profiles::store::{ManualChoice, Profile, ProfileRule, ProfileStore, StoreError};
 use crate::rule_policy::RuleProblem;
 use crate::ws_messages::StorageStatus;
+use audit::{profile_ref, sanitise_network, Kind, Record, Trigger};
+use audit_writer::AuditHandle;
 use snitchwatch_proto::protocol::Rule;
 
 /// Most rules one profile holds.
@@ -116,6 +118,7 @@ pub struct ProfilesManager {
     bus: broadcast::Sender<ProfileEvent>,
     rule_sink: Arc<dyn ProfileRuleSink>,
     storage: StorageStatus,
+    audit: OnceLock<AuditHandle>,
     /// Serializes manual choices and network observations, so an
     /// auto-switch can't land between a click and its saved choice.
     switch_lock: Mutex<()>,
@@ -160,6 +163,7 @@ impl ProfilesManager {
                 persistent: false,
                 reason: None,
             },
+            audit: OnceLock::new(),
             switch_lock: Mutex::new(()),
             last_settled: StdMutex::new(None),
             latest_network: StdMutex::new(None),
@@ -168,6 +172,69 @@ impl ProfilesManager {
             enforce_requested: Notify::new(),
             pass_lock: Mutex::new(()),
         }
+    }
+
+    /// Attach the writer at startup, before starting profile or GUI tasks.
+    /// A repeated attachment cannot replace the writer or record startup twice.
+    pub async fn attach_audit(&self, writer: AuditHandle) {
+        let _switch = self.switch_lock.lock().await;
+        if self.audit.set(writer).is_ok() {
+            let active = self.store.get_active().unwrap_or_else(|error| {
+                error!(%error, "profiles: couldn't read the active profile for the startup audit");
+                None
+            });
+            self.record_audit(
+                Kind::Startup,
+                Trigger::Startup,
+                None,
+                active.as_ref(),
+                None,
+                None,
+            );
+        }
+    }
+
+    /// The caller holds switch_lock through the state change and the offer.
+    fn record_audit(
+        &self,
+        kind: Kind,
+        trigger: Trigger,
+        from: Option<&Profile>,
+        to: Option<&Profile>,
+        observed_network: Option<&str>,
+        actor: Option<u32>,
+    ) {
+        let Some(writer) = self.audit.get() else {
+            return;
+        };
+        let network = if writer.network_mirror() {
+            observed_network.map(sanitise_network).or_else(|| {
+                if matches!(trigger, Trigger::Manual | Trigger::ProfileDeleted) {
+                    self.current_network().as_deref().map(sanitise_network)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        let _ = writer.record(Record {
+            seq: 0, // Assigned with the producer epoch by the writer handle.
+            at_ms: writer.now_ms(),
+            kind,
+            trigger,
+            from: from.and_then(|p| profile_ref(&p.id, &p.name)),
+            to: to.and_then(|p| profile_ref(&p.id, &p.name)),
+            network,
+            actor_uid: actor,
+            enforcement: None,
+            dropped_before: None,
+        });
+    }
+
+    fn current_network(&self) -> Option<String> {
+        let latest = lock(&self.latest_network).clone();
+        latest.or_else(|| lock(&self.last_settled).clone())
     }
 
     pub fn with_rule_sink(mut self, sink: Arc<dyn ProfileRuleSink>) -> Self {
@@ -273,17 +340,26 @@ impl ProfilesManager {
             .ok_or_else(|| ProfilesError::UnknownProfile(id.to_string()))
     }
 
-    /// `_actor` is the requester's uid (`None` for in-process senders); it is
-    /// threaded through for the transition audit log and not read yet.
-    pub async fn delete_profile(&self, id: &str, _actor: Option<u32>) -> Result<(), ProfilesError> {
+    /// `actor` is the requester's uid (`None` for in-process senders).
+    pub async fn delete_profile(&self, id: &str, actor: Option<u32>) -> Result<(), ProfilesError> {
         let _switch = self.switch_lock.lock().await;
-        let was_active = self.store.get_profile(id)?.is_some_and(|p| p.active);
+        let active = self.store.get_profile(id)?.filter(|p| p.active);
         self.store.delete_profile(id)?;
+        if let Some(profile) = &active {
+            self.record_audit(
+                Kind::Deactivated,
+                Trigger::ProfileDeleted,
+                Some(profile),
+                None,
+                None,
+                actor,
+            );
+        }
         let chosen = self.store.manual_choice()?;
         if chosen.is_some_and(|c| c.profile_id.as_deref() == Some(id)) {
             self.store.clear_manual_choice()?;
         }
-        if was_active {
+        if active.is_some() {
             self.reset_statuses(None);
             self.request_enforcement();
             let _ = self
@@ -337,25 +413,40 @@ impl ProfilesManager {
     }
 
     /// Manually activate `id`; the choice is saved with the newest network
-    /// seen, or the last settled one (issue #82, see module docs). `_actor` as
+    /// seen, or the last settled one (issue #82, see module docs). `actor` as
     /// for [`Self::delete_profile`].
-    pub async fn activate(&self, id: &str, _actor: Option<u32>) -> Result<(), ProfilesError> {
+    pub async fn activate(&self, id: &str, actor: Option<u32>) -> Result<(), ProfilesError> {
         let _switch = self.switch_lock.lock().await;
-        self.activate_inner(id)?;
+        self.activate_inner(id, Trigger::Manual, actor, None)?;
         self.save_manual_choice(Some(id))
     }
 
     /// Deactivate whatever's active, as a manual choice of no profile.
-    /// `_actor` as for [`Self::delete_profile`].
-    pub async fn deactivate(&self, _actor: Option<u32>) -> Result<(), ProfilesError> {
+    /// `actor` as for [`Self::delete_profile`].
+    pub async fn deactivate(&self, actor: Option<u32>) -> Result<(), ProfilesError> {
         let _switch = self.switch_lock.lock().await;
-        self.deactivate_inner()?;
+        if let Some(active) = self.store.get_active()? {
+            self.store.set_active(None)?;
+            self.record_audit(
+                Kind::Deactivated,
+                Trigger::Manual,
+                Some(&active),
+                None,
+                None,
+                actor,
+            );
+            self.reset_statuses(None);
+            self.request_enforcement();
+            let _ = self
+                .bus
+                .send(ProfileEvent::ActiveProfileChanged { profile_id: None });
+            self.changed();
+        }
         self.save_manual_choice(None)
     }
 
     fn save_manual_choice(&self, profile_id: Option<&str>) -> Result<(), ProfilesError> {
-        let latest = lock(&self.latest_network).clone();
-        let network = latest.or_else(|| lock(&self.last_settled).clone());
+        let network = self.current_network();
         self.chose_this_run
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.store.set_manual_choice(&ManualChoice {
@@ -365,9 +456,38 @@ impl ProfilesManager {
         Ok(())
     }
 
-    fn activate_inner(&self, id: &str) -> Result<(), ProfilesError> {
+    fn activate_inner(
+        &self,
+        id: &str,
+        trigger: Trigger,
+        actor: Option<u32>,
+        network: Option<&str>,
+    ) -> Result<(), ProfilesError> {
+        let previous = if trigger == Trigger::Network {
+            Some(self.store.get_active()?)
+        } else {
+            // A failed audit snapshot must not prevent manual activation.
+            self.audit.get().and_then(|_| self.store.get_active().ok())
+        };
+        let already_active = previous
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.id == id);
+        if already_active && trigger == Trigger::Network {
+            return Ok(());
+        }
         let profile = self.profile(id)?;
         self.store.set_active(Some(id))?;
+        if let Some(previous) = previous.filter(|_| !already_active) {
+            self.record_audit(
+                Kind::Activated,
+                trigger,
+                previous.as_ref(),
+                Some(&profile),
+                network,
+                actor,
+            );
+        }
         self.reset_statuses(Some(&profile));
         self.request_enforcement();
         info!(id = %profile.id, "profile activated");
@@ -375,19 +495,6 @@ impl ProfilesManager {
             profile_id: Some(profile.id),
         });
         self.changed();
-        Ok(())
-    }
-
-    fn deactivate_inner(&self) -> Result<(), ProfilesError> {
-        if self.store.get_active()?.is_some() {
-            self.store.set_active(None)?;
-            self.reset_statuses(None);
-            self.request_enforcement();
-            let _ = self
-                .bus
-                .send(ProfileEvent::ActiveProfileChanged { profile_id: None });
-            self.changed();
-        }
         Ok(())
     }
 
@@ -512,7 +619,23 @@ impl ProfilesManager {
                     return Ok(());
                 }
                 Some(made_on) if *made_on == network => return Ok(()),
-                _ => self.store.clear_manual_choice()?,
+                _ => {
+                    let held_profile = self.audit.get().and_then(|_| {
+                        choice
+                            .profile_id
+                            .as_deref()
+                            .and_then(|id| self.profile(id).ok())
+                    });
+                    self.store.clear_manual_choice()?;
+                    self.record_audit(
+                        Kind::ManualChoiceCleared,
+                        Trigger::Network,
+                        held_profile.as_ref(),
+                        None,
+                        Some(&network),
+                        None,
+                    );
+                }
             }
         }
         let profiles = self.store.list_profiles()?;
@@ -523,11 +646,7 @@ impl ProfilesManager {
         let Some(matched) = matcher::find_matching_profile(candidates, Some(&network)) else {
             return Ok(());
         };
-        let already = self.store.get_active()?.is_some_and(|p| p.id == matched);
-        if already {
-            return Ok(());
-        }
-        self.activate_inner(&matched)
+        self.activate_inner(&matched, Trigger::Network, None, Some(&network))
     }
 }
 
@@ -568,3 +687,7 @@ pub mod audit_writer_gates;
 mod lock_order_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "audit_transition_tests.rs"]
+mod audit_transition_tests;

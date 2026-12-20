@@ -169,6 +169,10 @@ fn refused<T>(e: TrySendError<T>) -> Refused {
 }
 
 impl AuditHandle {
+    pub(super) fn now_ms(&self) -> i64 {
+        (self.clock)()
+    }
+
     /// Offers `record` (its `seq` and `droppedBefore` are set here). Never
     /// waits.
     pub fn record(&self, mut record: Record) -> Result<Offered, WriterGone> {
