@@ -87,6 +87,24 @@ other argument (`crates/snitchwatch-bridge-cli/src/cli.rs:49-60`).
 | Scanner (userspace) | `scanner-cli` prints JSON; exit 0 clean, 1 actionable anomalies, 2 could not run | `crates/scanner-cli/src/main.rs:12-15` |
 | Scanner (privileged) | binary `snitchwatch-scanner-privileged`, broker `snitchwatch-scanner-broker`; no usage text read in this pass | `crates/scanner-privileged/Cargo.toml:17-18`; `crates/scanner-broker/Cargo.toml:7-8` |
 
+## Grouped Connections and IP research: desktop checks
+
+- [ ] With a Connections filter active, collapse a group. Reload the same filter
+  and confirm the group stays collapsed. Change the filter and look for matching
+  groups to expand. Confirm an excluded pending row leaves its host collapsed.
+- [ ] In **Settings & Diagnostics → IP research providers**, confirm the built-ins
+  start disabled. Enable a built-in, open **Research…** on a concrete public IPv4
+  row, and confirm the preview shows the provider, initial recipient, and exact
+  URL. While the route is unverified, the preview shows its verification status
+  and omits **Open in browser**.
+- [ ] With an enabled custom provider you control, confirm the browser opens the
+  previewed URL after clicking **Open in browser**. Confirm cancelling the preview
+  leaves the browser closed and that ineligible rows have no research action.
+- [ ] Before marking a built-in verified, check its exact lookup in a logged-out
+  browser and record the date, final recipient, and result in the provider review.
+
+[IP research usage](../README.md#privacy) · [Provider review](prp/ip-research-actions.md)
+
 ## Connection history: real-host check
 
 A **tower** step: it needs a real system-bridge host and is not run by this

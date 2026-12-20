@@ -11,6 +11,12 @@ GUI reads zones, services, ports and policies from the host firewalld service.
 Firewalld can request administrator authorization for Saved reads or confirmed
 edits. The app still reaches the OpenSnitch bridge via its mounted Unix socket.
 
+Current source also includes grouped Connections filtering and the local
+IP research preview. Enabled custom providers open in the desktop browser
+after an explicit confirmation. Built-in providers need route verification
+before launch. These features use the existing Flatpak permissions.
+[IP research usage](../../README.md#privacy)
+
 The published [r16.2 bundle](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
 uses source `552eb6f8` and predates this grant. Its internal Flatpak branch
 remains `r16.2-candidate`. The Tower bridge image uses a separate source pin.

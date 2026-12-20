@@ -7,11 +7,11 @@ steps.
 
 ## Unreleased
 
-These changes merged after r16.2. The Tower system-image source pin uses the bridge changes at `b69e0429`,
-including schema v5 and authenticated history control. Host Firewall is part of the Kirigami GUI and needs a
-separately built Flatpak to ship to users.
-[Changes since r16.2](https://github.com/bearyjd/snitchwatch/compare/r16.2...b69e0429) ·
-[Tower pin](https://github.com/bearyjd/bazzite-tower/pull/318)
+This section tracks source changes since r16.2. The accepted Tower system-image pin uses bridge source
+`468425c1`, which includes schema v5, authenticated history control, and `historyV1`. Host Firewall ships
+with a separate Kirigami GUI build.
+[Changes through the Tower pin](https://github.com/bearyjd/snitchwatch/compare/r16.2...468425c1) ·
+[Tower pin](https://github.com/bearyjd/bazzite-tower/commit/7e81ad4e1f9e40b2e50fcd4bc78dcaa0d9388a34)
 
 ### IP research
 
@@ -120,6 +120,10 @@ Qt tests, not on a real display.
   blocklists together, each as Healthy, Warning, Problem or Unknown with a link to its detail page. The
   history row is fixed text with a link, not live state.
   [#476](https://github.com/bearyjd/snitchwatch/pull/476)
+- Collapsing a group in Connections keeps it closed while the filter stays the same.
+  Changing the filter can expand matches again. A matching pending decision can
+  expand its host if all parent groups are open.
+  [#503](https://github.com/bearyjd/snitchwatch/pull/503)
 - Connections shows its `verdict:`, `app:`, `host:`, `port:` and `country:` search terms as removable chips.
   The search text stays the single source of truth, malformed terms are shown with a warning, and `verdict:`
   is now a recognized term.
@@ -151,9 +155,9 @@ Off by default and local only. Findings are kept in memory (lost on restart), no
 analysis export. The bridge offers it only with a persistent state folder.
 
 - When enabled, the bridge downloads the abuse.ch Feodo Tracker IP blocklist and the Spamhaus DROP IPv4 and
-  IPv6 lists at runtime, keeps them in memory, and checks each new connection destination. Hits appear on a
+  IPv6 lists at runtime, caches them locally, and checks each new connection destination. Hits appear on a
   read-only Threat Feeds page. A feed is refreshed about every 6 hours, never more than once an hour, and a
-  failed refresh keeps the previous list. Feeds that fail strict parsing are rejected whole. The bridge
+  failed refresh keeps the previous list until it expires. Parsing rejects a malformed list in full. The bridge
   advertises `threatFeedsV1` only when the feature is available, and older bridges show an update message. The
   Spamhaus terms for this use and the 6 hour interval are an open maintainer decision. The feed download
   against the real hosts was not tested, only a fake fetcher.
@@ -164,6 +168,24 @@ analysis export. The bridge offers it only with a persistent state folder.
   held while silent mode is on. This is a desktop-side change with no wire change. Tested with headless Qt
   tests; no notification or real display was observed.
   [#486](https://github.com/bearyjd/snitchwatch/pull/486)
+- Consent now covers the specific feed list shown at enablement. A changed set of feeds
+  requires fresh consent before fetching resumes. Lists expire after three days.
+  Disabling removes consent and cached lists but preserves the hourly fetch limit.
+  [#489](https://github.com/bearyjd/snitchwatch/pull/489)
+
+### Work in progress
+
+- The bridge accepts filters and time ranges on `historyQuery` with `historyFilterV1`.
+  The desktop has a parser and paging controller for this protocol. The History page
+  still uses its existing page filters and older-page search.
+  [#492](https://github.com/bearyjd/snitchwatch/pull/492) · [#495](https://github.com/bearyjd/snitchwatch/pull/495) · [#497](https://github.com/bearyjd/snitchwatch/pull/497) ·
+  [#499](https://github.com/bearyjd/snitchwatch/pull/499) · [#500](https://github.com/bearyjd/snitchwatch/pull/500) · [#501](https://github.com/bearyjd/snitchwatch/pull/501)
+- Profile changes now carry the caller’s user ID for activation, deactivation and deletion.
+  The bounded audit log and writer are in source. The audit interface is pending.
+  [#491](https://github.com/bearyjd/snitchwatch/pull/491) · [#494](https://github.com/bearyjd/snitchwatch/pull/494) · [#496](https://github.com/bearyjd/snitchwatch/pull/496)
+- The bridge adds text redaction routines for future process details. The process
+  details interface is pending.
+  [#493](https://github.com/bearyjd/snitchwatch/pull/493)
 
 ### Monitoring, packaging, and reliability
 

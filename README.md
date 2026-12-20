@@ -16,8 +16,10 @@ work together, and the Bazzite scanner is a separate workspace component.
 
 The latest published GUI bundle is [r16.2](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2),
 built from `552eb6f8`. It predates the Host Firewall page added to main.
-The source at `b69e0429` also includes the bridge's first history control
-messages. Bazzite Tower pins and builds the bridge for its system image.
+Bazzite Tower builds its system bridge from a separate source pin. The current
+accepted pin, `468425c1`, includes authenticated history control and `historyV1`.
+[Tower source pin](https://github.com/bearyjd/bazzite-tower/commit/7e81ad4e1f9e40b2e50fcd4bc78dcaa0d9388a34)
+
 The GUI Flatpak has its own release process. See the
 [changelog](CHANGELOG.md) for the release history and the
 [roadmap](ROADMAP.md) for the current feature and deployment status.
@@ -164,6 +166,13 @@ window closed to the tray) brings the running window to the front instead
 of starting a second copy. If the running copy does not answer within a few
 seconds, the new launch starts normally rather than doing nothing.
 
+### Grouped Connections in source builds
+
+Collapse a group while filtering to keep it closed as connections update.
+Changing the filter can expand matching groups again. A matching pending
+decision can also expand its host while the parent groups are open.
+[#503](https://github.com/bearyjd/snitchwatch/pull/503)
+
 ### Crash log
 
 Panics are written to `$XDG_STATE_HOME/snitchwatch/crash.log` (default
@@ -172,12 +181,18 @@ Panics are written to `$XDG_STATE_HOME/snitchwatch/crash.log` (default
 
 ### Privacy
 
+**Threat Feeds** in source builds is off by default. With a compatible
+bridge, enabling it downloads public IP lists and checks destinations locally.
+Review a finding with **Deny this address…** and save the rule to block it. If the set of
+feeds changes, review it and enable it again to resume downloads. Lists expire
+after three days.
+[#484](https://github.com/bearyjd/snitchwatch/pull/484) · [#486](https://github.com/bearyjd/snitchwatch/pull/486) · [#489](https://github.com/bearyjd/snitchwatch/pull/489)
+
 **Research…** on a concrete connection opens a local provider chooser, then a
 preview of the IP, provider, initial recipient host, and exact URL. Hurricane
 Electric, AbuseIPDB, and rdap.org (an intermediary) are **off by default**.
-When enabled, these built-in routes offer a preview and require route verification
-before **Open in browser** becomes available. Custom providers can open from
-their preview once enabled.
+Enabled built-ins are preview-only pending route verification. For an enabled
+custom provider, click **Open in browser** in the preview to launch it.
 Manage them separately under **Settings & Diagnostics → IP research providers**,
 including a minimal custom-provider add/remove form. Enabling a provider sends nothing. This
 feature sends nothing without an explicit **Open in browser** click after the
