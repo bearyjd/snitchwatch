@@ -157,17 +157,29 @@ fn old_records_are_dropped_at_load_and_at_each_append() {
         3,
         &format!(
             "{},{}",
-            ONE_RECORD.replace("\"seq\":7", "\"seq\":1").replace("1799999999000", &old.to_string()),
-            ONE_RECORD.replace("\"seq\":7", "\"seq\":2").replace("1799999999000", &kept.to_string()),
+            ONE_RECORD
+                .replace("\"seq\":7", "\"seq\":1")
+                .replace("1799999999000", &old.to_string()),
+            ONE_RECORD
+                .replace("\"seq\":7", "\"seq\":2")
+                .replace("1799999999000", &kept.to_string()),
         ),
     );
     let ring = Ring::parse(json.as_bytes(), NOW).unwrap();
-    assert_eq!(seqs(&ring), [2], "the 91 day old record is gone, the 89 day one kept");
+    assert_eq!(
+        seqs(&ring),
+        [2],
+        "the 91 day old record is gone, the 89 day one kept"
+    );
 
     let mut ring = Ring::new();
     ring.push(act(NOW - 10 * DAY), NOW - 10 * DAY);
     ring.push(act(NOW), NOW + 81 * DAY);
-    assert_eq!(seqs(&ring), [2], "an append drops what is now older than 90 days");
+    assert_eq!(
+        seqs(&ring),
+        [2],
+        "an append drops what is now older than 90 days"
+    );
 }
 
 #[test]
@@ -201,7 +213,10 @@ fn parse_refuses_a_bad_profile_id_and_out_of_order_seqs() {
     let json = file_json(1, 9, &format!("{ONE_RECORD},{a}"));
     assert!(Ring::parse(json.as_bytes(), NOW).is_err(), "seqs must rise");
     let json = file_json(1, 9, &format!("{ONE_RECORD},{ONE_RECORD}"));
-    assert!(Ring::parse(json.as_bytes(), NOW).is_err(), "no duplicate seq");
+    assert!(
+        Ring::parse(json.as_bytes(), NOW).is_err(),
+        "no duplicate seq"
+    );
 }
 
 #[test]
@@ -223,8 +238,17 @@ fn parse_cuts_and_sanitises_what_the_file_says() {
     let ring = Ring::parse(file_json(1, 8, &record).as_bytes(), NOW).unwrap();
     let r = &ring.records()[0];
     assert_eq!(r.to.as_ref().unwrap().name.chars().count(), MAX_NAME_CHARS);
-    assert_eq!(r.network.as_ref().unwrap().chars().count(), MAX_NETWORK_CHARS);
-    let sample = r.enforcement.as_ref().unwrap().reason_sample.as_ref().unwrap();
+    assert_eq!(
+        r.network.as_ref().unwrap().chars().count(),
+        MAX_NETWORK_CHARS
+    );
+    let sample = r
+        .enforcement
+        .as_ref()
+        .unwrap()
+        .reason_sample
+        .as_ref()
+        .unwrap();
     assert_eq!(sample.chars().count(), MAX_REASON_CHARS);
 }
 
@@ -241,7 +265,7 @@ fn parse_keeps_only_the_newest_two_hundred() {
 #[test]
 fn insert_by_seq_places_a_late_record_in_order_and_refuses_a_repeat() {
     let mut ring = Ring::new();
-    let mut late = |seq: u64| {
+    let late = |seq: u64| {
         let mut r = act(NOW);
         r.seq = seq;
         r
@@ -275,16 +299,28 @@ fn strip_network_all_blanks_every_record_and_deletes_none() {
 fn a_page_is_newest_first_with_a_cursor_to_the_next() {
     let ring = ring_of(10);
     let first = ring.page(None, 4);
-    assert_eq!(first.records.iter().map(|r| r.seq).collect::<Vec<_>>(), [10, 9, 8, 7]);
+    assert_eq!(
+        first.records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [10, 9, 8, 7]
+    );
     assert_eq!(first.next_before_seq, Some(7));
     let second = ring.page(first.next_before_seq, 4);
-    assert_eq!(second.records.iter().map(|r| r.seq).collect::<Vec<_>>(), [6, 5, 4, 3]);
+    assert_eq!(
+        second.records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [6, 5, 4, 3]
+    );
     let last = ring.page(second.next_before_seq, 4);
-    assert_eq!(last.records.iter().map(|r| r.seq).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(
+        last.records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        [2, 1]
+    );
     assert_eq!(last.next_before_seq, None, "nothing older");
     let exact = ring.page(Some(5), 4);
     assert_eq!(exact.records.len(), 4);
-    assert_eq!(exact.next_before_seq, None, "record 1 is the last, none older than it");
+    assert_eq!(
+        exact.next_before_seq, None,
+        "record 1 is the last, none older than it"
+    );
     assert!(ring.page(Some(1), 4).records.is_empty());
 }
 
@@ -321,7 +357,10 @@ fn worst_record() -> Record {
         seq: 0,
         at_ms: NOW,
         kind: Kind::Enforced,
-        from: Some(ProfileRef { id: id.clone(), name: name.clone() }),
+        from: Some(ProfileRef {
+            id: id.clone(),
+            name: name.clone(),
+        }),
         to: Some(ProfileRef { id, name }),
         trigger: Trigger::Enforcement,
         network: Some("\u{1d4b3}".repeat(MAX_NETWORK_CHARS)),
@@ -343,14 +382,28 @@ fn two_hundred_maximal_records_fit_the_cap_without_dropping_any() {
         ring.push(worst_record(), NOW);
     }
     let bytes = ring.to_bytes_within(MAX_FILE_BYTES as usize).unwrap();
-    assert!(bytes.len() as u64 <= MAX_FILE_BYTES, "{} bytes", bytes.len());
+    assert!(
+        bytes.len() as u64 <= MAX_FILE_BYTES,
+        "{} bytes",
+        bytes.len()
+    );
     assert_eq!(ring.records().len(), MAX_RECORDS);
-    assert_eq!(Ring::parse(&bytes, NOW).unwrap().records().len(), MAX_RECORDS);
+    assert_eq!(
+        Ring::parse(&bytes, NOW).unwrap().records().len(),
+        MAX_RECORDS
+    );
 }
 
 fn text(max: usize) -> impl Strategy<Value = String> {
     proptest::collection::vec(
-        prop_oneof![Just('\u{1d4b3}'), Just('"'), Just('\\'), Just('a'), Just('\u{e9}'), Just('\u{202e}')],
+        prop_oneof![
+            Just('\u{1d4b3}'),
+            Just('"'),
+            Just('\\'),
+            Just('a'),
+            Just('\u{e9}'),
+            Just('\u{202e}')
+        ],
         0..=max,
     )
     .prop_map(|c| c.into_iter().collect())
@@ -410,7 +463,10 @@ fn an_appended_record_is_saved_owner_only_and_loads_back() {
     store.append(act(NOW), NOW);
     store.append(act(NOW), NOW);
     assert!(store.persistent());
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let again = AuditStore::load(path, NOW);
     assert_eq!(seqs(again.ring()), [1, 2]);
     assert_eq!(again.ring().next_seq(), 3, "seqs continue after a restart");
@@ -427,7 +483,10 @@ fn a_saved_file_never_exceeds_the_cap() {
         store.append(worst_record(), NOW);
     }
     assert!(fs::metadata(&path).unwrap().len() <= MAX_FILE_BYTES);
-    assert_eq!(AuditStore::load(path, NOW).ring().records().len(), MAX_RECORDS);
+    assert_eq!(
+        AuditStore::load(path, NOW).ring().records().len(),
+        MAX_RECORDS
+    );
 }
 
 fn assert_unreadable_and_untouched(path: &Path, snapshot: impl Fn() -> Vec<u8>) {
@@ -444,7 +503,7 @@ fn assert_unreadable_and_untouched(path: &Path, snapshot: impl Fn() -> Vec<u8>) 
 
 #[test]
 fn a_bad_file_is_kept_in_memory_only_and_left_byte_identical() {
-    for (label, contents) in [
+    for (_label, contents) in [
         ("bad json", b"{ nope".to_vec()),
         ("higher v", file_json(2, 8, ONE_RECORD).into_bytes()),
         ("oversize", vec![b' '; MAX_FILE_BYTES as usize + 1]),
@@ -454,7 +513,6 @@ fn a_bad_file_is_kept_in_memory_only_and_left_byte_identical() {
         fs::write(&path, &contents).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_unreadable_and_untouched(&path, || fs::read(&path).unwrap());
-        let _ = label;
     }
 }
 
@@ -500,7 +558,10 @@ fn a_fifo_is_unreadable_without_hanging_and_left_alone() {
     let path = d.path().join(AUDIT_FILE_NAME);
     mkfifo(&path);
     assert_unreadable_and_untouched(&path, Vec::new);
-    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_fifo_like());
+    assert!(fs::symlink_metadata(&path)
+        .unwrap()
+        .file_type()
+        .is_fifo_like());
 }
 
 trait FifoLike {
@@ -542,17 +603,28 @@ fn a_write_that_fails_before_the_rename_leaves_the_old_file_intact() {
     let before = fs::read(&path).unwrap();
 
     fs::set_permissions(d.path(), fs::Permissions::from_mode(0o500)).unwrap();
-    assert_eq!(store.append(act(NOW), NOW), 2, "the record is kept in memory");
+    assert_eq!(
+        store.append(act(NOW), NOW),
+        2,
+        "the record is kept in memory"
+    );
     assert!(!store.persistent());
     assert_eq!(store.reason(), Some(SAVE_FAILED_REASON));
     fs::set_permissions(d.path(), fs::Permissions::from_mode(0o700)).unwrap();
 
     assert_eq!(fs::read(&path).unwrap(), before, "the old file is intact");
-    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "and no temp file is left");
-    assert_eq!(seqs(&AuditStore::load(path.clone(), NOW).ring().clone()), [1]);
+    assert_eq!(
+        fs::read_dir(d.path()).unwrap().count(),
+        1,
+        "and no temp file is left"
+    );
+    assert_eq!(seqs(AuditStore::load(path.clone(), NOW).ring()), [1]);
 
     store.append(act(NOW), NOW);
-    assert!(store.persistent() && store.reason().is_none(), "recovers on the next write");
+    assert!(
+        store.persistent() && store.reason().is_none(),
+        "recovers on the next write"
+    );
     assert_eq!(seqs(AuditStore::load(path, NOW).ring()), [1, 2, 3]);
 }
 
@@ -561,7 +633,10 @@ fn a_write_that_fails_before_the_rename_leaves_the_old_file_intact() {
 fn replaced_with_new(path: &Path) {
     replace_bridge_owned(path, b"NEW").expect("replaceable");
     assert_eq!(fs::read(path).unwrap(), b"NEW");
-    assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[test]
@@ -616,7 +691,10 @@ fn a_file_of_another_user_is_not_replaced() {
     let path = d.path().join(AUDIT_FILE_NAME);
     fs::write(&path, b"precious").unwrap();
     let me = crate::state_file::effective_uid();
-    assert!(is_unsafe(replace_as(&path, b"NEW", me + 1)), "another euid owns nothing here");
+    assert!(
+        is_unsafe(replace_as(&path, b"NEW", me + 1)),
+        "another euid owns nothing here"
+    );
     assert_eq!(fs::read(&path).unwrap(), b"precious");
     replace_as(&path, b"NEW", me).expect("the same check passes for the owner");
     assert_eq!(fs::read(&path).unwrap(), b"NEW");
@@ -640,7 +718,10 @@ fn a_fifo_is_not_replaced_and_does_not_hang() {
     let path = d.path().join(AUDIT_FILE_NAME);
     mkfifo(&path);
     assert!(is_unsafe(replace_bridge_owned(&path, b"NEW")));
-    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_fifo_like());
+    assert!(fs::symlink_metadata(&path)
+        .unwrap()
+        .file_type()
+        .is_fifo_like());
 }
 
 #[test]
@@ -656,7 +737,11 @@ fn save_replacing_writes_the_ring_over_an_unreadable_file_and_unblocks_saving() 
     assert!(store.persistent() && store.reason().is_none());
     assert_eq!(seqs(AuditStore::load(path.clone(), NOW).ring()), [1]);
     store.append(act(NOW), NOW);
-    assert_eq!(seqs(AuditStore::load(path, NOW).ring()), [1, 2], "saving works again");
+    assert_eq!(
+        seqs(AuditStore::load(path, NOW).ring()),
+        [1, 2],
+        "saving works again"
+    );
 }
 
 #[test]
