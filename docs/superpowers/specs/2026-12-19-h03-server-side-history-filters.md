@@ -258,7 +258,10 @@ is two statements:
 
 **Window and ledger.** For filtered pages, the page window `[lo, hi]` is the
 **scanned** span: from the frontier `ts_ms`, or `fromMs` at `RangeStart`, up to
-the cursor (or `toMs`, or now). It is not derived from the events kept, so
+the cursor (or `toMs`, or now, whichever is sooner: a range may end up to a day
+past the clock, and time after now is not recorded time). A page that read to
+the oldest row with no range keeps the unfiltered end-of-history window. It is
+not derived from the events kept, so
 `lo_for` (`reader_page.rs:112-125`) gains a frontier input. Gap and session
 rows are read for the scanned window as today. **Gaps are not filtered**: an
 outage hides matching and non-matching events alike. The page says

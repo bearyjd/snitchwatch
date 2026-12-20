@@ -133,7 +133,9 @@ impl Loaded {
                     return from.min(self.hi_ms);
                 }
             } else {
-                return scan.frontier.map_or(self.hi_ms, |(ts, _)| ts.min(self.hi_ms));
+                return scan
+                    .frontier
+                    .map_or(self.hi_ms, |(ts, _)| ts.min(self.hi_ms));
             }
         }
         if end_of_history {

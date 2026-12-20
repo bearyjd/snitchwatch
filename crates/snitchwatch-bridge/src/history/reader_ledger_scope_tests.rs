@@ -51,7 +51,12 @@ fn a_zero_match_page_across_an_outage_carries_its_gap_rows_for_the_scanned_windo
         .filter(|s| s.start_ms >= 10 && s.end_ms <= 20)
         .collect();
     assert!(!under.is_empty());
-    assert!(under.iter().all(|s| s.kind == Kind::Gap), "{under:?}");
+    assert!(
+        under
+            .iter()
+            .all(|s| s.kind != Kind::Recorded && !s.gaps.is_empty()),
+        "{under:?}"
+    );
 }
 
 #[test]
@@ -127,7 +132,10 @@ fn a_range_start_window_begins_at_the_range_start_and_carries_the_gap_before_the
     let page = fx.page_scoped(&scope, None, 10);
     assert_eq!(page.end, End::RangeStart);
     assert_eq!(page.window_lo_ms, 5, "the range's start");
-    assert_eq!(page.window_hi_ms, 18, "the range's end, as it ends sooner than now");
+    assert_eq!(
+        page.window_hi_ms, 18,
+        "the range's end, as it ends sooner than now"
+    );
     assert_eq!(page.gaps.len(), 1, "{:?}", page.gaps);
 }
 
@@ -151,7 +159,10 @@ fn an_unranged_filtered_read_that_reaches_the_oldest_row_keeps_the_unfiltered_en
     fx.lost(3, 5, 1);
     let page = fx.page_scoped(&miss_scope(), None, 10);
     assert_eq!(page.end, End::OldestRecorded);
-    assert_eq!(page.window_lo_ms, 1, "the oldest ledger row, as for any page");
+    assert_eq!(
+        page.window_lo_ms, 1,
+        "the oldest ledger row, as for any page"
+    );
     assert_eq!(page.gaps.len(), 1);
 }
 
@@ -165,7 +176,13 @@ fn only_filtered_or_ranged_pages_say_what_their_gaps_cover() {
     let json = serde_json::to_value(&unfiltered).unwrap();
     assert!(json.get("gapsScope").is_none());
     let ranged = fx.page_scoped(&scope_with(Default::default(), Some((0, 10))), None, 10);
-    assert_eq!(serde_json::to_value(&ranged).unwrap()["gapsScope"], "window");
+    assert_eq!(
+        serde_json::to_value(&ranged).unwrap()["gapsScope"],
+        "window"
+    );
     let filtered = fx.page_scoped(&miss_scope(), None, 10);
-    assert_eq!(serde_json::to_value(&filtered).unwrap()["gapsScope"], "window");
+    assert_eq!(
+        serde_json::to_value(&filtered).unwrap()["gapsScope"],
+        "window"
+    );
 }

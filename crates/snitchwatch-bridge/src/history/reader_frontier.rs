@@ -258,7 +258,10 @@ impl Read<'_> {
         };
         // The ledger window ends no later than the head: a range may end past
         // the clock, and the stretch after now is not recorded time.
-        let hi = self.request.cursor.map_or_else(|| head.min(to), |c| c.ts_ms);
+        let hi = self
+            .request
+            .cursor
+            .map_or_else(|| head.min(to), |c| c.ts_ms);
         let range_from = scoped.scope.range().filter(|_| reached).map(|r| r.from_ms);
         self.loaded.scan = Some(Scan::new(view, run.after, hi, range_from));
         self.loaded.events = run.rows;

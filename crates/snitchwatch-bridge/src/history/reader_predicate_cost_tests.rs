@@ -116,8 +116,14 @@ fn check(m: &Measured, from: Option<Cursor>, rows_before: u32, deadline: Duratio
     );
     match &m.outcome {
         Outcome::Page(page) => {
-            let scan = page.scan.as_ref().expect("a filtered page says what it scanned");
-            assert!(scan.examined > 0, "a page that stepped no row is not a page");
+            let scan = page
+                .scan
+                .as_ref()
+                .expect("a filtered page says what it scanned");
+            assert!(
+                scan.examined > 0,
+                "a page that stepped no row is not a page"
+            );
             assert_eq!(scan.matched, 0, "the filter matches nothing");
             assert!(page.events.is_empty());
             let stepped = rows_before + u32::try_from(scan.examined).unwrap();
@@ -162,12 +168,18 @@ fn the_worst_case_filter_over_the_longest_rows_moves_the_frontier_and_ends_in_ti
             let m = measure(&fx, &scope, cursor);
             let rows = check(&m, cursor, stepped, fx.limits.query_deadline);
             report(&format!("tied {tied}, request {n}"), &m, rows);
-            assert!(rows > 0, "the first request of a worst-case store stepped no row");
+            assert!(
+                rows > 0,
+                "the first request of a worst-case store stepped no row"
+            );
             stepped += rows;
             let Outcome::Page(page) = m.outcome else {
                 unreachable!()
             };
-            assert!(page.partial.is_some(), "{ROWS} worst-case rows are more than a request");
+            assert!(
+                page.partial.is_some(),
+                "{ROWS} worst-case rows are more than a request"
+            );
             cursor = page.next_cursor;
         }
     }
