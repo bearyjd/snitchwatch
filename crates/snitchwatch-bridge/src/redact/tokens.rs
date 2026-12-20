@@ -23,7 +23,7 @@ const MIN_ENTROPY_BITS: f64 = 4.0;
 pub(super) fn scan(s: &mut Scan) -> Result<(), RedactError> {
     let n = s.bytes.len();
     s.tick(3 * n)?;
-    prefix_tokens(s);
+    prefix_tokens(s)?;
     runs(s, is_hex, MIN_HEX_RUN, false);
     runs(s, is_entropy_byte, MIN_ENTROPY_RUN, true);
     Ok(())
@@ -39,14 +39,15 @@ fn is_entropy_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'_' | b'=' | b'-')
 }
 
-fn prefix_tokens(s: &mut Scan) {
+fn prefix_tokens(s: &mut Scan) -> Result<(), RedactError> {
     let b = s.bytes;
     let n = b.len();
     let mut i = 0;
+    let mut work = 0;
     while i < n {
         let starts_token =
             b[i].is_ascii_alphanumeric() && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
-        match starts_token.then(|| token_len(b, i)).flatten() {
+        match starts_token.then(|| token_len(b, i, &mut work)).flatten() {
             Some(len) => {
                 s.secret(i, i + len);
                 i += len;
@@ -54,38 +55,45 @@ fn prefix_tokens(s: &mut Scan) {
             None => i += 1,
         }
     }
+    s.tick(work)
+}
+
+/// Count the bytes of `rest` that satisfy `pred` from the start, and add them
+/// to `work` (so the linear-time tests see the cost of every scan).
+fn run_len(rest: &[u8], work: &mut usize, pred: fn(u8) -> bool) -> usize {
+    let len = rest.iter().take_while(|&&c| pred(c)).count();
+    *work += len + 1;
+    len
 }
 
 /// Length of a secret-shaped token that starts at `i`, if there is one.
-fn token_len(b: &[u8], i: usize) -> Option<usize> {
+fn token_len(b: &[u8], i: usize, work: &mut usize) -> Option<usize> {
     let rest = &b[i..];
     for p in PREFIXES {
         if rest.starts_with(p.as_bytes()) {
-            let tail = rest[p.len()..].iter().take_while(|&&c| is_tail(c)).count();
+            let tail = run_len(&rest[p.len()..], work, is_tail);
             return (tail >= MIN_TAIL).then_some(p.len() + tail);
         }
     }
     if rest.starts_with(b"AKIA") {
-        let tail = rest[4..]
-            .iter()
-            .take_while(|&&c| c.is_ascii_uppercase() || c.is_ascii_digit())
-            .count();
+        let tail = run_len(&rest[4..], work, |c| {
+            c.is_ascii_uppercase() || c.is_ascii_digit()
+        });
         return (tail >= 16).then_some(4 + tail);
     }
     if rest.starts_with(b"eyJ") && (i == 0 || !(is_tail(b[i - 1]) || b[i - 1] == b'.')) {
-        return jwt_len(rest);
+        return jwt_len(rest, work);
     }
     None
 }
 
 /// `eyJ...` `.` segment `.` segment (the signature may be empty).
-fn jwt_len(rest: &[u8]) -> Option<usize> {
-    let seg = |from: usize| rest[from..].iter().take_while(|&&c| is_tail(c)).count();
-    let a = seg(0);
+fn jwt_len(rest: &[u8], work: &mut usize) -> Option<usize> {
+    let a = run_len(rest, work, is_tail);
     (rest.get(a) == Some(&b'.')).then_some(())?;
-    let b = seg(a + 1);
+    let b = run_len(&rest[a + 1..], work, is_tail);
     (b > 0 && rest.get(a + 1 + b) == Some(&b'.')).then_some(())?;
-    let c = seg(a + b + 2);
+    let c = run_len(&rest[a + b + 2..], work, is_tail);
     Some(a + b + 2 + c)
 }
 

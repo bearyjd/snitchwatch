@@ -19,31 +19,14 @@ pub(super) fn scan_words(s: &mut Scan, words: &[Range<usize>]) -> Result<(), Red
         s.tick(inner.len() + 1)?;
         let prev_text = prev.as_ref().map(|p| &s.text[p.clone()]);
         let list_mode = matches!(prev_text, Some("-o" | "--options" | "--opt"));
-        let form_mode =
-            prev_text.is_some_and(|p| p == "-d" || p == "--json" || p.starts_with("--data"));
         url_rules(s, &inner)?;
-        assignments(
-            s,
-            &inner,
-            Mode {
-                list: list_mode,
-                form: form_mode,
-            },
-        )?;
+        assignments(s, &inner, list_mode)?;
         if let Some(next) = words.get(i + 1) {
             separated_flag(s, &inner, next);
         }
         prev = Some(inner);
     }
     Ok(())
-}
-
-#[derive(Clone, Copy)]
-struct Mode {
-    /// A `-o` list: a comma ends a value.
-    list: bool,
-    /// A `-d` body: `&` ends a value.
-    form: bool,
 }
 
 /// Stage 4: the userinfo of `scheme://user[:pass]@host` and the values of
@@ -106,11 +89,12 @@ fn separated_flag(s: &mut Scan, flag: &Range<usize>, next: &Range<usize>) {
 /// word. A name starts at the word start or after whitespace, `;`, `,`, `&`,
 /// `=`, a quote or a bracket. A quoted value runs to its closing quote; an
 /// unquoted one to whitespace or `;` (also `&` in a form body, also `,` in a
-/// `-o` list). A word holding both `=` and `&` is a form body.
-fn assignments(s: &mut Scan, r: &Range<usize>, mode: Mode) -> Result<(), RedactError> {
+/// `-o` list). A word holding both `=` and `&` is a form body, which covers
+/// every `-d` and `--data*` value that can hold a pair.
+fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactError> {
     let b = s.bytes;
     let slice = &b[r.clone()];
-    let form = mode.form || (slice.contains(&b'=') && slice.contains(&b'&'));
+    let form = slice.contains(&b'=') && slice.contains(&b'&');
     let mut i = r.start;
     while i < r.end {
         if !is_name_byte(b[i]) || !name_boundary(b, r.start, i) {
@@ -123,7 +107,7 @@ fn assignments(s: &mut Scan, r: &Range<usize>, mode: Mode) -> Result<(), RedactE
         }
         s.tick(j - i)?;
         if j < r.end && b[j] == b'=' && is_sensitive_name(&s.text[i..j]) {
-            let end = value_end(b, j + 1, r.end, form, mode.list);
+            let end = value_end(b, j + 1, r.end, form, list);
             s.tick(end - j)?;
             if end > j + 1 {
                 s.secret(j + 1, end);
