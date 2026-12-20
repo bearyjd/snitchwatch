@@ -105,6 +105,14 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/HistoryRuleEvidence.qml"),
     ),
     (
+        "HistorySearchBar.qml",
+        include_str!("../../qml/HistorySearchBar.qml"),
+    ),
+    (
+        "HistoryRangeBar.qml",
+        include_str!("../../qml/HistoryRangeBar.qml"),
+    ),
+    (
         "ClipboardCopy.qml",
         include_str!("../../qml/ClipboardCopy.qml"),
     ),

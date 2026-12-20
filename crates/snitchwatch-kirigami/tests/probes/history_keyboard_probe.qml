@@ -35,6 +35,8 @@ Window {
     readonly property var rows: ["/usr/bin/browser, deny, example.test", "/usr/bin/backup, allow, 10.0.0.7",
         "Unknown application, pending-unanswered, Unknown destination"]
     readonly property var pager: ["Find older match", "Newer", "Older"]
+    readonly property var bar: ["Filter history", "Add a filter term", "Time range"]
+    property int olders: 0
 
     function status(enabled) {
         history.statusJson = JSON.stringify({ enabled: enabled, recording: enabled, retentionDays: 7,
@@ -162,9 +164,106 @@ Window {
         probe.step("Escape closes it; focus returns", function () { return probe.control("Delete history") ? "the dialog to close" : ""; }, function () {
             probe.expect(probe.focusedName() === "Delete history…", "focus after Escape is on " + probe.focusedName());
         });
+        // H03-3c: a bridge with historyFilterV1 swaps the page-local fields for
+        // the search bar, the range control and the status line.
+        probe.step("server search", null, function () {
+            history.filterAvailable = true;
+        });
+        probe.step("server search: itinerary", function () { return probe.shown("Filter history"); }, function () {
+            probe.sweep("server search");
+            probe.expect(probe.control("Application on this page") === null && probe.control("Time on this page") === null,
+                         "the page-local fields are offered next to the server search");
+            probe.expect(probe.control("Find older match") === null, "the client-side older search is offered next to the server search");
+            probe.checkItinerary("server search", start,
+                probe.base.concat(["Enable recording…", "Delete history…"], probe.bar, probe.rows, ["Newer", "Older"]));
+        });
+        probe.step("type a filter by keyboard", null, function () {
+            probe.expect(probe.tabTo(start, "Filter history", 16) === "", "no Tab to the filter field");
+            probe.typeText("app:x");
+            probe.expect(probe.control("Filter history").text === "app:x", "typed text is " + probe.control("Filter history").text);
+        });
+        probe.step("with text: itinerary", function () { return probe.shown("Clear filter"); }, function () {
+            probe.sweep("server search with text");
+            probe.checkItinerary("server search with text", start,
+                probe.base.concat(["Enable recording…", "Delete history…"], ["Filter history", "Clear filter"],
+                    probe.bar.slice(1), probe.rows, ["Newer", "Older"]));
+        });
+        probe.step("Space opens the Add filter row", null, function () {
+            probe.expect(probe.tabTo(start, "Add a filter term", 20) === "", "no Tab to Add filter");
+            probe.key(Qt.Key_Space);
+        });
+        probe.step("add row: itinerary", function () { return probe.shown("Add this filter term"); }, function () {
+            probe.sweep("add row");
+            probe.checkItinerary("add row", start,
+                probe.base.concat(["Enable recording…", "Delete history…"], ["Filter history", "Clear filter"],
+                    ["Hide the add filter form", "Filter term kind", "Filter term value", "Add this filter term", "Time range"],
+                    probe.rows, ["Newer", "Older"]));
+        });
+        probe.step("Return in the value adds the term", null, function () {
+            probe.control("Filter term value").forceActiveFocus();
+            probe.typeText("browser");
+            probe.key(Qt.Key_Return);
+            probe.expect(probe.control("Filter history").text === "app:x app:browser",
+                         "adding by keyboard gave " + probe.control("Filter history").text);
+            probe.expect(probe.control("Filter term value").text === "", "the value field was not emptied");
+            // A value that cannot be written is refused, by keyboard too.
+            probe.typeText('a"b');
+            probe.key(Qt.Key_Return);
+            probe.expect(probe.control("Filter history").text === "app:x app:browser", "a quote was added");
+            const refusal = probe.find(probe.contentItem, it => it.objectName === "historyAddError" && it.visible);
+            probe.expect(refusal !== null && String(refusal.Accessible.name).includes("quote"),
+                         "the refusal is not shown, or a screen reader does not get its text");
+        });
+        probe.step("Space closes the row; Clear filter by Space", null, function () {
+            probe.expect(probe.tabTo(start, "Hide the add filter form", 24) === "", "no Tab to the toggle");
+            probe.key(Qt.Key_Space);
+            probe.expect(probe.tabTo(start, "Clear filter", 24) === "", "no Tab to Clear filter");
+            probe.key(Qt.Key_Space);
+            probe.expect(probe.control("Filter history").text === "", "Clear filter left " + probe.control("Filter history").text);
+        });
+        probe.step("range by keyboard", function () { return probe.shown("Time range"); }, function () {
+            probe.expect(probe.tabTo(start, "Time range", 24) === "", "no Tab to Time range");
+            probe.key(Qt.Key_Down);
+            probe.key(Qt.Key_Down);
+            probe.key(Qt.Key_Down);
+            probe.key(Qt.Key_Down);
+            probe.expect(probe.focused().currentValue === "custom", "four Downs chose " + probe.focused().currentValue);
+        });
+        probe.step("custom range: itinerary", function () { return probe.shown("Range end (to, not included)"); }, function () {
+            probe.sweep("custom range");
+            probe.checkItinerary("custom range", start,
+                probe.base.concat(["Enable recording…", "Delete history…"], ["Filter history", "Add a filter term", "Time range",
+                    "Range start (from, included)", "Range end (to, not included)"], probe.rows, ["Newer", "Older"]));
+            probe.control("Range start (from, included)").text = "nonsense";
+        });
+        probe.step("a bad range is explained", function () {
+            return probe.find(probe.contentItem, it => it.objectName === "historyRangeProblem" && it.visible) ? "" : "the range problem";
+        }, function () {
+            const why = probe.find(probe.contentItem, it => it.objectName === "historyRangeProblem" && it.visible);
+            probe.expect(String(why.Accessible.name).includes("yyyy-MM-dd HH:mm"), "a screen reader does not get the range problem: " + why.Accessible.name);
+            probe.expect(probe.tabTo(start, "Range start (from, included)", 24) === "", "no Tab to the start field");
+        });
+        probe.step("zero matches: Search older by keyboard", null, function () {
+            history.searchJson = JSON.stringify({ state: "noMatches", text: "No matches between A and B (10 events checked). Search older?",
+                chips: [], canSearchOlder: true, examined: 10, fromMs: 1, toMs: 2, gapsNote: null });
+        });
+        probe.step("Search older: itinerary", function () { return probe.shown("Search older"); }, function () {
+            probe.sweep("search older");
+            const bar = probe.find(probe.contentItem, it => it.objectName === "historySearchBar");
+            probe.olders = 0;
+            bar.olderRequested.connect(() => probe.olders++);
+            probe.expect(probe.tabTo(start, "Search older", 28) === "", "no Tab to Search older");
+            probe.stray(Qt.Key_Space);
+            probe.expect(probe.olders === 0, "a held Space asked for the older page");
+            probe.key(Qt.Key_Space);
+            probe.expect(probe.olders === 1, "Space on Search older asked " + probe.olders + " times");
+        });
         probe.step("names", null, function () {
             probe.sawNames(["Refresh", "Application on this page", "Destination on this page", "Verdict on this page",
-                "Time on this page", probe.rows[0], "Find older match", "Cancel", "Enable recording", "Delete history"]);
+                "Time on this page", probe.rows[0], "Find older match", "Cancel", "Enable recording", "Delete history",
+                "Filter history", "Clear filter", "Add a filter term", "Hide the add filter form", "Filter term kind",
+                "Filter term value", "Add this filter term", "Time range", "Range start (from, included)",
+                "Range end (to, not included)", "Search older"]);
             probe.noMissingNames();
         });
     }

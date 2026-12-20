@@ -15,7 +15,52 @@ Item {
     property string dir: ""
     property var alertWindow: null
     property var pages: ({})
+    // The History controller, for the one shot that seeds it with demo state.
+    property var historyController: null
     StackNav { id: pageNav; stack: runner.window ? runner.window.pageStack : null }
+
+    function findItem(item, name) {
+        if (item.objectName === name) return item;
+        for (const child of item.children) {
+            const found = runner.findItem(child, name);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    // Demo state for the History page. The search text is typed first: the
+    // controller republishes `searchJson` for every edit, so the status goes in last.
+    function seedHistory(custom) {
+        const c = runner.historyController;
+        const page = runner.window.pageStack.currentItem;
+        c.available = true;
+        c.filterAvailable = true;
+        c.statusJson = JSON.stringify({ enabled: true, recording: true, retentionDays: 30,
+            budgetMib: 64, databasePath: "/var/lib/snitchwatch/history.db", health: "ok" });
+        const now = Date.now();
+        c.pageJson = JSON.stringify({ events: [], coverage: [{ kind: "Recorded", start_ms: now - 3600000, end_ms: now }],
+            gaps: [{ cause: "daemon-disconnected", start_ms: now - 2400000, end_ms: now - 2100000 }],
+            window_lo_ms: now - 3600000, window_hi_ms: now, partial: "Scan" });
+        c.canOlder = true;
+        runner.findItem(page, "historySearchField").text =
+            "app:firefox host:example.org port:443 verdict:deny country:DE port:abc";
+        if (custom) {
+            runner.findItem(page, "historyRange").currentIndex = 4;
+            runner.findItem(page, "historyRange").activated(4);
+        }
+        const t = ms => Qt.formatDateTime(new Date(ms), "yyyy-MM-dd HH:mm");
+        c.searchJson = JSON.stringify({ state: "noMatches",
+            text: "No matches between " + t(now - 3600000) + " and " + t(now) + " (4096 events checked). Search older?",
+            chips: [
+                { kind: "app", value: "firefox", problem: null, blocks: false },
+                { kind: "host", value: "example.org", problem: null, blocks: false },
+                { kind: "port", value: "443", problem: null, blocks: false },
+                { kind: "verdict", value: "deny", problem: null, blocks: false },
+                { kind: "country", value: "DE", problem: "country: is not available in history.", blocks: false },
+                { kind: "port", value: "abc", problem: "abc is not a port number.", blocks: true }],
+            canSearchOlder: true, examined: 4096, fromMs: now - 3600000, toMs: now,
+            gapsNote: "During this span, recording had gaps." });
+    }
 
     function replacePage(name) {
         return pageNav.replace(runner.pages[name]);
@@ -46,7 +91,12 @@ Item {
         { name: "connections-map-narrow", page: "connections", mapCollapsed: false, size: [440, 520] },
         // Pilot pages of the rounded style pass.
         { name: "about", page: "about" },
-        { name: "silent-mode", page: "silentMode" }
+        { name: "silent-mode", page: "silentMode" },
+        // History with a server-side search: the controller is seeded with
+        // state (no bridge in demo mode), as a bridge with historyFilterV1
+        // would leave it after a search that found nothing in the last hour.
+        { name: "history-filter", page: "history", historyDemo: true, size: [900, 1150] },
+        { name: "history-filter-custom", historyDemo: "custom", size: [900, 1160] }
     ]
     property string sizedFor: ""
 
@@ -156,6 +206,10 @@ Item {
             }
             if (shot.page && !shot.size) {
                 runner.replacePage(shot.page);
+            }
+            if (shot.historyDemo) {
+                // The page was just created (or is current): seed it on the next frame.
+                Qt.callLater(function () { runner.seedHistory(shot.historyDemo === "custom"); });
             }
             if (shot.expandGroups) {
                 // The page was just created; its groups appear on the next frame.

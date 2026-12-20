@@ -102,6 +102,8 @@ fn main() {
                 "qml/ProfilesPage.qml",
                 "qml/HistoryPage.qml",
                 "qml/HistoryRuleEvidence.qml",
+                "qml/HistorySearchBar.qml",
+                "qml/HistoryRangeBar.qml",
                 "qml/ThreatFeedsPage.qml",
                 "qml/HostFirewallPage.qml",
                 "qml/HostFirewallZone.qml",

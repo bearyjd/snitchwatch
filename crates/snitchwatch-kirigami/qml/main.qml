@@ -266,6 +266,7 @@ Kirigami.ApplicationWindow {
         window: root
         dir: appInfo.screenshotDir
         alertWindow: alertHost.alert
+        historyController: historyController
         pages: ({
             connections: connectionsPageComponent,
             rules: rulesPageComponent,
@@ -273,7 +274,8 @@ Kirigami.ApplicationWindow {
             curatedGroups: curatedGroupsPageComponent,
             recommendedRules: recommendedRulesPageComponent,
             about: aboutPageComponent,
-            silentMode: silentModePageComponent
+            silentMode: silentModePageComponent,
+            history: historyPageComponent
         })
     }
 
