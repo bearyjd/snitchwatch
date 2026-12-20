@@ -27,7 +27,7 @@ async fn a_1_9_daemon_is_not_sent_a_new_source_network_rule() {
         .daemon_version()
         .set(DaemonVersion::parse("mock-1.9.0"));
     assert!(commands
-        .try_route(add(network_rule("100-lan", "source.network"), Some("a1")))
+        .try_route(add(network_rule("100-lan", "source.network"), Some("a1")), &snitchwatch_bridge::Corr::internal("test"))
         .is_none());
     assert_eq!(
         refused(&result(&mut rx).await),
@@ -40,7 +40,7 @@ async fn a_1_9_daemon_is_not_sent_a_new_source_network_rule() {
     );
 
     let (seen, _) = respond(&mut daemon, |_| Some((true, String::new())));
-    commands.try_route(add(network_rule("100-lan", "dest.network"), Some("a2")));
+    commands.try_route(add(network_rule("100-lan", "dest.network"), Some("a2")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(names(&seen), vec!["100-lan".to_string()]);
 }
@@ -59,7 +59,7 @@ async fn an_edit_to_source_network_is_refused_for_1_9_and_sent_for_1_8() {
         "100-x",
         network_rule("100-x", "source.network"),
         Some("e1"),
-    ));
+    ), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(
         refused(&result(&mut rx).await),
         vec![SOURCE_NETWORK_REFUSED.to_string()]
@@ -71,7 +71,7 @@ async fn an_edit_to_source_network_is_refused_for_1_9_and_sent_for_1_8() {
         "100-x",
         network_rule("100-x", "source.network"),
         Some("e2"),
-    ));
+    ), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(names(&seen), vec!["100-x".to_string()]);
 }
@@ -91,10 +91,10 @@ async fn a_disabled_source_network_rule_is_accepted_by_1_9_and_enabling_it_is_re
     // is as safe on 1.9 as on 1.8.
     let mut off = network_rule("100-lan", "source.network");
     off["enabled"] = json!(false);
-    commands.try_route(add(off.clone(), Some("d1")));
+    commands.try_route(add(off.clone(), Some("d1")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     off["name"] = json!("100-x");
-    commands.try_route(update("100-x", off, Some("d2")));
+    commands.try_route(update("100-x", off, Some("d2")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(names(&seen).len(), 2);
 
@@ -103,7 +103,7 @@ async fn a_disabled_source_network_rule_is_accepted_by_1_9_and_enabling_it_is_re
         "100-x",
         network_rule("100-x", "source.network"),
         Some("d3"),
-    ));
+    ), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(
         refused(&result(&mut rx).await),
         vec![SOURCE_NETWORK_REFUSED.to_string()]

@@ -1,6 +1,7 @@
 //! #120 item 38: the DNS entry only where the systemd-resolve account is
 //! found, pinned to the uid it is found at.
 
+use crate::corr::Corr;
 use super::intent_tests::{prepare, submit};
 use super::tests::*;
 use super::*;
@@ -104,7 +105,7 @@ async fn a_dns_opt_in_is_refused_while_unconfirmed() {
         purpose: Purpose::Enable,
         context: Some(IntentContext::for_test()),
         reply: Some(ReplyTo::new(tx)),
-    });
+    }, &Corr::internal("test"));
     let ServerMessage::CuratedDefaultsRequestResult { results, .. } = rx.try_recv().unwrap() else {
         panic!("a ticket while unconfirmed")
     };

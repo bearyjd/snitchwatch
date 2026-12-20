@@ -6,7 +6,8 @@ use snitchwatch_bridge::blocklists::worker::BlocklistTasks;
 use snitchwatch_bridge::cache::rule_hits_handle::RuleHitsHandle;
 use snitchwatch_bridge::curated::manager::CuratedDefaults;
 use snitchwatch_bridge::tray_state::TrayState;
-use snitchwatch_bridge::ws_messages::{ClientMessage, ServerMessage};
+use snitchwatch_bridge::corr::Inbound;
+use snitchwatch_bridge::ws_messages::ServerMessage;
 use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
@@ -26,11 +27,12 @@ pub struct RunningBridge {
     /// here to see what the WebSocket server fans out. The WS server keeps
     /// using its own clone of this same sender.
     pub broadcast_tx: broadcast::Sender<ServerMessage>,
-    /// Inbound `ClientMessage` sender. Tests and the `live_rule_change`
+    /// Inbound `ClientMessage` sender (wrapped in an [`Inbound`]: send
+    /// `msg.into()`, which tags it `b-local-<n>`). Tests and the `live_rule_change`
     /// example push UI-origin messages here — the same channel the WebSocket
     /// server feeds — so they flow through the identical `upstream::apply`
     /// pump (verdict resolution, rule effects), like a WS client frame.
-    pub inbound_tx: mpsc::Sender<ClientMessage>,
+    pub inbound_tx: mpsc::Sender<Inbound>,
     /// Test observation point for the bridge's tray state; external shells
     /// receive it as a `ServerMessage` via `relays.rs`.
     #[doc(hidden)]

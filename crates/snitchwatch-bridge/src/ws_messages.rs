@@ -13,6 +13,7 @@ mod history_control_wire;
 pub(crate) mod history_wire;
 mod profile_wire;
 mod reply_to;
+mod request_id;
 mod rule_wire;
 mod status_wire;
 mod threat_feed_wire;

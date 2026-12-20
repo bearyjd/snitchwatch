@@ -138,7 +138,7 @@ async fn a_held_history_reader_does_not_block_verdicts_or_queue_full_replies() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(message, ClientMessage::SetVerdict { row_id, .. } if row_id == "fixture-row"));
+    assert!(matches!(message.message, ClientMessage::SetVerdict { row_id, .. } if row_id == "fixture-row"));
     assert_eq!(reply(&mut socket, "queued-8").await["outcome"], "busy");
 
     drop(reader);

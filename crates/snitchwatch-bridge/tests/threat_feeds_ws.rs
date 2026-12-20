@@ -67,7 +67,7 @@ struct Bridge {
     broadcast: broadcast::Sender<ServerMessage>,
     _dir: tempfile::TempDir,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
-    _inbound: mpsc::Receiver<snitchwatch_bridge::ws_messages::ClientMessage>,
+    _inbound: mpsc::Receiver<snitchwatch_bridge::Inbound>,
 }
 
 impl Drop for Bridge {

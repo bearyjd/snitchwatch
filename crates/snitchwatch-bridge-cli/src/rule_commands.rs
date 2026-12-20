@@ -38,6 +38,7 @@
 use crate::busy::{BusyGuard, BusyNames};
 use crate::replier::{display_reason, Replier};
 use snitchwatch_bridge::cache::rules::{publish_rules, SharedRulesCache};
+use snitchwatch_bridge::corr::Corr;
 use snitchwatch_bridge::curated::manager::CuratedDefaults;
 use snitchwatch_bridge::daemon_commands::{CommandError, DaemonCommands, SendError};
 use snitchwatch_bridge::rule_policy::RuleProblem;
@@ -93,6 +94,9 @@ struct Answer {
     replier: Replier,
     rules: SharedRulesCache,
     broadcast: broadcast::Sender<ServerMessage>,
+    /// The request's tag, on every daemon command it sends (O04-1). Held
+    /// here because the answer travels into every task the command spawns.
+    corr: Corr,
 }
 
 impl Answer {
@@ -180,7 +184,7 @@ impl RuleCommands {
 
     /// Handle a rule command (`None`), or hand any other message back.
     /// Never waits: replies are awaited on tasks of their own.
-    pub(crate) fn try_route(&self, msg: ClientMessage) -> Option<ClientMessage> {
+    pub(crate) fn try_route(&self, msg: ClientMessage, corr: &Corr) -> Option<ClientMessage> {
         let (command, request_id, reply) = match msg {
             ClientMessage::AddRule {
                 rule,
@@ -200,7 +204,7 @@ impl RuleCommands {
             } => (Command::Delete { rule_id }, request_id, reply),
             other => return Some(other),
         };
-        let answer = self.answer(request_id, reply);
+        let answer = self.answer(request_id, reply, corr);
         let curated_inert = self.curated.as_ref().is_some_and(CuratedDefaults::is_inert);
         match gates::plan(
             &command,
@@ -218,12 +222,13 @@ impl RuleCommands {
         None
     }
 
-    fn answer(&self, request_id: Option<String>, reply: Option<ReplyTo>) -> Answer {
+    fn answer(&self, request_id: Option<String>, reply: Option<ReplyTo>, corr: &Corr) -> Answer {
         Answer {
             request_id: request_id.filter(|id| valid_request_id(id)),
             replier: Replier::new(reply, self.broadcast.clone()),
             rules: self.rules.clone(),
             broadcast: self.broadcast.clone(),
+            corr: corr.clone(),
         }
     }
 
@@ -267,13 +272,16 @@ impl RuleCommands {
             let outcome = match task {
                 Task::Send(change) => {
                     let if_refused = IfRefused::of(&change);
-                    let outcome = sent_outcome(commands.send(change), timeout).await;
+                    let outcome =
+                        sent_outcome(commands.send(change, &answer.corr), timeout).await;
                     if_refused.answer(outcome, refused::CHANGED_NOT_SAVED)
                 }
                 Task::Edit(change, old) => {
-                    edit::run(&commands, &rules, timeout, change, &old).await
+                    edit::run(&commands, &rules, timeout, change, &old, &answer.corr).await
                 }
-                Task::Rename(change, old) => rename::run(&commands, timeout, change, &old).await,
+                Task::Rename(change, old) => {
+                    rename::run(&commands, timeout, change, &old, &answer.corr).await
+                }
             };
             drop(guard);
             answer.finish(outcome).await;
@@ -285,7 +293,7 @@ impl RuleCommands {
         // Only a pure toggle is sent here: a change applied, not saved, is
         // a turn-off.
         let if_refused = IfRefused::of(&notification);
-        let sent = self.commands.send(notification);
+        let sent = self.commands.send(notification, &answer.corr);
         let timeout = self.reply_timeout;
         tokio::spawn(async move {
             match sent_outcome(sent, timeout).await {
@@ -315,9 +323,10 @@ impl RuleCommands {
             return;
         };
         let (curated, commands) = (self.curated.clone(), self.commands.clone());
+        let corr = answer.corr.clone();
         let send = move |name: &str, enabled: bool| match &curated {
-            Some(curated) => curated.send_managed_toggle(name, enabled),
-            None => commands.send_curated_toggle(name, enabled),
+            Some(curated) => curated.send_managed_toggle(name, enabled, &corr),
+            None => commands.send_curated_toggle(name, enabled, &corr),
         };
         let sent = send(name, enabled);
         let timeout = self.reply_timeout;

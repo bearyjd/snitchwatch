@@ -224,7 +224,7 @@ async fn key_collision_retry_is_bounded_and_no_other_error_retries() {
         hooks.cancel_retry.store(cancel, Ordering::Release);
         let service = AnalysisExports::with_hooks(cache(), hooks.clone());
         let mut peer = Peer::new();
-        service.try_route(peer.request("retry"));
+        service.try_route(peer.request("retry"), &snitchwatch_bridge::Corr::internal("test"));
         finish(&service).await;
         assert_eq!(hooks.attempts.load(Ordering::Acquire), calls);
         assert_eq!(peer.reason(), Some(expected));
@@ -240,7 +240,7 @@ async fn capture_unlocks_before_build_and_registry_deduplicates_and_prunes() {
     let service = AnalysisExports::with_hooks(cache, hooks.clone());
     let peer = Peer::new();
     for _ in 0..10 {
-        service.try_route(peer.request("same-session"));
+        service.try_route(peer.request("same-session"), &snitchwatch_bridge::Corr::internal("test"));
         finish(&service).await;
         let reply = tokio::time::timeout(Duration::from_secs(1), peer.session.next_reply())
             .await
@@ -252,12 +252,12 @@ async fn capture_unlocks_before_build_and_registry_deduplicates_and_prunes() {
     assert!(hooks.unlocked.load(Ordering::Acquire));
     drop(peer);
     let next = Peer::new();
-    service.try_route(next.request("next"));
+    service.try_route(next.request("next"), &snitchwatch_bridge::Corr::internal("test"));
     finish(&service).await;
     assert_eq!(service.inner.state.lock().unwrap().sessions.len(), 1);
     next.session.close();
     let another = Peer::new();
-    service.try_route(another.request("another"));
+    service.try_route(another.request("another"), &snitchwatch_bridge::Corr::internal("test"));
     finish(&service).await;
     assert_eq!(service.inner.state.lock().unwrap().sessions.len(), 1);
 }
@@ -270,12 +270,12 @@ async fn absent_private_context_never_exports_or_falls_back() {
     if let ClientMessage::RequestCacheSummaryExport { session, .. } = &mut request {
         *session = None;
     }
-    assert!(service.try_route(request).is_none());
+    assert!(service.try_route(request, &snitchwatch_bridge::Corr::internal("test")).is_none());
     let mut request = peer.request("absent");
     if let ClientMessage::RequestCacheSummaryExport { reply, .. } = &mut request {
         *reply = None;
     }
-    assert!(service.try_route(request).is_none());
+    assert!(service.try_route(request, &snitchwatch_bridge::Corr::internal("test")).is_none());
     assert!(peer.replies.try_recv().is_err());
     assert_eq!(hooks.entered.load(Ordering::Acquire), 0);
 }

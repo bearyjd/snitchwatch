@@ -1,6 +1,7 @@
 //! Per-rule hit counts through `ping`, the rule snapshot and rule commands
 //! (P2.6 Part 1; plan `2026-10-08-rule-insights.md`).
 
+use crate::corr::Corr;
 use super::*;
 use crate::cache::connections::Verdict;
 use crate::ws_messages::VerdictScope;
@@ -237,15 +238,15 @@ async fn a_delete_drops_the_count_confirmed_or_refused_and_a_refused_change_does
         rules: vec![rule("a")],
         ..Default::default()
     };
-    let refused_change = commands.send(change).unwrap();
+    let refused_change = commands.send(change, &Corr::internal("test")).unwrap();
     answer(refused_change.id(), NotificationReplyCode::Error);
     assert_eq!(hits(&svc), vec![pair("a", 1), pair("b", 1)]);
 
-    let refused_delete = commands.send(delete("a")).unwrap();
+    let refused_delete = commands.send(delete("a"), &Corr::internal("test")).unwrap();
     answer(refused_delete.id(), NotificationReplyCode::Error);
     assert_eq!(hits(&svc), vec![pair("b", 1)]);
 
-    let confirmed = commands.send(delete("b")).unwrap();
+    let confirmed = commands.send(delete("b"), &Corr::internal("test")).unwrap();
     answer(confirmed.id(), NotificationReplyCode::Ok);
     assert_eq!(hits(&svc), Vec::new());
 }
@@ -264,7 +265,7 @@ async fn a_confirmed_rule_change_keeps_the_count() {
             r#type: Action::ChangeRule as i32,
             rules: vec![disabled],
             ..Default::default()
-        })
+        }, &Corr::internal("test"))
         .unwrap();
     commands.on_reply(
         stream.stream.id(),

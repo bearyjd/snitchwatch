@@ -6,6 +6,7 @@
 //! exact; where an install goes unanswered, the time is paused, so the
 //! 15 s command timeout passes at once.
 
+use crate::corr::Corr;
 use super::tests::*;
 use super::*;
 use snitchwatch_proto::protocol::{Action, Notification, Rule};
@@ -213,7 +214,7 @@ async fn an_answered_removal_forgets_what_may_apply() {
         *harness.policy.lock().unwrap() = daemon;
         harness.rules.upsert(edited_flatpak());
         turn(&curated, FLATPAK, false);
-        curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() });
+        curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() }, &Corr::internal("test"));
         curated.reconcile().await;
         let removed = vec![sent(Action::ChangeRule), sent(Action::DeleteRule)];
         assert_eq!(harness.seen(), removed);

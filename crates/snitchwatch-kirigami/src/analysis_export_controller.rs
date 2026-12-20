@@ -13,7 +13,7 @@ use snitchwatch_bridge::{
 use std::{
     path::Path,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::AtomicU64,
         Arc, Mutex,
     },
     time::Instant,
@@ -150,11 +150,7 @@ fn claim(gate: &DeliveryGate, session: u64, id: &str) -> bool {
 }
 fn request_id() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    format!(
-        "export-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
+    crate::request_session::next("export", &NEXT)
 }
 fn cancel_message(id: String) -> ClientMessage {
     ClientMessage::CancelCacheSummaryExport {

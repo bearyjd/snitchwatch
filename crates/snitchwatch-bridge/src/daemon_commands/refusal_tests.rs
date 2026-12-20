@@ -1,6 +1,7 @@
 //! A daemon `ERROR` reaches the rules cache too (tower r12): a refused
 //! `DELETE_RULE` means opensnitchd already dropped the rule from memory.
 
+use crate::corr::Corr;
 use super::*;
 use snitchwatch_proto::protocol::{Action, Operator, Rule};
 use tokio::sync::broadcast;
@@ -89,7 +90,7 @@ fn file_left(rules: &RulesSync, name: &str) -> bool {
 #[tokio::test]
 async fn a_refused_delete_unlists_the_rule_before_its_waiter_hears() {
     let (commands, rules, stream, _outbound) = synced();
-    let pending = commands.send(delete("a")).unwrap();
+    let pending = commands.send(delete("a"), &Corr::internal("test")).unwrap();
     commands.on_reply(stream.id(), &refused(pending.id()));
     assert_eq!(listed(&rules), vec!["b"], "before the waiter runs");
     assert!(file_left(&rules, "a"));
@@ -102,13 +103,13 @@ async fn a_refused_delete_unlists_the_rule_before_its_waiter_hears() {
 #[tokio::test(start_paused = true)]
 async fn a_late_refused_delete_within_the_grace_period_still_unlists_the_rule() {
     let (commands, rules, stream, _outbound) = synced();
-    let late = commands.send(delete("a")).unwrap();
+    let late = commands.send(delete("a"), &Corr::internal("test")).unwrap();
     let late_id = late.id();
     assert_eq!(late.wait(SHORT).await, Err(CommandError::Timeout));
     commands.on_reply(stream.id(), &refused(late_id));
     assert_eq!(listed(&rules), vec!["b"]);
 
-    let too_late = commands.send(delete("b")).unwrap();
+    let too_late = commands.send(delete("b"), &Corr::internal("test")).unwrap();
     let too_late_id = too_late.id();
     assert_eq!(too_late.wait(SHORT).await, Err(CommandError::Timeout));
     tokio::time::advance(LATE_REPLY_GRACE + Duration::from_secs(1)).await;
@@ -121,7 +122,7 @@ async fn a_late_refused_delete_within_the_grace_period_still_unlists_the_rule() 
 #[tokio::test]
 async fn a_refusal_from_a_stream_that_is_not_current_is_ignored() {
     let (commands, rules, stream, _outbound) = synced();
-    let pending = commands.send(delete("a")).unwrap();
+    let pending = commands.send(delete("a"), &Corr::internal("test")).unwrap();
     let (other, _rx) = commands.open_stream(Some(crate::daemon_commands::PeerKey::Tcp(
         std::net::SocketAddr::from(([127, 0, 0, 1], 2)),
     )));

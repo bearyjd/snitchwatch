@@ -501,6 +501,8 @@ impl Ui for UiService {
         let safe_what = display_summary(&row.process, &row.dst_host);
         let slot_what = crate::prompt_slot::plain_summary(&row.process, &row.dst_host);
         let row_id = row.id.clone();
+        // The row's `ask-<n>` id only: no process, host or path (O04-1).
+        info!(row = %row_id, "prompt arrived");
         let verdict_rx = {
             let mut cache = self.cache.lock().await;
             // Filtering paused (tray "Pause filtering"): auto-allow (Once)
@@ -569,6 +571,12 @@ impl Ui for UiService {
         {
             Ok(resolution) => resolution,
             Err(unanswered) => {
+                if matches!(
+                    unanswered,
+                    answer_wait::Unanswered::Settled(UnansweredVerdict::TimedOut(_))
+                ) {
+                    info!(row = %row_id, "prompt timed out");
+                }
                 if let Some(decision) = decision {
                     let outcome = match unanswered {
                         answer_wait::Unanswered::GuiLost

@@ -61,7 +61,7 @@ fn preview_message(rules: Vec<serde_json::Value>) -> ClientMessage {
 
 async fn preview_id(import: &RulesImport, rx: &mut broadcast::Receiver<ServerMessage>) -> String {
     let rule = snitchwatch_bridge::rule_io::export_rule(&host_rule("new", "deny"));
-    assert!(import.try_route(preview_message(vec![rule])).is_none());
+    assert!(import.try_route(preview_message(vec![rule]), &snitchwatch_bridge::Corr::internal("test")).is_none());
     match next_import_message(rx).await {
         ServerMessage::RulesImportPreview {
             preview_id,
@@ -104,7 +104,7 @@ async fn other_messages_pass_through_the_router() {
     let daemon = daemon(Vec::new());
     let import = task(&daemon, Duration::from_secs(600));
     assert_eq!(
-        import.try_route(ClientMessage::Undo),
+        import.try_route(ClientMessage::Undo, &snitchwatch_bridge::Corr::internal("test")),
         Some(ClientMessage::Undo)
     );
 }
@@ -115,7 +115,7 @@ async fn export_is_unavailable_until_rules_load_then_lists_them() {
     let import = task(&daemon, Duration::from_secs(600));
     let mut rx = daemon.broadcast.subscribe();
 
-    assert!(import.try_route(export_message()).is_none());
+    assert!(import.try_route(export_message(), &snitchwatch_bridge::Corr::internal("test")).is_none());
     match next_import_message(&mut rx).await {
         ServerMessage::RulesExport {
             document,
@@ -130,7 +130,7 @@ async fn export_is_unavailable_until_rules_load_then_lists_them() {
     }
 
     daemon.cache.lock().unwrap().set_unknown();
-    import.try_route(export_message());
+    import.try_route(export_message(), &snitchwatch_bridge::Corr::internal("test"));
     assert!(matches!(
         next_import_message(&mut rx).await,
         ServerMessage::RulesExportUnavailable { .. }
@@ -156,15 +156,15 @@ async fn import_and_export_are_refused_on(transport: DaemonTransport) {
     let import = task(&daemon, Duration::from_secs(600));
     let mut rx = daemon.broadcast.subscribe();
 
-    import.try_route(export_message());
+    import.try_route(export_message(), &snitchwatch_bridge::Corr::internal("test"));
     match next_import_message(&mut rx).await {
         ServerMessage::RulesExportUnavailable { reason, .. } => assert_eq!(reason, TCP_REFUSED),
         other => panic!("{other:?}"),
     }
     let rule = snitchwatch_bridge::rule_io::export_rule(&host_rule("new", "deny"));
-    import.try_route(preview_message(vec![rule]));
+    import.try_route(preview_message(vec![rule]), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(refusal(&mut rx).await, TCP_REFUSED);
-    import.try_route(apply_message("any"));
+    import.try_route(apply_message("any"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(refusal(&mut rx).await, TCP_REFUSED);
 }
 
@@ -185,7 +185,7 @@ async fn apply_is_refused_for_an_unknown_preview_or_after_any_rule_change() {
     let import = task(&daemon, Duration::from_secs(600));
     let mut rx = daemon.broadcast.subscribe();
 
-    import.try_route(apply_message("nope"));
+    import.try_route(apply_message("nope"), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(refusal(&mut rx).await, UNKNOWN_PREVIEW);
 
     // The expiry tick prunes the rule between preview and apply.
@@ -211,12 +211,12 @@ async fn apply_is_refused_for_an_unknown_preview_or_after_any_rule_change() {
     .await
     .expect("the expiry tick never pruned the rule");
     tick.abort();
-    import.try_route(apply_message(&id));
+    import.try_route(apply_message(&id), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(refusal(&mut rx).await, STALE_PREVIEW);
 
     // A fresh preview applies, once.
     let id = preview_id(&import, &mut rx).await;
-    import.try_route(apply_message(&id));
+    import.try_route(apply_message(&id), &snitchwatch_bridge::Corr::internal("test"));
     match next_import_message(&mut rx).await {
         ServerMessage::RulesImportResult {
             applied,
@@ -225,7 +225,7 @@ async fn apply_is_refused_for_an_unknown_preview_or_after_any_rule_change() {
         } => assert_eq!((applied, preview_id.as_str()), (1, id.as_str())),
         other => panic!("{other:?}"),
     }
-    import.try_route(apply_message(&id));
+    import.try_route(apply_message(&id), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(refusal(&mut rx).await, UNKNOWN_PREVIEW);
 }
 
@@ -236,7 +236,7 @@ async fn a_preview_expires() {
     let mut rx = daemon.broadcast.subscribe();
     let id = preview_id(&import, &mut rx).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    import.try_route(apply_message(&id));
+    import.try_route(apply_message(&id), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(refusal(&mut rx).await, UNKNOWN_PREVIEW);
 }
 
@@ -247,9 +247,9 @@ async fn a_second_apply_is_refused_while_one_runs() {
     let import = task(&daemon, Duration::from_secs(600));
     let mut rx = daemon.broadcast.subscribe();
     let first = preview_id(&import, &mut rx).await;
-    import.try_route(apply_message(&first));
+    import.try_route(apply_message(&first), &snitchwatch_bridge::Corr::internal("test"));
     let second = preview_id(&import, &mut rx).await;
-    import.try_route(apply_message(&second));
+    import.try_route(apply_message(&second), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(refusal(&mut rx).await, IMPORT_RUNNING);
 }
 
@@ -262,7 +262,7 @@ async fn an_apply_of_more_than_2000_rules_is_refused_and_the_preview_kept() {
     let rules: Vec<_> = (0..=MAX_APPLY_RULES)
         .map(|i| snitchwatch_bridge::rule_io::export_rule(&host_rule(&format!("r{i:05}"), "deny")))
         .collect();
-    import.try_route(preview_message(rules));
+    import.try_route(preview_message(rules), &snitchwatch_bridge::Corr::internal("test"));
     let ServerMessage::RulesImportPreview {
         preview_id, items, ..
     } = next_import_message(&mut rx).await
@@ -276,9 +276,9 @@ async fn an_apply_of_more_than_2000_rules_is_refused_and_the_preview_kept() {
         include,
         reply: None,
     };
-    import.try_route(apply(all.clone()));
+    import.try_route(apply(all.clone()), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(refusal(&mut rx).await, TOO_MANY_AT_ONCE);
-    import.try_route(apply(all[..2].to_vec()));
+    import.try_route(apply(all[..2].to_vec()), &snitchwatch_bridge::Corr::internal("test"));
     assert!(matches!(
         next_import_message(&mut rx).await,
         ServerMessage::RulesImportResult { applied: 2, .. }
@@ -296,7 +296,7 @@ async fn a_refused_document_is_reported_with_a_fixed_reason() {
         request_id: "r".into(),
         document: newer,
         reply: None,
-    });
+    }, &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(
         refusal(&mut rx).await,
         "This file was made by a newer Snitchwatch."
@@ -313,7 +313,7 @@ async fn answers_go_only_to_the_requesting_connection() {
     import.try_route(ClientMessage::ExportRules {
         request_id: "mine".into(),
         reply: Some(ReplyTo::new(tx)),
-    });
+    }, &snitchwatch_bridge::Corr::internal("test"));
     let answer = tokio::time::timeout(Duration::from_secs(5), mine.recv())
         .await
         .unwrap()
@@ -339,7 +339,7 @@ async fn an_apply_publishes_the_rule_list_once() {
     let rules: Vec<_> = (0..20)
         .map(|i| snitchwatch_bridge::rule_io::export_rule(&host_rule(&format!("r{i:02}"), "deny")))
         .collect();
-    import.try_route(preview_message(rules));
+    import.try_route(preview_message(rules), &snitchwatch_bridge::Corr::internal("test"));
     let ServerMessage::RulesImportPreview {
         preview_id, items, ..
     } = next_import_message(&mut rx).await
@@ -351,7 +351,7 @@ async fn an_apply_publishes_the_rule_list_once() {
         preview_id,
         include: items.iter().map(|i| i.name.clone()).collect(),
         reply: None,
-    });
+    }, &snitchwatch_bridge::Corr::internal("test"));
     let mut set_rules = 0;
     loop {
         match tokio::time::timeout(Duration::from_secs(5), rx.recv())
@@ -395,7 +395,7 @@ async fn an_apply_that_ends_early_still_frees_the_task_and_reports() {
         rules: vec![crate::test_daemon::host_rule("100-x", "allow")],
         ..Default::default()
     };
-    let sent = daemon.commands.send(change).unwrap();
+    let sent = daemon.commands.send(change, &snitchwatch_bridge::Corr::internal("test")).unwrap();
     sent.wait(Duration::from_secs(5)).await.unwrap();
     guard.totals.applied = 3;
     drop(guard);
@@ -542,7 +542,7 @@ async fn an_unusable_request_id_is_not_echoed() {
     import.try_route(ClientMessage::ExportRules {
         request_id: "a/<b>".into(),
         reply: None,
-    });
+    }, &snitchwatch_bridge::Corr::internal("test"));
     match next_import_message(&mut rx).await {
         ServerMessage::RulesExport { request_id, .. } => assert_eq!(request_id, ""),
         other => panic!("{other:?}"),
@@ -572,7 +572,7 @@ async fn source_network_is_checked_for_the_daemon_connected_at_apply() {
         reply: None,
     };
 
-    import.try_route(preview(vec![lan.clone()]));
+    import.try_route(preview(vec![lan.clone()]), &snitchwatch_bridge::Corr::internal("test"));
     let ServerMessage::RulesImportPreview {
         preview_id, items, ..
     } = next_import_message(&mut rx).await
@@ -594,7 +594,7 @@ async fn source_network_is_checked_for_the_daemon_connected_at_apply() {
         preview_id,
         include: vec!["lan-in".into()],
         reply: None,
-    });
+    }, &snitchwatch_bridge::Corr::internal("test"));
     let mut outcomes = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -620,7 +620,7 @@ async fn source_network_is_checked_for_the_daemon_connected_at_apply() {
     );
     assert!(names(&seen).is_empty(), "nothing may reach a 1.9 daemon");
 
-    import.try_route(preview(vec![lan]));
+    import.try_route(preview(vec![lan]), &snitchwatch_bridge::Corr::internal("test"));
     let ServerMessage::RulesImportPreview { items, .. } = next_import_message(&mut rx).await else {
         panic!("expected a preview");
     };

@@ -134,7 +134,7 @@ async fn an_added_rule_is_checked_by_the_editor_profile() {
     let mut rx = daemon.broadcast.subscribe();
     let mut timed = export_rule(&bound("100-x", "deny"));
     timed["duration"] = json!("1.5h");
-    assert!(commands.try_route(add(timed, Some("e1"))).is_none());
+    assert!(commands.try_route(add(timed, Some("e1")), &snitchwatch_bridge::Corr::internal("test")).is_none());
     let problems = refused(&result(&mut rx).await);
     assert!(
         problems.iter().any(|p| p.contains("30s, 5m or 1h30m")),
@@ -164,7 +164,7 @@ async fn every_pairing_refusal_reaches_the_editor_path() {
     ] {
         let rule = json!({ "name": "100-x", "enabled": true, "action": "deny",
                            "duration": "always", "operator": operator });
-        commands.try_route(add(rule, Some("e")));
+        commands.try_route(add(rule, Some("e")), &snitchwatch_bridge::Corr::internal("test"));
         refused(&result(&mut rx).await);
     }
     nothing_sent(&mut daemon).await;
@@ -181,7 +181,7 @@ async fn an_add_never_overwrites_an_existing_or_hidden_rule() {
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
     for name in ["100-x", "200-hidden"] {
-        commands.try_route(add(export_rule(&bound(name, "allow")), Some("e")));
+        commands.try_route(add(export_rule(&bound(name, "allow")), Some("e")), &snitchwatch_bridge::Corr::internal("test"));
         assert!(refused(&result(&mut rx).await)
             .iter()
             .any(|p| p == NAME_TAKEN));
@@ -197,7 +197,7 @@ async fn an_added_timed_rule_expires_in_the_cache_from_when_it_was_saved() {
     let mut rx = daemon.broadcast.subscribe();
     let mut timed = export_rule(&bound("100-x", "deny"));
     timed["duration"] = json!("5m");
-    commands.try_route(add(timed, Some("e1")));
+    commands.try_route(add(timed, Some("e1")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     let sent = seen.lock().unwrap()[0].clone();
     assert_eq!(sent.r#type, Action::ChangeRule as i32);
@@ -233,7 +233,7 @@ async fn a_pure_toggle_of_a_stock_rule_is_sent_as_before() {
         .as_object_mut()
         .unwrap()
         .remove("operand");
-    commands.try_route(update("100-stock", toggled, Some("t1")));
+    commands.try_route(update("100-stock", toggled, Some("t1")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(names(&seen), vec!["100-stock"]);
     assert!(!daemon.cache.lock().unwrap().rules().unwrap()["100-stock"].enabled);
@@ -247,12 +247,12 @@ async fn any_other_change_is_checked_by_the_editor_profile() {
     let mut rx = daemon.broadcast.subscribe();
     let mut longer = export_rule(&cached);
     longer["duration"] = json!("1.5h");
-    commands.try_route(update("100-x", longer, Some("u1")));
+    commands.try_route(update("100-x", longer, Some("u1")), &snitchwatch_bridge::Corr::internal("test"));
     refused(&result(&mut rx).await);
     let mut unbound = export_rule(&cached);
     unbound["action"] = json!("allow");
     unbound["operator"]["operands"][0]["data"] = json!("curl");
-    commands.try_route(update("100-x", unbound, Some("u2")));
+    commands.try_route(update("100-x", unbound, Some("u2")), &snitchwatch_bridge::Corr::internal("test"));
     assert!(refused(&result(&mut rx).await)
         .iter()
         .any(|p| p.contains("full path")));
@@ -300,7 +300,7 @@ async fn read_only_and_hidden_rules_cannot_be_changed() {
     ] {
         let mut toggled = export_rule(&bound(name, "deny"));
         toggled["enabled"] = json!(false);
-        commands.try_route(update(name, toggled, Some("r")));
+        commands.try_route(update(name, toggled, Some("r")), &snitchwatch_bridge::Corr::internal("test"));
         let reasons = refused(&result(&mut rx).await);
         if name == "200-hidden" {
             // Said as it is: the rule exists but can't be shown.
@@ -340,7 +340,7 @@ async fn each_outcome_reaches_the_asking_request() {
         rule["enabled"] = json!(name == "100-a");
         rule
     };
-    commands.try_route(update("100-a", toggle("100-a"), Some("ra")));
+    commands.try_route(update("100-a", toggle("100-a"), Some("ra")), &snitchwatch_bridge::Corr::internal("test"));
     let (id, outcome) = result_within(&mut rx, Duration::from_secs(5))
         .await
         .unwrap();
@@ -351,7 +351,7 @@ async fn each_outcome_reaches_the_asking_request() {
             reason: "bad <b>regexp</b>".into()
         }
     );
-    commands.try_route(update("100-b", toggle("100-b"), Some("rb")));
+    commands.try_route(update("100-b", toggle("100-b"), Some("rb")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(
         result_within(&mut rx, Duration::from_secs(5))
             .await
@@ -359,7 +359,7 @@ async fn each_outcome_reaches_the_asking_request() {
         ("rb".to_string(), RuleCommandOutcome::Timeout)
     );
     drop(daemon.registration.take());
-    commands.try_route(delete("100-a", Some("rc")));
+    commands.try_route(delete("100-a", Some("rc")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(
         result_within(&mut rx, Duration::from_secs(5))
             .await
@@ -379,7 +379,7 @@ async fn without_a_usable_request_id_there_is_no_result() {
     let mut toggled = export_rule(&bound("100-a", "deny"));
     toggled["enabled"] = json!(false);
     for id in [None, Some("a/b"), Some(&*"a".repeat(65))] {
-        commands.try_route(update("100-a", toggled.clone(), id));
+        commands.try_route(update("100-a", toggled.clone(), id), &snitchwatch_bridge::Corr::internal("test"));
         let set_rules = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match rx.recv().await.unwrap() {
@@ -415,13 +415,13 @@ async fn untrusted_transport_only_toggles_and_deletes(transport: DaemonTransport
     let seen = ok_all(&mut daemon);
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(add(export_rule(&bound("100-new", "deny")), Some("a")));
+    commands.try_route(add(export_rule(&bound("100-new", "deny")), Some("a")), &snitchwatch_bridge::Corr::internal("test"));
     assert!(refused(&result(&mut rx).await)
         .iter()
         .any(|p| p == TCP_REFUSED));
     let mut edited = export_rule(&bound("100-a", "deny"));
     edited["description"] = json!("note");
-    commands.try_route(update("100-a", edited, Some("e")));
+    commands.try_route(update("100-a", edited, Some("e")), &snitchwatch_bridge::Corr::internal("test"));
     assert!(refused(&result(&mut rx).await)
         .iter()
         .any(|p| p == TCP_REFUSED));
@@ -429,16 +429,16 @@ async fn untrusted_transport_only_toggles_and_deletes(transport: DaemonTransport
         "100-a",
         export_rule(&bound("100-b", "deny")),
         Some("r"),
-    ));
+    ), &snitchwatch_bridge::Corr::internal("test"));
     assert!(refused(&result(&mut rx).await)
         .iter()
         .any(|p| p == TCP_REFUSED));
 
     let mut toggled = export_rule(&bound("100-a", "deny"));
     toggled["enabled"] = json!(false);
-    commands.try_route(update("100-a", toggled, Some("t")));
+    commands.try_route(update("100-a", toggled, Some("t")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
-    commands.try_route(delete("100-a", Some("d")));
+    commands.try_route(delete("100-a", Some("d")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(names(&seen), vec!["100-a", "100-a"]);
 }
@@ -447,7 +447,7 @@ async fn untrusted_transport_only_toggles_and_deletes(transport: DaemonTransport
 async fn other_messages_pass_through() {
     let daemon = daemon(Vec::new());
     assert_eq!(
-        commands(&daemon).try_route(ClientMessage::Undo),
+        commands(&daemon).try_route(ClientMessage::Undo, &snitchwatch_bridge::Corr::internal("test")),
         Some(ClientMessage::Undo)
     );
 }

@@ -25,6 +25,7 @@
 use snitchwatch_proto::protocol::{Action, Notification, Rule};
 
 use super::{DaemonCommands, Guard, PendingReply, SendError};
+use crate::corr::Corr;
 use crate::curated::canonical::{is_legacy, is_unedited};
 use crate::curated::{check_curated_rule, entry_for_rule_name, toggleable, valid_id, CuratedEntry};
 use crate::rule_name::{validate_rule_name, CURATED_DEFAULT_RULE_NAME_PREFIX};
@@ -189,14 +190,18 @@ fn curated_name(name: &str) -> bool {
 impl DaemonCommands {
     /// Send a curated rule command: the only path a rule under the curated
     /// prefix may take to the daemon.
-    pub fn send_curated(&self, command: CuratedCommand) -> Result<PendingReply, SendError> {
+    pub fn send_curated(
+        &self,
+        command: CuratedCommand,
+        corr: &Corr,
+    ) -> Result<PendingReply, SendError> {
         command.check()?;
         if command.rule().is_some_and(|rule| {
             rule.enabled && entry_for_rule_name(&rule.name).is_some_and(|entry| entry.broad())
         }) {
             return Err(SendError::ReservedName);
         }
-        self.dispatch(command.notification)
+        self.dispatch(command.notification, corr)
     }
 
     /// Final broad admission; caller holds its current choice/revision guard.
@@ -205,13 +210,14 @@ impl DaemonCommands {
         command: CuratedCommand,
         generation: u64,
         reenable: bool,
+        corr: &Corr,
     ) -> Result<PendingReply, SendError> {
         let guard = if reenable {
             Guard::Toggle(true)
         } else {
             Guard::Absent
         };
-        self.send_curated_guarded_as(command, generation, guard)
+        self.send_curated_guarded_as(command, generation, guard, corr)
     }
 
     /// [`Self::send_curated_guarded`] replacing the entry's own copy
@@ -220,8 +226,9 @@ impl DaemonCommands {
         &self,
         command: CuratedCommand,
         generation: u64,
+        corr: &Corr,
     ) -> Result<PendingReply, SendError> {
-        self.send_curated_guarded_as(command, generation, Guard::Replace)
+        self.send_curated_guarded_as(command, generation, Guard::Replace, corr)
     }
 
     fn send_curated_guarded_as(
@@ -229,12 +236,14 @@ impl DaemonCommands {
         command: CuratedCommand,
         generation: u64,
         guard: Guard,
+        corr: &Corr,
     ) -> Result<PendingReply, SendError> {
         command.check()?;
         self.dispatch_via_checked(
             command.notification,
             super::Delivery::Usual,
             Some((generation, guard)),
+            corr,
         )
     }
 
@@ -245,8 +254,9 @@ impl DaemonCommands {
         &self,
         command: CuratedCommand,
         generation: u64,
+        corr: &Corr,
     ) -> Result<PendingReply, SendError> {
-        self.send_curated_guarded_as(command, generation, Guard::Present)
+        self.send_curated_guarded_as(command, generation, Guard::Present, corr)
     }
 
     /// A GUI's pure toggle of the curated rule `name` (plan item 13): the
@@ -258,6 +268,7 @@ impl DaemonCommands {
         &self,
         name: &str,
         enabled: bool,
+        corr: &Corr,
     ) -> Result<PendingReply, SendError> {
         let command = {
             let cache = self.rules.cache();
@@ -278,9 +289,10 @@ impl DaemonCommands {
                 command.notification,
                 super::Delivery::Usual,
                 Some((generation, Guard::Toggle(false))),
+                corr,
             );
         }
-        self.send_curated(command)
+        self.send_curated(command, corr)
     }
 }
 
@@ -448,7 +460,7 @@ mod tests {
             ..flatpak().rule()
         };
         let (commands, mut rx, _stream) = connected(vec![daemons.clone(), squatter]);
-        let _reply = commands.send_curated_toggle(&daemons.name, false).unwrap();
+        let _reply = commands.send_curated_toggle(&daemons.name, false, &Corr::internal("test")).unwrap();
         let sent = rx.try_recv().unwrap();
         assert_eq!(sent.r#type, Action::ChangeRule as i32);
         assert_eq!(
@@ -464,7 +476,7 @@ mod tests {
             "user-rule",
         ] {
             assert_eq!(
-                commands.send_curated_toggle(name, true).err(),
+                commands.send_curated_toggle(name, true, &Corr::internal("test")).err(),
                 Some(SendError::ReservedName),
                 "{name}"
             );
@@ -483,13 +495,13 @@ mod tests {
         let (commands, mut rx, _stream) = connected(vec![disabled.clone()]);
         assert_eq!(
             commands
-                .send_curated(CuratedCommand::authorized_install(dns, Some(990)))
+                .send_curated(CuratedCommand::authorized_install(dns, Some(990)), &Corr::internal("test"))
                 .err(),
             Some(SendError::ReservedName)
         );
         assert_eq!(
             commands
-                .send_curated(CuratedCommand::authorized_toggle(&disabled).unwrap())
+                .send_curated(CuratedCommand::authorized_toggle(&disabled).unwrap(), &Corr::internal("test"))
                 .err(),
             Some(SendError::ReservedName)
         );
@@ -517,7 +529,7 @@ mod tests {
         );
         assert_eq!(
             commands
-                .send_curated_guarded(command, generation, false)
+                .send_curated_guarded(command, generation, false, &Corr::internal("test"))
                 .err(),
             Some(SendError::NoDaemon)
         );
@@ -536,7 +548,7 @@ mod tests {
                 .send_curated_guarded(
                     CuratedCommand::authorized_install(dns, Some(990)),
                     generation,
-                    false
+                    false, &Corr::internal("test")
                 )
                 .err(),
             Some(SendError::ReservedName)
@@ -548,7 +560,7 @@ mod tests {
                 .send_curated_guarded(
                     CuratedCommand::authorized_toggle(&disabled).unwrap(),
                     generation,
-                    true
+                    true, &Corr::internal("test")
                 )
                 .err(),
             Some(SendError::ReservedName)
@@ -565,7 +577,7 @@ mod tests {
                 .send_curated_guarded(
                     CuratedCommand::authorized_install(dns, Some(990)),
                     generation,
-                    false
+                    false, &Corr::internal("test")
                 )
                 .err(),
             Some(SendError::ReservedName)
@@ -598,21 +610,21 @@ mod tests {
         );
         assert_eq!(
             commands
-                .send_curated_guarded_delete(delete(), generation)
+                .send_curated_guarded_delete(delete(), generation, &Corr::internal("test"))
                 .err(),
             Some(SendError::NoDaemon)
         );
         assert!(rx.try_recv().is_err());
         let generation = *commands.stream_ready().borrow();
         assert!(commands
-            .send_curated_guarded_delete(delete(), generation)
+            .send_curated_guarded_delete(delete(), generation, &Corr::internal("test"))
             .is_ok());
         assert_eq!(rx.try_recv().unwrap().rules[0].name, name);
         // Gone from the list (same stream): not sent.
         commands.rules.cache().lock().unwrap().remove(name);
         assert_eq!(
             commands
-                .send_curated_guarded_delete(delete(), generation)
+                .send_curated_guarded_delete(delete(), generation, &Corr::internal("test"))
                 .err(),
             Some(SendError::ReservedName)
         );
@@ -640,7 +652,7 @@ mod tests {
             .send_curated_guarded(
                 CuratedCommand::authorized_install(dns, Some(990)),
                 generation,
-                false,
+                false, &Corr::internal("test"),
             )
             .unwrap();
         let queued = first_rx.try_recv().unwrap();
@@ -691,15 +703,15 @@ mod tests {
         assert!(CuratedCommand::delete(&profile_rule.name).is_none());
         let mut renamed = CuratedCommand::install_as(flatpak(), None);
         renamed.notification.rules[0].name = profile_rule.name.clone();
-        assert!(commands.send_curated(renamed).is_err());
+        assert!(commands.send_curated(renamed, &Corr::internal("test")).is_err());
         assert!(commands
-            .send_curated_toggle(&profile_rule.name, false)
+            .send_curated_toggle(&profile_rule.name, false, &Corr::internal("test"))
             .is_err());
         // Profile path: no curated name, deleted or installed.
         assert!(ProfileCommand::delete(&curated_rule.name).is_none());
         assert_eq!(
             commands
-                .send_profile(ProfileCommand::install(curated_rule.clone()))
+                .send_profile(ProfileCommand::install(curated_rule.clone()), &Corr::internal("test"))
                 .err(),
             Some(SendError::ReservedName)
         );

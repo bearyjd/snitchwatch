@@ -3,7 +3,7 @@
 //! message that never reached it, request ids, the results-only feed filter,
 //! and a local row id's bridge session.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 use snitchwatch_bridge::ws_messages::ServerMessage;
 
@@ -23,16 +23,13 @@ pub fn not_sent_text(error: SendClientMessageError) -> &'static str {
     }
 }
 
-/// A new request id, `<prefix>-<pid>-<n>`, unique in this process (the
+/// A new request id, `<prefix>-<session>-<n>` (the session is random per GUI
+/// start, see `request_session`), unique in this process (the
 /// editor's are `edit-…`, "Make a rule…"'s `make-…`). Valid for the bridge
 /// for a short ASCII `prefix`.
 pub fn next_request_id(prefix: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    format!(
-        "{prefix}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
+    crate::request_session::next(prefix, &NEXT)
 }
 
 /// The rule-command sheets' feed filter: results only.

@@ -139,7 +139,7 @@ async fn rules_nothing_manages_are_counted_with_their_cause_and_removable() {
 
     bridge
         .inbound_tx
-        .send(ClientMessage::RemoveLeftoverBlocklistRules)
+        .send(ClientMessage::RemoveLeftoverBlocklistRules.into())
         .await
         .unwrap();
     let mut deleted = Vec::new();

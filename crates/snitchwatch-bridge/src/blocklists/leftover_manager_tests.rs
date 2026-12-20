@@ -2,6 +2,7 @@
 //! nothing manages them, removable on request, announced when the count
 //! changes.
 
+use crate::corr::Corr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -185,7 +186,7 @@ async fn the_gui_message_runs_the_removal_on_the_worker() {
     let mut events = mgr.subscribe();
     let (worker, task) = BlocklistWorker::spawn(mgr.clone());
     assert!(worker
-        .try_route(ClientMessage::RemoveLeftoverBlocklistRules)
+        .try_route(ClientMessage::RemoveLeftoverBlocklistRules, &Corr::internal("test"))
         .is_none());
     tokio::time::timeout(Duration::from_secs(5), async {
         while mgr.leftover_count().is_some() {

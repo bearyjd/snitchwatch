@@ -12,6 +12,7 @@
 use super::steps::{change, step, Step};
 use crate::replier::display_reason;
 use snitchwatch_bridge::cache::rules::SharedRulesCache;
+use snitchwatch_bridge::corr::Corr;
 use snitchwatch_bridge::daemon_commands::{CommandError, DaemonCommands};
 use snitchwatch_bridge::ws_messages::RuleCommandOutcome;
 use snitchwatch_proto::protocol::{Notification, Rule};
@@ -43,17 +44,18 @@ pub(super) async fn run(
     timeout: Duration,
     edit: Notification,
     old: &Rule,
+    corr: &Corr,
 ) -> RuleCommandOutcome {
     let lost = loses_file(old, &edit.rules[0]);
     let if_refused = super::IfRefused::of(&edit);
-    match step(commands, edit, timeout).await {
+    match step(commands, edit, timeout, corr).await {
         Step::Ok => RuleCommandOutcome::Ok,
         Step::Rejected(text) if lost => {
             let restored = Rule {
                 created: 0,
                 ..old.clone()
             };
-            let note = match step(commands, change(restored), timeout).await {
+            let note = match step(commands, change(restored), timeout, corr).await {
                 Step::Ok => RESTORED,
                 _ => {
                     forget(rules, &old.name);

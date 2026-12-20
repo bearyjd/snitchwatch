@@ -1,6 +1,7 @@
 //! Modern broad choices and private results. State is locked before the
 //! connection lease, and a final daemon send retains the state guard.
 use super::*;
+use crate::corr::Corr;
 use crate::curated::intent::{IntentContext, IntentError};
 use crate::daemon_commands::{PendingReply, SendError};
 use crate::ws_messages::{
@@ -437,6 +438,7 @@ impl CuratedDefaults {
         &self,
         name: &str,
         enabled: bool,
+        corr: &Corr,
     ) -> Result<PendingReply, SendError> {
         let mut state = lock(&self.inner.state);
         if state.inert.is_some() {
@@ -457,7 +459,7 @@ impl CuratedDefaults {
                 self.inner.wake.notify_one();
             }
         }
-        self.inner.commands.send_curated_toggle(name, enabled)
+        self.inner.commands.send_curated_toggle(name, enabled, corr)
     }
 
     pub(super) fn flush_request_results(&self) {
@@ -519,9 +521,12 @@ impl CuratedDefaults {
                 return;
             };
             drop(cache);
-            self.inner
-                .commands
-                .send_curated_guarded(command, generation, true)
+            self.inner.commands.send_curated_guarded(
+                command,
+                generation,
+                true,
+                &Corr::internal("curated"),
+            )
         };
         let outcome = Self::wait_sent(sent, Refusal::Add).await;
         let refused = matches!(&outcome, Err(problem) if problem.daemon_refused);
@@ -553,7 +558,10 @@ impl CuratedDefaults {
             // memory before `Save` failed, while the list still shows it
             // off: turn it off again, once (#130, #120 item 12).
             let name = format!("{CURATED_DEFAULT_RULE_NAME_PREFIX}{id}");
-            let undone = self.inner.commands.send_curated_toggle(&name, false);
+            let undone =
+                self.inner
+                    .commands
+                    .send_curated_toggle(&name, false, &Corr::internal("curated"));
             if Self::wait_sent(undone, Refusal::Remove).await.is_err() {
                 warn!(entry = %id, "a refused re-enable of a recommended rule wasn't undone");
             }

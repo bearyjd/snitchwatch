@@ -1,6 +1,7 @@
 //! #130: a refused install is turned off, its consent dropped, and the name
 //! deleted once.
 
+use crate::corr::Corr;
 use super::intent_tests::{prepare, submit};
 use super::tests::*;
 use super::*;
@@ -128,7 +129,7 @@ async fn a_refusal_note_goes_on_remove_and_on_reconnect() {
             harness.resync(Vec::new());
         } else {
             let routed =
-                curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() });
+                curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() }, &Corr::internal("test"));
             assert!(routed.is_none());
         }
         curated.reconcile().await;

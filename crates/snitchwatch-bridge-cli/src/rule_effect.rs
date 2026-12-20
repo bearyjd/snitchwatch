@@ -2,6 +2,7 @@
 //! undo of the GUI's optimistic change. Moved out of `lib.rs` unchanged.
 
 use snitchwatch_bridge::cache::rules::{publish_rules, settle_rule_command, SharedRulesCache};
+use snitchwatch_bridge::corr::Corr;
 use snitchwatch_bridge::daemon_commands::DaemonCommands;
 use snitchwatch_bridge::translator::rule_notification::notification_for_effect;
 use snitchwatch_bridge::translator::upstream::UpstreamEffect;
@@ -16,6 +17,7 @@ pub(crate) fn send(
     commands: &DaemonCommands,
     rules: &SharedRulesCache,
     snapshot_tx: &broadcast::Sender<ServerMessage>,
+    corr: &Corr,
 ) {
     // Rule enable/disable/delete: translate to a daemon
     // notification and send it down the outbound Notifications
@@ -28,7 +30,7 @@ pub(crate) fn send(
     match notification_for_effect(effect, 0) {
         Ok(Some(notification)) => {
             let action = notification.r#type;
-            match commands.send(notification) {
+            match commands.send(notification, corr) {
                 Ok(pending) => {
                     info!(id = pending.id(), action, "sent rule command to daemon");
                     tokio::spawn(settle_rule_command(

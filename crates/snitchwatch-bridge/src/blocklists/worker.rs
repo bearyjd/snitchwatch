@@ -32,6 +32,7 @@ use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 use tracing::warn;
 
+use crate::corr::Corr;
 use crate::blocklists::fetcher::validate_subscription_url;
 use crate::blocklists::store::FetchStatus;
 use crate::blocklists::{spawn_event_pump, BlocklistsManager, ReconcileScope};
@@ -221,7 +222,11 @@ impl BlocklistWorker {
     /// Handle a blocklist `ClientMessage` and return `None`; hand any other
     /// message back untouched for the caller's own routing. Never awaits.
     /// A subscribe URL is validated before it is queued.
-    pub fn try_route(&self, msg: ClientMessage) -> Option<ClientMessage> {
+    ///
+    /// `_corr` is the request's tag. A blocklist job's own daemon commands
+    /// are started by the worker, not by one message (refreshes and installs
+    /// batch many), so they carry `Corr::internal("blocklist")` instead.
+    pub fn try_route(&self, msg: ClientMessage, _corr: &Corr) -> Option<ClientMessage> {
         match msg {
             ClientMessage::SubscribeBlocklist { url } => {
                 match validate_subscription_url(&url) {

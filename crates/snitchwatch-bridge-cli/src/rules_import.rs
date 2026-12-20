@@ -22,6 +22,7 @@
 
 use snitchwatch_bridge::auth::Token;
 use snitchwatch_bridge::cache::rules::{RulesCache, SharedRulesCache};
+use snitchwatch_bridge::corr::Corr;
 use snitchwatch_bridge::daemon_commands::DaemonCommands;
 use snitchwatch_bridge::rule_io::{self, ExportUnavailable};
 use snitchwatch_bridge::ws_messages::{ClientMessage, ReplyTo, ServerMessage};
@@ -80,7 +81,9 @@ impl Default for ImportConfig {
 
 /// The pump's handle to the import task.
 pub(crate) struct RulesImport {
-    tx: mpsc::Sender<ClientMessage>,
+    /// Each request travels with its [`Corr`]: the task has no span to take
+    /// it from.
+    tx: mpsc::Sender<(ClientMessage, Corr)>,
     broadcast: broadcast::Sender<ServerMessage>,
 }
 
@@ -120,7 +123,7 @@ impl RulesImport {
 
     /// Queue an import or export message for the task (`None`), or hand any
     /// other message back. Never waits.
-    pub(crate) fn try_route(&self, msg: ClientMessage) -> Option<ClientMessage> {
+    pub(crate) fn try_route(&self, msg: ClientMessage, corr: &Corr) -> Option<ClientMessage> {
         let (request_id, reply, is_export) = match &msg {
             ClientMessage::ExportRules { request_id, reply } => (request_id, reply, true),
             ClientMessage::PreviewRulesImport {
@@ -135,7 +138,7 @@ impl RulesImport {
             usable(request_id.clone()),
             Replier::new(reply.clone(), self.broadcast.clone()),
         );
-        if self.tx.try_send(msg).is_err() {
+        if self.tx.try_send((msg, corr.clone())).is_err() {
             warn!("rule import queue full; request dropped");
             let reason = QUEUE_FULL.to_string();
             let answer = if is_export {
@@ -190,8 +193,8 @@ fn now_unix_ms() -> u64 {
 }
 
 impl ImportTask {
-    async fn run(mut self, mut rx: mpsc::Receiver<ClientMessage>) {
-        while let Some(msg) = rx.recv().await {
+    async fn run(mut self, mut rx: mpsc::Receiver<(ClientMessage, Corr)>) {
+        while let Some((msg, corr)) = rx.recv().await {
             match msg {
                 ClientMessage::ExportRules { request_id, reply } => {
                     self.export(self.replier(reply), usable(request_id)).await
@@ -212,7 +215,7 @@ impl ImportTask {
                     reply,
                 } => {
                     let replier = self.replier(reply);
-                    if let Err(reason) = self.apply(replier.clone(), &preview_id, include) {
+                    if let Err(reason) = self.apply(replier.clone(), &preview_id, include, corr) {
                         let answer = ServerMessage::RulesImportRefused {
                             request_id: usable(request_id),
                             reason: reason.to_string(),
@@ -330,6 +333,7 @@ impl ImportTask {
         replier: Replier,
         preview_id: &str,
         include: Vec<String>,
+        corr: Corr,
     ) -> Result<(), &'static str> {
         if self.untrusted_peer() {
             return Err(TCP_REFUSED);
@@ -359,11 +363,17 @@ impl ImportTask {
             .iter()
             .filter_map(|name| pending.rules.get(name).cloned())
             .collect();
-        self.start_apply(replier, pending.id, rules);
+        self.start_apply(replier, pending.id, rules, corr);
         Ok(())
     }
 
-    fn start_apply(&self, replier: Replier, preview_id: String, rules: Vec<(Rule, Option<Rule>)>) {
+    fn start_apply(
+        &self,
+        replier: Replier,
+        preview_id: String,
+        rules: Vec<(Rule, Option<Rule>)>,
+        corr: Corr,
+    ) {
         info!(rules = rules.len(), "applying a rule import");
         self.running.store(true, Ordering::SeqCst);
         let run = ApplyRun::new(
@@ -380,6 +390,7 @@ impl ImportTask {
             self.config.reply_timeout,
             self.config.retry_delay,
             self.config.busy.clone(),
+            corr,
         );
         tokio::spawn(async move {
             // The whole guard moves in (not just its `Copy` totals field).

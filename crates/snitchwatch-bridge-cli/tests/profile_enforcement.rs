@@ -109,7 +109,7 @@ async fn nothing_sent(seen: &mut mpsc::Receiver<Notification>) {
 }
 
 async fn send(bridge: &RunningBridge, message: ClientMessage) {
-    bridge.inbound_tx.send(message).await.unwrap();
+    bridge.inbound_tx.send(message.into()).await.unwrap();
 }
 
 /// Create profile "home" with one deny rule, and activate it.

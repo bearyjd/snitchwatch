@@ -13,6 +13,7 @@ pub mod blocklists;
 pub mod bridge_capabilities;
 pub mod cache;
 pub mod client_presence;
+pub mod corr;
 pub mod curated;
 pub mod daemon_alerts;
 pub mod daemon_commands;
@@ -45,4 +46,5 @@ pub mod tray_state;
 pub mod ws_messages;
 pub mod ws_server;
 
+pub use corr::{Corr, Inbound};
 pub use error::BridgeError;

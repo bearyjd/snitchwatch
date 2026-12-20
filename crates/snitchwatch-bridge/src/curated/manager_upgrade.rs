@@ -70,11 +70,15 @@ impl CuratedDefaults {
             drop(cache);
             let rule = command.rule().cloned();
             let sent = if guarded {
+                self.inner.commands.send_curated_guarded_replace(
+                    command,
+                    generation,
+                    &Corr::internal("curated"),
+                )
+            } else {
                 self.inner
                     .commands
-                    .send_curated_guarded_replace(command, generation)
-            } else {
-                self.inner.commands.send_curated(command)
+                    .send_curated(command, &Corr::internal("curated"))
             };
             (sent, rule, status, moved)
         };

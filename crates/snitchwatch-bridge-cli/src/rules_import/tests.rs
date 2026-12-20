@@ -120,7 +120,7 @@ async fn a_full_queue_is_retried_then_reported_busy_and_the_next_rule_goes_out()
         r#type: Action::ChangeRule as i32,
         rules: vec![host_rule("filler", "deny")],
         ..Default::default()
-    }) {
+    }, &snitchwatch_bridge::Corr::internal("test")) {
         fillers.push(pending);
     }
     drop(fillers);
@@ -347,7 +347,7 @@ async fn a_name_another_change_is_saving_is_not_sent() {
         "p".into(),
         Duration::from_secs(5),
         Duration::from_millis(10),
-        busy.clone(),
+        busy.clone(), snitchwatch_bridge::Corr::internal("test"),
     );
     let mut rx = daemon.broadcast.subscribe();
     let totals = run(

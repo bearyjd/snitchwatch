@@ -229,7 +229,12 @@ impl Request {
 
     /// Returns false if the socket has no room to accept a private answer.
     /// No operation is queued in that case.
-    pub(super) fn submit(self, connection: Option<&Connection>, reply: &ReplyTo) -> bool {
+    pub(super) fn submit(
+        self,
+        connection: Option<&Connection>,
+        reply: &ReplyTo,
+        corr: crate::Corr,
+    ) -> bool {
         let Some(reply) = reply.try_reserve_slot() else {
             return false;
         };
@@ -247,6 +252,7 @@ impl Request {
             None
         };
         let job = Job {
+            corr,
             request: self,
             owner: connection.owner.handle(),
             rules: connection.rules.clone(),
@@ -283,6 +289,7 @@ impl Connection {
 }
 
 pub(super) struct Job {
+    corr: crate::Corr,
     request: Request,
     owner: PreviewSession,
     rules: Option<SharedRulesCache>,
@@ -296,6 +303,7 @@ pub(super) async fn work(pending: Option<mpsc::Receiver<Job>>) {
         return;
     };
     while let Some(Job {
+        corr,
         request,
         owner,
         rules,
@@ -329,7 +337,12 @@ pub(super) async fn work(pending: Option<mpsc::Receiver<Job>>) {
         })
         .await;
         let message = result.unwrap_or_else(|error| {
-            tracing::error!(is_panic = error.is_panic(), "history worker did not finish");
+            tracing::error!(
+                corr = %corr,
+                conn = corr.conn(),
+                is_panic = error.is_panic(),
+                "history worker did not finish"
+            );
             Some(if api {
                 ServerMessage::HistoryResult {
                     request_id,

@@ -5,6 +5,7 @@ use snitchwatch_bridge::{
         ExportSession, PreparedExport, Snapshot, WeakExportSession,
     },
     cache::connections::ConnectionCache,
+    corr::Corr,
     ws_messages::{valid_request_id, ClientMessage, ReplyTo, ServerMessage},
 };
 use std::{
@@ -110,7 +111,9 @@ impl AnalysisExports {
             }),
         }
     }
-    pub(crate) fn try_route(&self, message: ClientMessage) -> Option<ClientMessage> {
+    /// `_corr`: an export sends nothing to the daemon, so it has no command
+    /// to tag.
+    pub(crate) fn try_route(&self, message: ClientMessage, _corr: &Corr) -> Option<ClientMessage> {
         match message {
             ClientMessage::RequestCacheSummaryExport {
                 request_id,

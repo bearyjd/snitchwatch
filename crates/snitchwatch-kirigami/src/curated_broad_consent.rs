@@ -31,7 +31,6 @@ impl std::fmt::Debug for Intent {
 pub struct BroadConsent {
     session: u64,
     capable: bool,
-    sequence: u64,
     pending: Option<Intent>,
     submitted: Option<(u64, String)>,
     result: String,
@@ -74,8 +73,8 @@ impl BroadConsent {
         if !self.capable || !matches!(purpose, "enable" | "reenable" | "keep") {
             return None;
         }
-        self.sequence = self.sequence.checked_add(1)?;
-        let request_id = format!("dns-{}-{}", self.session, self.sequence);
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let request_id = crate::request_session::next("dns", &NEXT_ID);
         self.pending = Some(Intent {
             session: self.session,
             request_id: request_id.clone(),

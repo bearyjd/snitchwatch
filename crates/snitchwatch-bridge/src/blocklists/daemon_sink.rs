@@ -28,6 +28,7 @@ use async_trait::async_trait;
 use snitchwatch_proto::protocol::Rule;
 use tracing::{error, warn};
 
+use crate::corr::Corr;
 use crate::blocklists::list_dir::{classify, IdComponent, ListDir, ListEntries};
 use crate::blocklists::materializer::{
     list_of_rule_name, list_rule_name, owned_rule_name_prefixes, ListKind,
@@ -219,7 +220,7 @@ impl DaemonRuleSink {
     async fn send(&self, command: BlocklistCommand) -> Result<(), NotInstalled> {
         let pending = self
             .commands
-            .send_blocklist(command)
+            .send_blocklist(command, &Corr::internal("blocklist"))
             .map_err(send_failure)?;
         pending.wait(self.timeout).await.map_err(command_failure)
     }

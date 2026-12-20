@@ -2,6 +2,7 @@
 //! "Turn all on" over a removed rule (M1), removing an edited copy (M2), a
 //! refused delete, a lost daemon and a choice changed mid-pass (M5).
 
+use crate::corr::Corr;
 use super::tests::*;
 use super::*;
 use snitchwatch_proto::protocol::{Action, Rule};
@@ -48,7 +49,7 @@ async fn unreadable_choices_change_nothing_in_the_firewall() {
         turn(&curated, FLATPAK, true);
         assert_eq!(curated.pass_key().version, 0, "a choice was taken");
         turn(&curated, FLATPAK, false);
-        curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() });
+        curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() }, &Corr::internal("test"));
         harness.resync(vec![flatpak_rule()]);
         curated.reconcile().await;
         harness.resync(Vec::new());
@@ -116,7 +117,7 @@ async fn turn_all_on_doesnt_reinstall_a_removed_rule() {
         reply: None,
         ids: all_ids(),
         on: true,
-    });
+    }, &Corr::internal("test"));
     curated.reconcile().await;
     let flatpak_changes = harness
         .seen()
@@ -149,12 +150,12 @@ async fn an_edited_copy_is_removed_only_when_asked_and_stays_removed() {
         EntryStatus::EditedByYou
     );
     for id in ["../x", "snitchwatch-default-flatpak-flathub", "unknown", ""] {
-        curated.try_route(ClientMessage::RemoveCuratedDefault { id: id.into() });
+        curated.try_route(ClientMessage::RemoveCuratedDefault { id: id.into() }, &Corr::internal("test"));
     }
     curated.reconcile().await;
     assert!(harness.seen().is_empty(), "{:?}", harness.seen());
 
-    curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() });
+    curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() }, &Corr::internal("test"));
     curated.reconcile().await;
     assert_eq!(
         harness.seen(),
@@ -178,7 +179,7 @@ async fn removal_isnt_for_an_unedited_copy() {
     let curated = harness.curated();
     turn(&curated, FLATPAK, true);
     curated.reconcile().await;
-    curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() });
+    curated.try_route(ClientMessage::RemoveCuratedDefault { id: FLATPAK.into() }, &Corr::internal("test"));
     curated.reconcile().await;
     assert!(harness.seen().is_empty(), "{:?}", harness.seen());
 }

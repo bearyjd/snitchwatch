@@ -6,7 +6,7 @@
 //! What it posts is fixed words and a number: never an address, host,
 //! program or feed name, which are untrusted and private.
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -164,7 +164,7 @@ pub(crate) async fn run(handles: BridgeHandles) {
             delay = NO_SESSION_RECHECK;
             continue;
         };
-        let id = format!("threat-watch-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        let id = crate::request_session::next("threat-watch", &NEXT_ID);
         let Some(message) = findings_request(&id) else {
             continue;
         };

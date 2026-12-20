@@ -73,7 +73,7 @@ async fn a_rename_adds_the_new_name_then_deletes_the_old_one() {
     let seen = run_model(&mut daemon, model.clone());
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-old", renamed(), Some("r1")));
+    commands.try_route(update("100-old", renamed(), Some("r1")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(
         steps(&seen),
@@ -101,7 +101,7 @@ async fn a_refused_new_rule_leaves_the_old_one_alone() {
     let seen = run_model(&mut daemon, model.clone());
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-old", broken, Some("r1")));
+    commands.try_route(update("100-old", broken, Some("r1")), &snitchwatch_bridge::Corr::internal("test"));
     assert!(matches!(
         result(&mut rx).await,
         RuleCommandOutcome::Rejected { .. }
@@ -123,7 +123,7 @@ async fn an_old_rule_whose_file_wont_go_is_renamed_anyway() {
     let seen = run_model(&mut daemon, model.clone());
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-old", renamed(), Some("r1")));
+    commands.try_route(update("100-old", renamed(), Some("r1")), &snitchwatch_bridge::Corr::internal("test"));
     match result(&mut rx).await {
         RuleCommandOutcome::OkWithNote { note } => {
             assert!(note.contains("may come back"), "{note}")
@@ -150,7 +150,7 @@ async fn an_unanswered_delete_is_not_undone() {
     let seen = run_model(&mut daemon, model.clone());
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-old", renamed(), Some("r1")));
+    commands.try_route(update("100-old", renamed(), Some("r1")), &snitchwatch_bridge::Corr::internal("test"));
     match result(&mut rx).await {
         RuleCommandOutcome::Unsure { reason } => {
             assert!(reason.contains("both may exist"), "{reason}");
@@ -215,7 +215,7 @@ async fn a_rename_onto_an_existing_hidden_or_reserved_name_is_refused() {
             "100-old",
             export_rule(&bound(target, "deny")),
             Some("r"),
-        ));
+        ), &snitchwatch_bridge::Corr::internal("test"));
         assert!(refused(&result(&mut rx).await)
             .iter()
             .any(|p| p == NAME_TAKEN));
@@ -224,7 +224,7 @@ async fn a_rename_onto_an_existing_hidden_or_reserved_name_is_refused() {
         "100-old",
         export_rule(&bound("z00-blocklist:x:domains", "deny")),
         Some("r"),
-    ));
+    ), &snitchwatch_bridge::Corr::internal("test"));
     refused(&result(&mut rx).await);
     nothing_sent(&mut daemon).await;
 }
@@ -243,7 +243,7 @@ async fn a_rename_needs_a_changeable_old_rule_and_a_valid_new_one() {
     let mut daemon = daemon(vec![bound("100-old", "deny"), locked]);
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-locked", renamed(), Some("r1")));
+    commands.try_route(update("100-locked", renamed(), Some("r1")), &snitchwatch_bridge::Corr::internal("test"));
     let reasons = refused(&result(&mut rx).await);
     assert!(
         reasons
@@ -253,7 +253,7 @@ async fn a_rename_needs_a_changeable_old_rule_and_a_valid_new_one() {
     );
     let mut relative = renamed();
     relative["operator"]["operands"][0]["data"] = json!("curl");
-    commands.try_route(update("100-old", relative, Some("r2")));
+    commands.try_route(update("100-old", relative, Some("r2")), &snitchwatch_bridge::Corr::internal("test"));
     let reasons = refused(&result(&mut rx).await);
     assert!(
         reasons.iter().any(|r| r.contains("full path")),
@@ -269,10 +269,10 @@ async fn names_being_renamed_take_no_other_command() {
     // Nobody answers: the rename waits on its first step.
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update("100-old", renamed(), Some("r1")));
+    commands.try_route(update("100-old", renamed(), Some("r1")), &snitchwatch_bridge::Corr::internal("test"));
     let mut toggled = export_rule(&bound("100-old", "deny"));
     toggled["enabled"] = json!(false);
-    commands.try_route(update("100-old", toggled, Some("r2")));
+    commands.try_route(update("100-old", toggled, Some("r2")), &snitchwatch_bridge::Corr::internal("test"));
     let (id, outcome) = result_within(&mut rx, Duration::from_secs(5))
         .await
         .unwrap();
@@ -296,7 +296,7 @@ async fn a_rename_publishes_the_list_once() {
         run_model(&mut daemon, model.clone());
         let commands = commands(&daemon);
         let mut rx = daemon.broadcast.subscribe();
-        commands.try_route(update("100-old", renamed(), Some("r1")));
+        commands.try_route(update("100-old", renamed(), Some("r1")), &snitchwatch_bridge::Corr::internal("test"));
         assert_eq!(
             lists_until_result(&mut rx).await,
             vec![vec!["200-new".to_string()]],

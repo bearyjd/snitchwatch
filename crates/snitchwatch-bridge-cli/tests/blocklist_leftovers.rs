@@ -144,12 +144,12 @@ async fn over_the_untrusted_per_user_transport_nothing_is_offered_or_deleted() {
         let mut s = start(storage, mode, snapshot()).await;
         s.bridge
             .inbound_tx
-            .send(ClientMessage::RemoveLeftoverBlocklistRules)
+            .send(ClientMessage::RemoveLeftoverBlocklistRules.into())
             .await
             .unwrap();
         s.bridge
             .inbound_tx
-            .send(ClientMessage::RequestSnapshot)
+            .send(ClientMessage::RequestSnapshot.into())
             .await
             .unwrap();
         assert_eq!(next_count(&mut s.rx).await, 0);
@@ -174,12 +174,12 @@ async fn a_service_that_manages_its_rules_reports_none_and_ignores_the_request()
     .await;
     s.bridge
         .inbound_tx
-        .send(ClientMessage::RemoveLeftoverBlocklistRules)
+        .send(ClientMessage::RemoveLeftoverBlocklistRules.into())
         .await
         .unwrap();
     s.bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .unwrap();
     assert_eq!(next_count(&mut s.rx).await, 0);

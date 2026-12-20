@@ -20,6 +20,7 @@
 
 use crate::auth::Token;
 use crate::blocklists::BlocklistsManager;
+use crate::corr::{Corr, Inbound};
 use crate::profiles::ProfilesManager;
 use crate::ws_messages::{ClientMessage, DaemonPolicy, ServerMessage};
 use anyhow::Context;
@@ -48,8 +49,10 @@ pub struct WsHandles {
     pub broadcast: broadcast::Sender<ServerMessage>,
     /// Authenticated external sessions only, never broadcast subscribers.
     pub presence: crate::client_presence::ClientPresence,
-    /// Inbound client messages get forwarded here for the bridge to act on.
-    pub inbound: mpsc::Sender<ClientMessage>,
+    /// Inbound client messages get forwarded here for the bridge to act on,
+    /// each with the [`Corr`] this server gave it (O04-1). In-process senders
+    /// use [`Inbound::local`].
+    pub inbound: mpsc::Sender<Inbound>,
     /// Shared blocklists manager — provides subscription state to WS handlers.
     pub blocklists: Arc<BlocklistsManager>,
     /// Shared profiles manager — provides profile state to WS handlers.
@@ -235,9 +238,12 @@ async fn ws_handler(
     peer: Option<Extension<PeerUid>>,
 ) -> impl IntoResponse {
     let peer_uid = peer.and_then(|Extension(PeerUid(uid))| uid);
+    // The connection's number, taken once where it is accepted: it names this
+    // session in every line its messages cause.
+    let conn = crate::corr::next_conn();
     ws.max_message_size(MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state, peer_uid))
+        .on_upgrade(move |socket| handle_socket(socket, state, peer_uid, conn))
 }
 
 /// Wait for the handshake token as the first WS frame. Returns `true` if the
@@ -266,7 +272,7 @@ where
     }
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>) {
+async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>, conn: u64) {
     use futures_util::{SinkExt, StreamExt};
     let AppState {
         handles,
@@ -329,6 +335,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
         peer_uid,
         history_client,
         threat_feeds,
+        conn,
     )
     .await;
 }
@@ -377,6 +384,7 @@ async fn resend_daemon_policy(
 
 /// Kept as sibling futures: failure of either direction releases the lease
 /// and drops the other future, even when its peer never sends another frame.
+#[allow(clippy::too_many_arguments)]
 async fn pump_authenticated<S, R>(
     sender: S,
     mut receiver: R,
@@ -385,6 +393,7 @@ async fn pump_authenticated<S, R>(
     peer_uid: Option<u32>,
     mut history_client: Option<history_control::Connection>,
     threat_feeds: Option<Arc<crate::threat_feeds::service::ThreatFeeds>>,
+    conn: u64,
 ) where
     S: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
@@ -427,6 +436,8 @@ async fn pump_authenticated<S, R>(
     let inbound = async {
         let _guard = inbound_guard;
         let _export_guard = export_inbound_guard;
+        // Counts this connection's decoded messages.
+        let mut sequence = 0u64;
         while let Some(Ok(msg)) = receiver.next().await {
             match msg {
                 // `ws_handler` sets the same bound on the transport; this
@@ -442,7 +453,10 @@ async fn pump_authenticated<S, R>(
                 }
                 Message::Text(text) => match crate::ws_messages::decode_client_message(&text) {
                     Ok(parsed) => {
+                        sequence += 1;
+                        let corr = inbound_corr(&parsed, conn, sequence);
                         if threat_feeds::is_request(&parsed) {
+                            debug!(corr = %corr, conn, action = parsed.action(), "routing WebSocket request");
                             if !threat_feeds::answer(threat_feeds.as_ref(), &parsed, &reply_to)
                                 .await
                             {
@@ -451,7 +465,8 @@ async fn pump_authenticated<S, R>(
                             continue;
                         }
                         if let Some(request) = history_control::Request::from_client(&parsed) {
-                            if !request.submit(history_client.as_ref(), &reply_to) {
+                            debug!(corr = %corr, conn, action = parsed.action(), "routing WebSocket request");
+                            if !request.submit(history_client.as_ref(), &reply_to, corr) {
                                 break;
                             }
                             continue;
@@ -460,7 +475,15 @@ async fn pump_authenticated<S, R>(
                         let parsed = stamp_reply(parsed, &reply_to);
                         let parsed = stamp_intent(parsed, &intent);
                         let parsed = stamp_export_session(parsed, &exports);
-                        if handles.inbound.send(parsed).await.is_err() {
+                        if handles
+                            .inbound
+                            .send(Inbound {
+                                corr,
+                                message: parsed,
+                            })
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -775,6 +798,17 @@ fn stamp_sender(message: ClientMessage, generation: u64, peer_uid: Option<u32>) 
     }
 }
 
+/// The correlation tag for a message: the client's `requestId` when it is
+/// valid, else `b-<conn>-<n>`. An invalid id is never read further, so its
+/// text can reach no log line.
+fn inbound_corr(message: &ClientMessage, conn: u64, sequence: u64) -> Corr {
+    message
+        .request_id()
+        .and_then(Corr::from_request_id)
+        .unwrap_or_else(|| Corr::assigned(conn, sequence))
+        .on_conn(conn)
+}
+
 /// Boot a minimal WS server for integration tests. Returns the Unix socket
 /// path, the handshake token, and a shutdown handle (abort the handle to
 /// stop the server).
@@ -783,7 +817,7 @@ pub async fn serve_with_blocklists(
     blocklists: Arc<BlocklistsManager>,
 ) -> anyhow::Result<(PathBuf, Token, tokio::task::JoinHandle<()>)> {
     let (broadcast_tx, _) = broadcast::channel(16);
-    let (inbound_tx, mut inbound_rx) = mpsc::channel::<ClientMessage>(64);
+    let (inbound_tx, mut inbound_rx) = mpsc::channel::<Inbound>(64);
     // This helper is blocklists-focused (see `blocklists_e2e.rs`); profiles
     // get a private in-memory manager so `WsHandles` stays fully populated
     // without changing this function's public signature.
@@ -807,8 +841,8 @@ pub async fn serve_with_blocklists(
     let events = crate::blocklists::spawn_event_pump(blocklists.clone(), broadcast_tx.clone());
     let (worker, worker_handle) = crate::blocklists::worker::BlocklistWorker::spawn(blocklists);
     tokio::spawn(async move {
-        while let Some(msg) = inbound_rx.recv().await {
-            let _ = worker.try_route(msg);
+        while let Some(Inbound { corr, message }) = inbound_rx.recv().await {
+            let _ = worker.try_route(message, &corr);
         }
         events.abort();
         worker_handle.abort();
@@ -823,6 +857,10 @@ pub async fn serve_with_blocklists(
 #[cfg(test)]
 #[path = "ws_server/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ws_server/corr_tests.rs"]
+mod corr_tests;
 
 #[cfg(test)]
 #[path = "ws_server/daemon_policy_tests.rs"]

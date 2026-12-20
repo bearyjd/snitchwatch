@@ -35,9 +35,9 @@ async fn a_shipped_curated_rule_turns_off_and_on_again() {
     let seen = respond(&mut daemon, |_| Some((true, String::new()))).0;
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update(&rule.name, switched(&rule, false), Some("off")));
+    commands.try_route(update(&rule.name, switched(&rule, false), Some("off")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
-    commands.try_route(update(&rule.name, switched(&rule, true), Some("on")));
+    commands.try_route(update(&rule.name, switched(&rule, true), Some("on")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     // `created` aside: the daemon stamps every change itself and ignores
     // the one sent, and a confirmed change restamps the cached rule (N5).
@@ -86,7 +86,7 @@ async fn nothing_but_a_toggle_of_a_shipped_rule_gets_through() {
         },
     ];
     for attempt in attempts {
-        commands.try_route(attempt);
+        commands.try_route(attempt, &snitchwatch_bridge::Corr::internal("test"));
         assert!(!refused(&result(&mut rx).await).is_empty(), "not refused");
     }
     // A squatter is refused by the gate, with the reserved-name reason.
@@ -94,7 +94,7 @@ async fn nothing_but_a_toggle_of_a_shipped_rule_gets_through() {
         &squatter.name,
         switched(&squatter, true),
         Some("squatter-on"),
-    ));
+    ), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(
         refused(&result(&mut rx).await),
         [snitchwatch_bridge::rule_policy::CURATED_MANAGED_REASON]
@@ -127,7 +127,7 @@ async fn a_profile_rule_is_never_changed_from_the_rules_page() {
         add(switched(&profile, true), Some("add")),
     ];
     for attempt in attempts {
-        commands.try_route(attempt);
+        commands.try_route(attempt, &snitchwatch_bridge::Corr::internal("test"));
         assert!(!refused(&result(&mut rx).await).is_empty(), "not refused");
     }
     nothing_sent(&mut daemon).await;
@@ -147,7 +147,7 @@ async fn an_inert_bridge_refuses_toggling_a_recommended_rule() {
     curated.set_unavailable("per-user");
     let commands = commands(&daemon).with_curated(curated);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update(&rule.name, switched(&rule, false), Some("off")));
+    commands.try_route(update(&rule.name, switched(&rule, false), Some("off")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(refused(&result(&mut rx).await), [CURATED_INERT_REFUSED]);
     nothing_sent(&mut daemon).await;
 }
@@ -164,13 +164,13 @@ async fn generic_dns_reenable_refuses_but_off_and_narrow_toggles_remain_availabl
     let seen = respond(&mut daemon, |_| Some((true, String::new()))).0;
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update(&rule.name, switched(&rule, true), Some("dns-on")));
+    commands.try_route(update(&rule.name, switched(&rule, true), Some("dns-on")), &snitchwatch_bridge::Corr::internal("test"));
     assert!(matches!(
         result(&mut rx).await,
         RuleCommandOutcome::Refused { .. }
     ));
     assert!(seen.lock().unwrap().is_empty());
-    commands.try_route(update(&rule.name, switched(&rule, false), Some("dns-off")));
+    commands.try_route(update(&rule.name, switched(&rule, false), Some("dns-off")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
@@ -188,7 +188,7 @@ async fn an_unanswered_turn_on_is_not_undone() {
     let seen = respond(&mut daemon, |_| None).0;
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update(&rule.name, switched(&rule, true), Some("on")));
+    commands.try_route(update(&rule.name, switched(&rule, true), Some("on")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Timeout);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(seen.lock().unwrap().len(), 1, "an undo was sent");
@@ -213,7 +213,7 @@ async fn a_refused_turn_on_is_undone_before_another_toggle_is_taken() {
     .0;
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update(&rule.name, switched(&rule, true), Some("a")));
+    commands.try_route(update(&rule.name, switched(&rule, true), Some("a")), &snitchwatch_bridge::Corr::internal("test"));
     for _ in 0..100 {
         if seen.lock().unwrap().len() >= 2 {
             break;
@@ -227,7 +227,7 @@ async fn a_refused_turn_on_is_undone_before_another_toggle_is_taken() {
         .map(|n| n.rules[0].enabled)
         .collect();
     assert_eq!(sent, [true, false]);
-    commands.try_route(update(&rule.name, switched(&rule, true), Some("b")));
+    commands.try_route(update(&rule.name, switched(&rule, true), Some("b")), &snitchwatch_bridge::Corr::internal("test"));
     let mut outcomes = std::collections::BTreeMap::new();
     while let Some((id, outcome)) = result_within(&mut rx, Duration::from_secs(2)).await {
         outcomes.insert(id, outcome);
@@ -255,7 +255,7 @@ async fn a_refused_turn_off_says_the_rule_may_come_back_on() {
     let seen = respond(&mut daemon, |_| Some((false, "save failed".into()))).0;
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(update(&rule.name, switched(&rule, false), Some("off")));
+    commands.try_route(update(&rule.name, switched(&rule, false), Some("off")), &snitchwatch_bridge::Corr::internal("test"));
     match result(&mut rx).await {
         RuleCommandOutcome::OkWithNote { note } => {
             assert!(note.contains("may come back on"), "{note}");

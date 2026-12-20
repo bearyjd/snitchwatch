@@ -72,6 +72,7 @@
 //! let a local process fill it and lock the real daemon's stream out.
 
 use crate::cache::rules::{Adopted, RulesSync};
+use crate::corr::Corr;
 use snitchwatch_proto::protocol::{Action, Notification, NotificationReply, NotificationReplyCode};
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -253,6 +254,9 @@ struct Waiter {
     stream: Option<StreamId>,
     command: Notification,
     tx: oneshot::Sender<Outcome>,
+    /// What the command's log lines are joined by (O04-1).
+    corr: Corr,
+    sent_at: Instant,
 }
 
 struct LateCommand {
@@ -495,6 +499,14 @@ impl DaemonCommands {
                 return false;
             }
             let waiter = inner.waiters.remove(&reply.id).expect("checked above");
+            info!(
+                corr = %waiter.corr,
+                conn = waiter.corr.conn(),
+                notif = reply.id,
+                ok,
+                elapsed_ms = waiter.sent_at.elapsed().as_millis() as u64,
+                "daemon reply"
+            );
             if ok {
                 self.rules.apply_confirmed(&waiter.command);
             } else {
@@ -563,7 +575,14 @@ impl DaemonCommands {
     /// [`send_blocklist`](Self::send_blocklist) and its curated defaults
     /// [`send_curated`](Self::send_curated) instead; packaged rules are
     /// never sent.
-    pub fn send(&self, notification: Notification) -> Result<PendingReply, SendError> {
+    ///
+    /// `corr` joins this command's log lines to the request that caused it;
+    /// a command the bridge starts itself passes [`Corr::internal`].
+    pub fn send(
+        &self,
+        notification: Notification,
+        corr: &Corr,
+    ) -> Result<PendingReply, SendError> {
         if notification
             .rules
             .iter()
@@ -576,13 +595,13 @@ impl DaemonCommands {
             warn!("refusing to send a rule whose condition the bridge won't send");
             return Err(SendError::RefusedOperator);
         }
-        self.dispatch(notification)
+        self.dispatch(notification, corr)
     }
 
     /// The checks every command passes, then delivery to every stream the
     /// transport sends to.
-    fn dispatch(&self, notification: Notification) -> Result<PendingReply, SendError> {
-        self.dispatch_via(notification, Delivery::Usual)
+    fn dispatch(&self, notification: Notification, corr: &Corr) -> Result<PendingReply, SendError> {
+        self.dispatch_via(notification, Delivery::Usual, corr)
     }
 
     /// [`dispatch`](Self::dispatch) with the streams to send to chosen.
@@ -590,8 +609,9 @@ impl DaemonCommands {
         &self,
         notification: Notification,
         delivery: Delivery,
+        corr: &Corr,
     ) -> Result<PendingReply, SendError> {
-        self.dispatch_via_checked(notification, delivery, None)
+        self.dispatch_via_checked(notification, delivery, None, corr)
     }
 
     fn dispatch_via_checked(
@@ -599,6 +619,7 @@ impl DaemonCommands {
         mut notification: Notification,
         delivery: Delivery,
         curated: Option<(u64, Guard)>,
+        corr: &Corr,
     ) -> Result<PendingReply, SendError> {
         check_sendable(&notification)?;
         let mut inner = lock(&self.inner);
@@ -661,6 +682,16 @@ impl DaemonCommands {
         if queue_on(&inner, &targets, id, &notification) == 0 {
             return Err(SendError::NotQueued);
         }
+        // Explicit fields, never `Span::current()`: the one line that joins a
+        // request's corr to the id the daemon logs. Only static text and
+        // numbers: no rule name, path or host (O04-1).
+        info!(
+            corr = %corr,
+            conn = corr.conn(),
+            notif = id,
+            kind = Action::try_from(notification.r#type).map_or("UNKNOWN", |a| a.as_str_name()),
+            "daemon command sent"
+        );
         let (tx, rx) = oneshot::channel();
         let stream = if curated.is_some() {
             inner.committed_by
@@ -677,6 +708,8 @@ impl DaemonCommands {
                 stream,
                 command: notification,
                 tx,
+                corr: corr.clone(),
+                sent_at: Instant::now(),
             },
         );
         Ok(PendingReply {

@@ -30,7 +30,7 @@ async fn refused_result(
     respond(&mut daemon, |_| Some((false, SAVE_FAILED.into())));
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(message);
+    commands.try_route(message, &snitchwatch_bridge::Corr::internal("test"));
     let outcome = result(&mut rx).await;
     let cached = daemon
         .cache

@@ -103,7 +103,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     };
-    bridge.inbound_tx.send(message).await?;
+    bridge.inbound_tx.send(message.into()).await?;
 
     // Long enough for the daemon to deserialize, Replace, and reply.
     tokio::time::sleep(Duration::from_secs(6)).await;

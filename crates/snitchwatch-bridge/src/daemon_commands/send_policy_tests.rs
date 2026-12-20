@@ -3,6 +3,7 @@
 //! [`BlocklistCommand`] (which only the bridge's blocklist code can build)
 //! may.
 
+use crate::corr::Corr;
 use super::*;
 use crate::blocklists::list_dir::{IdComponent, ListDir};
 use crate::blocklists::materializer::ListKind;
@@ -89,18 +90,18 @@ async fn a_lists_rule_built_outside_the_blocklists_is_refused_at_send() {
         },
     ] {
         assert_eq!(
-            commands.send(change("899-x", Some(operator))).err(),
+            commands.send(change("899-x", Some(operator)), &Corr::internal("test")).err(),
             Some(SendError::RefusedOperator)
         );
     }
     assert_eq!(
-        commands.send(change("899-x", None)).err(),
+        commands.send(change("899-x", None), &Corr::internal("test")).err(),
         Some(SendError::RefusedOperator),
         "the daemon rejects a missing operator and applies its default action"
     );
     assert!(rx.try_recv().is_err(), "nothing reached the daemon");
     assert!(commands
-        .send(change("899-x", Some(host("x.example"))))
+        .send(change("899-x", Some(host("x.example"))), &Corr::internal("test"))
         .is_ok());
 }
 
@@ -114,12 +115,12 @@ async fn a_blocklist_rule_name_is_refused_at_send_whatever_the_command() {
         "900-blocklist:ads:0001-x.example",
     ] {
         assert_eq!(
-            commands.send(change(name, Some(host("x.example")))).err(),
+            commands.send(change(name, Some(host("x.example"))), &Corr::internal("test")).err(),
             Some(SendError::ReservedName),
             "an allow could replace a blocklist deny: {name}"
         );
         assert_eq!(
-            commands.send(delete(name)).err(),
+            commands.send(delete(name), &Corr::internal("test")).err(),
             Some(SendError::ReservedName),
             "{name}"
         );
@@ -135,11 +136,11 @@ async fn a_profile_rule_name_is_refused_at_send_whatever_the_command() {
     let (_stream, mut rx) = current_stream(&commands);
     let name = "850-profile:home:r1";
     assert_eq!(
-        commands.send(change(name, Some(host("x.example")))).err(),
+        commands.send(change(name, Some(host("x.example"))), &Corr::internal("test")).err(),
         Some(SendError::ReservedName)
     );
     assert_eq!(
-        commands.send(delete(name)).err(),
+        commands.send(delete(name), &Corr::internal("test")).err(),
         Some(SendError::ReservedName)
     );
     assert!(rx.try_recv().is_err(), "nothing reached the daemon");
@@ -156,12 +157,12 @@ async fn a_packaged_rule_name_is_refused_at_send_whatever_the_command() {
         "000-snitchwatch-other",
     ] {
         assert_eq!(
-            commands.send(change(name, Some(host("x.example")))).err(),
+            commands.send(change(name, Some(host("x.example"))), &Corr::internal("test")).err(),
             Some(SendError::ReservedName),
             "{name}"
         );
         assert_eq!(
-            commands.send(delete(name)).err(),
+            commands.send(delete(name), &Corr::internal("test")).err(),
             Some(SendError::ReservedName),
             "{name}"
         );
@@ -180,7 +181,7 @@ async fn an_internal_blocklist_command_is_sent_and_its_ok_reaches_the_rules_cach
     // Review L1: nothing is sent before the sink pins its list root.
     assert_eq!(
         commands
-            .send_blocklist(BlocklistCommand::install(&list, ListKind::Domains, &dir))
+            .send_blocklist(BlocklistCommand::install(&list, ListKind::Domains, &dir), &Corr::internal("test"))
             .err(),
         Some(SendError::RefusedOperator)
     );
@@ -193,7 +194,7 @@ async fn an_internal_blocklist_command_is_sent_and_its_ok_reaches_the_rules_cach
     );
 
     let pending = commands
-        .send_blocklist(BlocklistCommand::install(&list, ListKind::Domains, &dir))
+        .send_blocklist(BlocklistCommand::install(&list, ListKind::Domains, &dir), &Corr::internal("test"))
         .unwrap();
     let sent = rx.try_recv().unwrap();
     assert_eq!(sent.r#type, Action::ChangeRule as i32);
@@ -223,7 +224,7 @@ async fn an_internal_blocklist_command_is_sent_and_its_ok_reaches_the_rules_cach
     }
 
     let delete = BlocklistCommand::delete("z00-blocklist:ads-0123456789abcdef:domains").unwrap();
-    assert!(commands.send_blocklist(delete).is_ok());
+    assert!(commands.send_blocklist(delete, &Corr::internal("test")).is_ok());
     assert_eq!(rx.try_recv().unwrap().r#type, Action::DeleteRule as i32);
 }
 
@@ -241,7 +242,7 @@ async fn a_blocklist_delete_needs_no_pinned_root_but_an_install_does() {
 
     assert_eq!(
         commands
-            .send_blocklist(BlocklistCommand::install(&list, ListKind::Domains, &dir))
+            .send_blocklist(BlocklistCommand::install(&list, ListKind::Domains, &dir), &Corr::internal("test"))
             .err(),
         Some(SendError::RefusedOperator),
         "no root pinned"
@@ -249,7 +250,7 @@ async fn a_blocklist_delete_needs_no_pinned_root_but_an_install_does() {
     assert!(rx.try_recv().is_err());
 
     let delete = BlocklistCommand::delete("z00-blocklist:ads-0123456789abcdef:domains").unwrap();
-    assert!(commands.send_blocklist(delete).is_ok());
+    assert!(commands.send_blocklist(delete, &Corr::internal("test")).is_ok());
     let sent = rx.try_recv().unwrap();
     assert_eq!(sent.r#type, Action::DeleteRule as i32);
     assert_eq!(
@@ -269,7 +270,7 @@ async fn a_curated_default_name_is_refused_at_send() {
         delete("snitchwatch-default-steam"),
     ] {
         assert_eq!(
-            commands.send(notification).err(),
+            commands.send(notification, &Corr::internal("test")).err(),
             Some(SendError::ReservedName)
         );
     }
@@ -302,11 +303,11 @@ async fn send_profile_checks_what_it_sends() {
     };
     assert_eq!(
         commands
-            .send_profile(ProfileCommand::install(decides_first))
+            .send_profile(ProfileCommand::install(decides_first), &Corr::internal("test"))
             .err(),
         Some(SendError::RefusedOperator)
     );
     assert!(rx.try_recv().is_err(), "a refused rule reached the daemon");
-    assert!(commands.send_profile(ProfileCommand::install(rule)).is_ok());
+    assert!(commands.send_profile(ProfileCommand::install(rule), &Corr::internal("test")).is_ok());
     assert!(rx.try_recv().is_ok());
 }

@@ -1,5 +1,6 @@
 //! Tests for the single blocklist worker.
 
+use crate::corr::Corr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex as StdMutex;
 
@@ -140,19 +141,19 @@ async fn try_route_queues_blocklist_messages_and_returns_the_rest() {
     let mgr = manager_with(Arc::new(FixtureFetcher::default()), &[]);
     let (worker, handle) = BlocklistWorker::spawn(mgr.clone());
     assert_eq!(
-        worker.try_route(ClientMessage::Undo),
+        worker.try_route(ClientMessage::Undo, &Corr::internal("test")),
         Some(ClientMessage::Undo)
     );
     assert_eq!(
         worker.try_route(ClientMessage::SubscribeBlocklist {
             url: fixture_url("domains-tiny.txt")
-        }),
+        }, &Corr::internal("test")),
         None
     );
     wait_for("the subscription", || mgr.subscriptions().len() == 1).await;
     let id = mgr.subscriptions()[0].id.clone();
     assert_eq!(
-        worker.try_route(ClientMessage::UnsubscribeBlocklist { id }),
+        worker.try_route(ClientMessage::UnsubscribeBlocklist { id }, &Corr::internal("test")),
         None
     );
     wait_for("the unsubscribe", || mgr.subscriptions().is_empty()).await;
@@ -198,7 +199,7 @@ async fn a_bad_url_is_refused_before_queueing() {
     let long = format!("https://x.example/{}", "a".repeat(10_000));
     for url in ["http://x.example/hosts", long.as_str()] {
         assert_eq!(
-            worker.try_route(ClientMessage::SubscribeBlocklist { url: url.into() }),
+            worker.try_route(ClientMessage::SubscribeBlocklist { url: url.into() }, &Corr::internal("test")),
             None
         );
         match events.try_recv() {
@@ -303,11 +304,11 @@ async fn entry_requests_for_unknown_ids_are_dropped() {
         reply: None,
     };
     assert_eq!(
-        worker.try_route(request("forged\nWARN fake log line")),
+        worker.try_route(request("forged\nWARN fake log line"), &Corr::internal("test")),
         None
     );
     assert!(events.try_recv().is_err(), "an unknown id reached the bus");
-    assert_eq!(worker.try_route(request("known")), None);
+    assert_eq!(worker.try_route(request("known"), &Corr::internal("test")), None);
     assert!(matches!(
         events.try_recv(),
         Ok(BlocklistEvent::EntriesRequested { subscription_id, .. }) if subscription_id == "known"
@@ -334,7 +335,7 @@ async fn an_entry_request_keeps_a_valid_id_and_treats_any_other_as_absent() {
             request_id: Some(request_id.to_string()),
             reply: None,
         };
-        assert_eq!(worker.try_route(message), None);
+        assert_eq!(worker.try_route(message, &Corr::internal("test")), None);
         match events.try_recv() {
             Ok(BlocklistEvent::EntriesRequested { request_id, .. }) => request_id,
             other => panic!("the request was not served: {other:?}"),
@@ -415,7 +416,7 @@ async fn subscribing_and_unsubscribing_trigger_a_reconcile() {
     assert_eq!(
         worker.try_route(ClientMessage::SubscribeBlocklist {
             url: fixture_url("domains-tiny.txt"),
-        }),
+        }, &Corr::internal("test")),
         None
     );
     wait_for("the subscribe's reconcile", || {

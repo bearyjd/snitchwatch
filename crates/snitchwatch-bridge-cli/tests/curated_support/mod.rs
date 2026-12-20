@@ -125,7 +125,7 @@ pub async fn connect_model(
 }
 
 pub async fn send(bridge: &RunningBridge, msg: ClientMessage) {
-    bridge.inbound_tx.send(msg).await.unwrap();
+    bridge.inbound_tx.send(msg.into()).await.unwrap();
 }
 
 /// Watch `SetCuratedDefaults` until the entry `id` satisfies `done`.

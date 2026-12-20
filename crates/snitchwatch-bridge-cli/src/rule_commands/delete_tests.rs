@@ -66,7 +66,7 @@ async fn a_refused_delete_unlists_the_rule_and_says_its_file_may_bring_it_back()
     let mut rx = daemon.broadcast.subscribe();
     let mut lists = daemon.broadcast.subscribe();
 
-    commands.try_route(delete("100-a", Some("d1")));
+    commands.try_route(delete("100-a", Some("d1")), &snitchwatch_bridge::Corr::internal("test"));
     match result(&mut rx).await {
         RuleCommandOutcome::OkWithNote { note } => {
             assert!(note.starts_with("Deleted."), "{note}");
@@ -94,7 +94,7 @@ async fn without_a_request_id_the_list_alone_tells_the_gui() {
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
 
-    commands.try_route(delete("100-a", None));
+    commands.try_route(delete("100-a", None), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(
         list_until_left_on_disk(&mut rx, 1).await,
         Vec::<String>::new()
@@ -113,11 +113,11 @@ async fn a_second_delete_of_a_name_not_in_memory_keeps_the_note() {
     run_model(&mut daemon, model.clone());
     let commands = commands(&daemon);
     let mut rx = daemon.broadcast.subscribe();
-    commands.try_route(delete("100-a", Some("d1")));
+    commands.try_route(delete("100-a", Some("d1")), &snitchwatch_bridge::Corr::internal("test"));
     result(&mut rx).await;
     model.lock().unwrap().stuck.clear();
 
-    commands.try_route(delete("100-a", Some("d2")));
+    commands.try_route(delete("100-a", Some("d2")), &snitchwatch_bridge::Corr::internal("test"));
     assert_eq!(result(&mut rx).await, RuleCommandOutcome::Ok);
     assert_eq!(files(&model), vec!["100-a"]);
     assert!(daemon.cache.lock().unwrap().files_left().contains("100-a"));
@@ -138,7 +138,7 @@ async fn a_refused_delete_publishes_the_list_once() {
         let mut rx = daemon.broadcast.subscribe();
         let mut lists = daemon.broadcast.subscribe();
 
-        commands.try_route(delete("100-a", request_id));
+        commands.try_route(delete("100-a", request_id), &snitchwatch_bridge::Corr::internal("test"));
         list_until_left_on_disk(&mut rx, 1).await;
         if request_id.is_some() {
             // Sent after any list of its own.

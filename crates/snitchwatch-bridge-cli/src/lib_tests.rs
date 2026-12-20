@@ -402,7 +402,7 @@ async fn exposes_in_process_broadcast_and_inbound_handles() {
     // Inbound: a UI-origin ClientMessage is accepted onto the upstream pump.
     bridge
         .inbound_tx
-        .send(ClientMessage::Undo)
+        .send(ClientMessage::Undo.into())
         .await
         .expect("inbound channel closed");
 
@@ -482,7 +482,7 @@ async fn verdict_broadcasts_an_updated_non_pending_row() {
             scope: VerdictScope::ThisHost,
             duration: Some(VerdictDuration::Once),
             remember: None,
-        })
+        }.into())
         .await
         .expect("inbound channel closed");
 
@@ -522,7 +522,7 @@ async fn request_snapshot_rebroadcasts_bridge_owned_state() {
 
     bridge
         .inbound_tx
-        .send(ClientMessage::RequestSnapshot)
+        .send(ClientMessage::RequestSnapshot.into())
         .await
         .expect("inbound channel closed");
 

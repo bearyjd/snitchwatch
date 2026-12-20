@@ -1,6 +1,7 @@
 //! Tests for [`super::DaemonRuleSink`] against a real [`DaemonCommands`] and
 //! rules cache, with a scripted daemon stream answering each command.
 
+use crate::corr::Corr;
 use super::*;
 use crate::cache::rules::RulesSync;
 use crate::daemon_commands::{DaemonTransport, StreamRegistration};
@@ -651,7 +652,7 @@ async fn a_rule_outside_the_pinned_list_root_is_refused() {
     let other = ListDir::open(&other_state.path().canonicalize().unwrap()).unwrap();
     let command = BlocklistCommand::install(&IdComponent::from_id(ADS), ListKind::Domains, &other);
     assert_eq!(
-        h.commands.send_blocklist(command).err(),
+        h.commands.send_blocklist(command, &Corr::internal("test")).err(),
         Some(SendError::RefusedOperator)
     );
     assert!(h.seen().is_empty());
