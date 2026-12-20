@@ -12,6 +12,7 @@ import org.kde.kirigami as Kirigami
 
 ColumnLayout {
     id: range
+    objectName: "historyRangeBar"
 
     // What the controller is asked for: "all", "hour", "day", "week" or
     // "custom" (then fromMs and toMs, 0 and 0 while there is a problem).

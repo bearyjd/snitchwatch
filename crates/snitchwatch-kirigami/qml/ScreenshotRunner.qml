@@ -37,28 +37,27 @@ Item {
         c.filterAvailable = true;
         c.statusJson = JSON.stringify({ enabled: true, recording: true, retentionDays: 30,
             budgetMib: 64, databasePath: "/var/lib/snitchwatch/history.db", health: "ok" });
-        const now = Date.now();
-        c.pageJson = JSON.stringify({ events: [], coverage: [{ kind: "Recorded", start_ms: now - 3600000, end_ms: now }],
-            gaps: [{ cause: "daemon-disconnected", start_ms: now - 2400000, end_ms: now - 2100000 }],
-            window_lo_ms: now - 3600000, window_hi_ms: now, partial: "Scan" });
-        c.canOlder = true;
-        runner.findItem(page, "historySearchField").text =
-            "app:firefox host:example.org port:443 verdict:deny country:DE port:abc";
-        if (custom) {
-            runner.findItem(page, "historyRange").currentIndex = 4;
-            runner.findItem(page, "historyRange").activated(4);
-        }
+        const range = runner.findItem(page, "historyRangeBar");
+        const preset = runner.findItem(page, "historyRange");
+        preset.currentIndex = preset.indexOfValue(custom ? "custom" : "hour");
+        preset.activated(preset.currentIndex);
         const t = ms => Qt.formatDateTime(new Date(ms), "yyyy-MM-dd HH:mm");
+        const to = custom ? range.toMs : Date.now();
+        // The preset leaves ten minutes unexamined. The custom span is exhausted.
+        const from = custom ? range.fromMs : to - 3000000;
+        const older = !custom;
+        c.pageJson = JSON.stringify({ events: [], coverage: [{ kind: "Recorded", start_ms: from, end_ms: to }],
+            gaps: [{ cause: "daemon-disconnected", start_ms: to - 2400000, end_ms: to - 2100000 }],
+            window_lo_ms: from, window_hi_ms: to, partial: older ? "Scan" : null });
+        c.canOlder = older;
+        runner.findItem(page, "historySearchField").text =
+            "app:firefox host:example.org port:443 verdict:deny country:DE";
+        const search = JSON.parse(c.searchJson);
+        const examined = older ? 16384 : 100;
         c.searchJson = JSON.stringify({ state: "noMatches",
-            text: "No matches between " + t(now - 3600000) + " and " + t(now) + " (4096 events checked). Search older?",
-            chips: [
-                { kind: "app", value: "firefox", problem: null, blocks: false },
-                { kind: "host", value: "example.org", problem: null, blocks: false },
-                { kind: "port", value: "443", problem: null, blocks: false },
-                { kind: "verdict", value: "deny", problem: null, blocks: false },
-                { kind: "country", value: "DE", problem: "country: is not available in history.", blocks: false },
-                { kind: "port", value: "abc", problem: "abc is not a port number.", blocks: true }],
-            canSearchOlder: true, examined: 4096, fromMs: now - 3600000, toMs: now,
+            text: "No matches between " + t(from) + " and " + t(to) + " (" + examined
+                + " events checked)." + (older ? " Search older?" : ""),
+            chips: search.chips, canSearchOlder: older, examined: examined, fromMs: from, toMs: to,
             gapsNote: "During this span, recording had gaps." });
     }
 
@@ -94,7 +93,7 @@ Item {
         { name: "silent-mode", page: "silentMode" },
         // History with a server-side search: the controller is seeded with
         // state (no bridge in demo mode), as a bridge with historyFilterV1
-        // would leave it after a search that found nothing in the last hour.
+        // would leave it after partial and exhausted searches.
         { name: "history-filter", page: "history", historyDemo: true, size: [900, 1150] },
         { name: "history-filter-custom", historyDemo: "custom", size: [900, 1160] }
     ]

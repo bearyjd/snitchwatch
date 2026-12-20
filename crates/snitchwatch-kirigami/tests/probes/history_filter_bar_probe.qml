@@ -9,6 +9,7 @@ Kirigami.ApplicationWindow {
     width: 900; height: 1100; visible: true
 
     HistoryController { id: ctl }
+    ScreenshotRunner { id: demo; window: root; historyController: ctl }
     pageStack.initialPage: HistoryPage { id: page; controller: ctl }
 
     function find(item, name) {
@@ -130,6 +131,13 @@ Kirigami.ApplicationWindow {
                 "each problem is shown inline with its reason: " + JSON.stringify(problems));
         root.ok(root.findAll(page, "historyChip", []).every(c => c.focusPolicy === Qt.NoFocus),
                 "chips are read-only text, not controls");
+
+        const rule = "W".repeat(256);
+        field.text = "rule:" + rule;
+        const longChip = root.need("historyChip");
+        root.ok(longChip.width <= longChip.parent.width && longChip.implicitWidth > longChip.width
+                && longChip.Accessible.name === "rule: " + rule,
+                "a long chip fits the flow and keeps its complete accessible name");
 
         // Status line and zero-match continuation (OD4).
         root.ok(!root.shown("historySearchStatus") || root.need("historySearchStatus").text === "",
@@ -269,5 +277,16 @@ Kirigami.ApplicationWindow {
         combo.activated(0);
         root.ok(last()[0] === "rule:x" && last()[1] === "all" && !root.shown("historyRangeFrom"),
                 "leaving custom hides the fields and keeps the text");
+
+        demo.seedHistory(false);
+        const hour = JSON.parse(ctl.searchJson);
+        root.ok(combo.currentValue === "hour" && hour.state === "noMatches" && hour.canSearchOlder
+                && hour.toMs - hour.fromMs < 3600000 && hour.chips.every(c => !c.blocks),
+                "the Last hour demo can continue within its sendable filter and selected range");
+        demo.seedHistory(true);
+        const custom = JSON.parse(ctl.searchJson);
+        root.ok(combo.currentValue === "custom" && custom.state === "noMatches" && !custom.canSearchOlder
+                && custom.fromMs === last()[2] && custom.toMs === last()[3] && custom.chips.every(c => !c.blocks),
+                "the custom demo exhausts the selected range with a sendable filter");
     }
 }

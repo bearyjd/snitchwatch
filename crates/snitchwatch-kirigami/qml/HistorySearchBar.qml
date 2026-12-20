@@ -185,6 +185,7 @@ ColumnLayout {
     // What was typed, as the controller read it. Problems are shown, never
     // dropped: a term that does nothing it seems to must say so.
     Flow {
+        id: chipFlow
         Layout.fillWidth: true
         spacing: Kirigami.Units.smallSpacing
         visible: chips.count > 0
@@ -195,6 +196,9 @@ ColumnLayout {
             delegate: Controls.Label {
                 required property var modelData
                 objectName: "historyChip"
+                width: Math.min(implicitWidth, chipFlow.width)
+                elide: Text.ElideRight
+                Accessible.name: text
                 textFormat: Text.PlainText
                 text: bar.chipText(modelData)
                 padding: Kirigami.Units.smallSpacing
