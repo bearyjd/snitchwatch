@@ -130,9 +130,47 @@ pub struct Search {
     result: Said,
     gaps: bool,
     backoff: Backoff,
+    /// Which debounce timer may still fire: bumped only by an edit, so a busy
+    /// retry or a user action never cancels an edit that is waiting.
+    debounce_epoch: u64,
+    /// Which busy retry may still fire: bumped by a new retry and by every
+    /// user action, so a retry never outlives the action it belonged to.
+    retry_epoch: u64,
 }
 
 impl Search {
+    /// Forget the search (the page was suspended). The timer epochs only move
+    /// forward, so a timer armed before cannot fire into the next search.
+    pub fn reset(&mut self) {
+        *self = Self {
+            debounce_epoch: self.debounce_epoch + 1,
+            retry_epoch: self.retry_epoch + 1,
+            ..Self::default()
+        };
+    }
+
+    /// An edit arms the debounce: the epoch its timer carries.
+    pub fn arm_debounce(&mut self) -> u64 {
+        self.debounce_epoch += 1;
+        self.debounce_epoch
+    }
+
+    /// Whether the debounce timer armed with `epoch` is still the latest.
+    pub fn debounce_due(&self, epoch: u64) -> bool {
+        epoch == self.debounce_epoch
+    }
+
+    /// A busy retry is scheduled: the epoch its timer carries.
+    pub fn arm_retry(&mut self) -> u64 {
+        self.retry_epoch += 1;
+        self.retry_epoch
+    }
+
+    /// Whether the retry armed with `epoch` is still wanted.
+    pub fn retry_due(&self, epoch: u64) -> bool {
+        epoch == self.retry_epoch
+    }
+
     /// Whether this session's bridge advertised `historyFilterV1`.
     pub fn set_capable(&mut self, capable: bool) {
         self.capable = capable;
@@ -210,6 +248,7 @@ impl Search {
     /// A user action (a new scope, Older, Newer) begins: the auto-continue
     /// budget, the busy retry and the checked numbers start again.
     pub fn begin_action(&mut self) {
+        self.retry_epoch += 1;
         self.continues = 0;
         self.busy_retried = false;
         self.examined = 0;
@@ -219,9 +258,11 @@ impl Search {
         self.gaps = false;
     }
 
-    /// False while a `tooExpensive` back-off is running.
+    /// False while a `tooExpensive` back-off is running, for a scoped query:
+    /// an unscoped one (the filter was cleared) is the cheap, ordinary read.
     pub fn allowed(&self, now: Instant) -> bool {
-        self.backoff.until.is_none_or(|until| now >= until)
+        let scoped = self.capable && matches!(self.active, Scope::Scoped { .. });
+        !scoped || self.backoff.until.is_none_or(|until| now >= until)
     }
 
     /// Decide what a `page` reply to the last request means.

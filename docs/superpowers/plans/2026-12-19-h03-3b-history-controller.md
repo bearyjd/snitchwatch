@@ -17,7 +17,8 @@ exposes the invokable and the properties the page will need.
 | File | Change |
 |---|---|
 | `src/history_search.rs` + `history_search/tests.rs` (new) | Qt-free search state: capability gate, request fields, zero-match auto-continue (cap 8), accumulated "checked" numbers, busy retry once, `tooExpensive` back-off, status line and gap note, `event_keys` |
-| `src/history_controller.rs` | owns a `Search`; `setSearch` invokable; `filterAvailable` and `searchJson` properties; scoped `query`; auto-continue in `deliver`; debounce and busy-retry timers on the bridge runtime; a superseding send |
+| `src/history_controller.rs` | owns a `Search`; `filterAvailable` and `searchJson` properties; scoped `query`; auto-continue and scoped failures in `deliver`; a superseding send |
+| `src/history_controller/search.rs` (new) | the `setSearch` invokable, debounce and busy-retry timers on the bridge runtime, status publishing (keeps the hotspot file under 800 lines) |
 | `src/bridge_runtime.rs` | `history_filter` flag from `historyFilterV1`, `history_filter_session()`; cleared on connect and disconnect with the other history flags |
 | `src/lib.rs` | `pub mod history_search;` |
 
@@ -52,11 +53,14 @@ fixed it). The new capability string is only read here.
   supersedes it) commits the scope and sends a fresh query. No cancel message:
   the new `historyQuery` supersedes the in-flight one on the bridge, and the
   controller sends it past its own `busy` guard when the in-flight request is
-  a query, so the old reply (different request id) is dropped.
+  a query, so the old reply (different request id) is dropped. The debounce and
+  the busy retry have **separate epochs** (in `Search`): a retry or an
+  Older/Newer click must not cancel an edit that is waiting.
 - **Failures (scoped queries only).** `busy`: retry the same request once after
   100 ms, then "Busy, try again". `tooExpensive`: "History is too slow to
   search right now" and a back-off (2 s, doubling to 30 s) during which scoped
-  queries are not sent; any page resets it. `invalidRequest`: "This filter
+  queries are not sent (an unscoped one, after the filter is cleared, is not
+  held back); any page resets it. `invalidRequest`: "This filter
   isn't valid". `superseded`, `staleGeneration`, `cancelled`, `off`,
   `unavailable` and everything else go through today's branch.
 - **Gaps (OD7).** `searchJson.gapsNote` is "During this span, recording had
@@ -95,6 +99,9 @@ script of page / outcome replies; the tests drive `Search` through it the way
     auto-continued.
 11. `event_keys` ignore `next_cursor` and its digest.
 12. gap note wording and its guard against naming the filter.
+13. a busy retry or a user action while an edit waits does not lose the edit
+    (separate epochs); a reset never lets an old timer fire; the back-off does
+    not hold back an unscoped query.
 
 ## Not verified
 

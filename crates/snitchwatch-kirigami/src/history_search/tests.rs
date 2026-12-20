@@ -586,3 +586,60 @@ fn clearing_the_result_keeps_the_chips() {
     assert_eq!(state(&search)["state"], "idle");
     assert_eq!(state(&search)["chips"][0]["kind"], "app");
 }
+
+#[test]
+fn a_busy_retry_or_a_user_action_while_an_edit_is_pending_does_not_lose_the_edit() {
+    let mut search = capable("app:fi", RangeChoice::All);
+    search.edit("app:fire", RangeChoice::All);
+    let debounce = search.arm_debounce();
+    // The bridge answers busy to the earlier query: a retry is armed.
+    let retry = search.arm_retry();
+    assert!(
+        search.debounce_due(debounce),
+        "a retry must not cancel an edit"
+    );
+    // The user clicks Older while the edit waits.
+    search.begin_action();
+    assert!(
+        search.debounce_due(debounce),
+        "a user action must not either"
+    );
+    assert!(!search.retry_due(retry), "but it does cancel a stale retry");
+    let retry = search.arm_retry();
+    assert!(search.retry_due(retry));
+    assert!(!search.retry_due(search.retry_epoch - 1));
+    // A later edit supersedes an earlier timer.
+    let later = search.arm_debounce();
+    assert!(!search.debounce_due(debounce) && search.debounce_due(later));
+}
+
+#[test]
+fn a_reset_never_lets_an_old_timer_fire_into_the_next_search() {
+    let mut search = capable("app:fox", RangeChoice::All);
+    let (debounce, retry) = (search.arm_debounce(), search.arm_retry());
+    search.reset();
+    assert!(!search.debounce_due(debounce) && !search.retry_due(retry));
+    assert_ne!(search.arm_debounce(), debounce);
+    assert_eq!(state(&search), Value::Null, "the search is forgotten");
+}
+
+#[test]
+fn the_back_off_does_not_hold_back_an_unscoped_query() {
+    let mut search = capable("app:fox", RangeChoice::All);
+    search.begin_action();
+    search.apply(&mut base());
+    let t0 = Instant::now();
+    search.on_failure("tooExpensive", t0);
+    assert!(!search.allowed(t0), "a scoped query waits");
+    // The filter is cleared: the plain read is not what was too slow.
+    search.edit("", RangeChoice::All);
+    assert!(search.commit(NOW_MS));
+    assert!(search.allowed(t0), "an unscoped query does not");
+    // Without the capability nothing is scoped either.
+    let mut search = capable("app:fox", RangeChoice::All);
+    search.begin_action();
+    search.apply(&mut base());
+    search.on_failure("tooExpensive", t0);
+    search.set_capable(false);
+    assert!(search.allowed(t0));
+}

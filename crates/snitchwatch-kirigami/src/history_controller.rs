@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QDateTime, QString};
+use cxx_qt_lib::QString;
 use serde_json::{json, Value};
 use snitchwatch_bridge::ws_messages::{ClientMessage, ServerMessage, HISTORY_CONSENT_TEXT_ID};
 use tokio::sync::broadcast;
@@ -14,9 +14,7 @@ use crate::bridge_runtime::ReceivedServerMessage;
 use crate::history_clear::{
     clear_result, lost_reply_notice, retention_request, unconfirmed_notice, Op, Previews, Purpose,
 };
-use crate::history_search::{
-    choice_from, event_keys, Applied, Failure, Next, Search, BUSY_TEXT, DEBOUNCE, TOO_SLOW_TEXT,
-};
+use crate::history_search::{event_keys, Applied, Failure, Next, Search, TOO_SLOW_TEXT};
 
 const PAGE_SIZE: usize = 50;
 const NEWER_LIMIT: usize = 32;
@@ -139,9 +137,6 @@ pub struct HistoryControllerRust {
     refresh_needed: bool,
     /// Server-side search state (H03-3b); see `history_search`.
     search: Search,
-    /// Bumped by every user action and every timer it arms, so a timer that
-    /// was overtaken does nothing.
-    search_epoch: u64,
     /// The id of the `historyQuery` in flight, if the pending request is one.
     query_id: Option<String>,
     /// The cursor of the last `historyQuery` sent, for the busy retry.
@@ -254,8 +249,7 @@ impl qobject::HistoryController {
         this.held_notice = None;
         this.generation = None;
         this.refresh_needed = false;
-        this.search = Search::default();
-        this.search_epoch += 1;
+        this.search.reset();
         this.query_id = None;
         self.as_mut().set_filter_available(false);
         self.as_mut().set_available(false);
@@ -380,7 +374,6 @@ impl qobject::HistoryController {
     /// A user action: a new scope, Older or Newer. Resets the search's
     /// auto-continue budget; `supersede` replaces a query in flight.
     fn query_from(mut self: Pin<&mut Self>, cursor: Option<Value>, supersede: bool) -> bool {
-        self.as_mut().rust_mut().search_epoch += 1;
         if !self.search.allowed(Instant::now()) {
             self.set_notice(QString::from(TOO_SLOW_TEXT));
             return false;
@@ -413,103 +406,6 @@ impl qobject::HistoryController {
             return true;
         }
         false
-    }
-
-    fn publish_search(mut self: Pin<&mut Self>) {
-        let json = self.search.to_json(&local_time);
-        let text = if json.is_null() {
-            QString::default()
-        } else {
-            QString::from(json.to_string())
-        };
-        self.as_mut().set_search_json(text);
-    }
-
-    /// Run `run` after `delay`, unless a later user action or timer overtakes
-    /// it (they bump the epoch).
-    fn after(mut self: Pin<&mut Self>, delay: Duration, run: fn(Pin<&mut Self>, u64)) {
-        let epoch = {
-            let mut this = self.as_mut().rust_mut();
-            this.search_epoch += 1;
-            this.search_epoch
-        };
-        if let Some(handles) = crate::bridge_runtime::handles() {
-            let qt = self.qt_thread();
-            handles.runtime().spawn(async move {
-                tokio::time::sleep(delay).await;
-                let _ = qt.queue(move |object| run(object, epoch));
-            });
-        }
-    }
-
-    fn set_search(
-        mut self: Pin<&mut Self>,
-        text: &QString,
-        range: &QString,
-        from_ms: i64,
-        to_ms: i64,
-    ) {
-        if !self.filter_available {
-            return;
-        }
-        let choice = choice_from(&range.to_string(), from_ms, to_ms);
-        let edited = self
-            .as_mut()
-            .rust_mut()
-            .search
-            .edit(&text.to_string(), choice);
-        self.as_mut().publish_search();
-        if edited {
-            self.after(DEBOUNCE, Self::search_settled);
-        }
-    }
-
-    /// The debounce ran out: the last edit is the scope, and the page starts
-    /// again from the newest event, with no cursor.
-    fn search_settled(mut self: Pin<&mut Self>, epoch: u64) {
-        if epoch != self.search_epoch || !self.active {
-            return;
-        }
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as i64);
-        let changed = self.as_mut().rust_mut().search.commit(now_ms);
-        self.as_mut().publish_search();
-        if changed {
-            self.restart_search(epoch);
-        }
-    }
-
-    fn restart_search(mut self: Pin<&mut Self>, epoch: u64) {
-        if epoch != self.search_epoch || !self.active {
-            return;
-        }
-        let enabled = serde_json::from_str::<Value>(&self.status_json.to_string())
-            .is_ok_and(|status| status["enabled"] == true);
-        // Before the status arrives the status reply starts the query itself.
-        if self.generation.is_none() || !enabled {
-            return;
-        }
-        let query_pending = self.query_id.is_some()
-            && self.query_id.as_deref() == self.pending.as_ref().map(|(id, _)| id.as_str());
-        if self.busy && !query_pending {
-            // A status, clear or preview is in flight: never replace that.
-            self.after(DEBOUNCE, Self::restart_search);
-            return;
-        }
-        self.as_mut().clear_pages();
-        // The new query supersedes the one in flight: no cancel message.
-        self.query_from(None, true);
-    }
-
-    fn retry_query(mut self: Pin<&mut Self>, epoch: u64) {
-        if epoch != self.search_epoch || !self.active {
-            return;
-        }
-        let cursor = self.last_cursor.clone();
-        if !self.as_mut().send_query(cursor, false) {
-            self.set_notice(QString::from(BUSY_TEXT));
-        }
     }
 
     fn newer(mut self: Pin<&mut Self>) {
@@ -777,7 +673,7 @@ impl qobject::HistoryController {
                     _ => Failure::AsToday,
                 };
                 if let Failure::Retry(delay) = scoped {
-                    self.after(delay, Self::retry_query);
+                    self.after_retry(delay);
                     return;
                 }
                 self.as_mut().clear_view();
@@ -805,14 +701,7 @@ impl qobject::HistoryController {
     }
 }
 
-/// `ms` in Qt's local time, "yyyy-MM-dd HH:mm".
-fn local_time(ms: i64) -> String {
-    let mut local = QDateTime::current_date_time();
-    local.set_msecs_since_epoch(ms);
-    let date = local.date().format(&QString::from("yyyy-MM-dd"));
-    let time = local.time().format(&QString::from("HH:mm"));
-    format!("{date} {time}")
-}
+mod search;
 
 #[cfg(test)]
 #[path = "history_controller/tests.rs"]
