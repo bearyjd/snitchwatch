@@ -294,3 +294,26 @@ fn the_option_scan_visits_each_state_once() {
     }
     assert!(index.visited <= 2 * args.len() + 2, "{}", index.visited);
 }
+
+#[test]
+fn two_rows_on_the_long_user_option_both_apply() {
+    must_hide(&[
+        &[
+            "strace",
+            "-o",
+            "/tmp/curl",
+            "smbclient",
+            "--user",
+            "alice%S3cret",
+            "//h/s",
+        ],
+        &[
+            "strace",
+            "-o",
+            "/tmp/curl",
+            "smbclient",
+            "--user=alice%S3cret",
+            "//h/s",
+        ],
+    ]);
+}

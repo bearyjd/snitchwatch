@@ -77,6 +77,26 @@ fixed a real panic here (an empty last element after `--password`).
 - Spec amendment for #485 LOW: `fish -c` takes an argument, a cluster ending in
   `o`/`O` takes the next word, and the header rule is scoped across argv words.
 
+- **Review round 6** (HIGH and cheap MEDIUM findings):
+  - An attached command string (`env -Scmd`, `su -ccmd`) is located in raw text
+    only when its quote-free prefix matches; otherwise the whole word is scanned
+    with every row. Slicing uses `str::get`, so a quote or a multibyte character
+    can no longer land inside a character.
+  - The shell option scan is memoised per command (`StringIndex`: each state
+    `(word, c seen)` once), linear, and its work is ticked.
+  - The plain pass over a shell string also runs with `; | & ( ) \`` cut out
+    (`don't;curl -u x`), and a redirection's `&` (`2>&1`, `&>f`) is not a
+    separator.
+  - `ssh HOST W1 W2...` is processed joined (the spec text is restored; the
+    per-word form lost the option context); `ssh -- HOST ...` reads the host.
+  - Short clusters for the getopt rows; two rows may share a flag.
+  - A sensitive `NAME=value` wrapper word hides the whole element; an auth
+    scheme at the end of an element reaches the next element; the comma-list
+    flag rule runs per element; a shell recursion uses the wrapper budget left
+    at its position.
+  - Not fixed here, tracked on the PR: the property and fuzz tests (C06-1c)
+    must land before C06-2 wires the redactor into the intake.
+
 ## Risks
 
 - Nested scans multiply work (shell 3, rescan 2, plus quote and plain passes).

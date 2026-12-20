@@ -300,9 +300,13 @@ same code. Each stage is a pure function, and stages run in order.
      carry a **command string** and not an argv, and that string goes through
      the shell-string rule below: `su -c STRING` and `runuser -c STRING`, `ssh
      HOST STRING…` (every word after the host, joined, and also as an argv),
-     and `env -S STRING` (which splits its string itself). C06-1b processes each
-     word after the `ssh` host as a command string of its own (a joined copy
-     has no range in the text, and a hide needs one) **and** as part of the argv.
+     and `env -S STRING` (which splits its string itself). C06-1b: one word after
+     the `ssh` host is a command string; two or more are processed **joined by
+     spaces** as one command string (the range from the first to the last word,
+     a `\n` between argv elements read as a space), and they are also words of
+     the outer argv, so the table rows and the every-row fallback see them as
+     such. They are not processed one by one: a lone `-p22` would look like an
+     unidentified program (review round 6 of PR #498).
    - *The table applies wherever the program appears, from each place.* The
      stage 6 rows apply from **every word whose basename is in the table**,
      wherever it sits, not only when the wrapper list identified it, and each
@@ -398,6 +402,14 @@ same code. Each stage is a pure function, and stages run in order.
 
    Generic `-p` is **not** redacted: it is a port for `ssh`, `scp`, `nc` and
    others.
+
+   The getopt programs (`sshpass`, `redis-cli`, `ldap*`, `smbclient` and its
+   family, `curl`) also read a **short-option cluster**: `-xwSECRET`, `-vpSECRET`,
+   `-sSu me:pw`, `-sume:pw`. The cluster is walked up to the first flag of the
+   row; an option that takes a value before it ends the cluster (`curl -oumask`
+   is an output file). When two rows share a flag (`strace -o /tmp/curl
+   smbclient -U a%pw`) both apply and the hidden spans are merged. (Review
+   round 6 of PR #498.)
 7. **Assignments and option lists.** Redact the value when the name is
    sensitive, for:
    - `NAME=value` words (from `env`, `sudo` or shell wrappers);

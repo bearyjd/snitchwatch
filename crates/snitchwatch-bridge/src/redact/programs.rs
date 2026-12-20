@@ -52,7 +52,7 @@ fn row_bit(name: &str) -> Option<u16> {
 
 /// A word that ends a command in a flat argv.
 pub(super) fn is_separator(word: &str) -> bool {
-    matches!(word, ";" | "|" | "||" | "&" | "&&" | "(" | ")" | "`")
+    matches!(word, ";" | "|" | "||" | "&" | "&&" | "(" | ")")
 }
 
 /// Where the flag text of a word starts: leading quotes, backslashes and
