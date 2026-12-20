@@ -67,10 +67,22 @@ pub enum Trigger {
     Enforcement,
 }
 
+/// A profile as the log names it. Built only by [`profile_ref`], so its id is
+/// always one [`Ring::parse`] accepts; a loaded file's ids are checked there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileRef {
-    pub id: String,
-    pub name: String,
+    id: String,
+    name: String,
+}
+
+impl ProfileRef {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

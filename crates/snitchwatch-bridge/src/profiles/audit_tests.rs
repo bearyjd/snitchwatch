@@ -70,6 +70,8 @@ fn a_profile_ref_needs_a_valid_id_and_gets_a_sanitised_cut_name() {
     }
     let name = format!("a\u{202e}b\u{0}c{}", "\u{1d4b3}".repeat(100));
     let got = profile_ref("home", &name).unwrap();
+    assert_eq!(got.id(), "home");
+    assert_eq!(got.name(), got.name);
     assert!(!got.name.contains('\u{202e}') && !got.name.contains('\0'));
     assert_eq!(got.name.chars().count(), MAX_NAME_CHARS);
     assert!(got.name.starts_with("abc"));
