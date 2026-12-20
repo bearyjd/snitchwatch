@@ -48,6 +48,7 @@ pub struct IntentDecodeError {
     /// The request was a `threatFeeds*` one (`threat_feed_wire`).
     pub threat_feeds: bool,
     pub profile_audit: bool,
+    pub process_details: bool,
     pub request_id: Option<String>,
 }
 
@@ -306,11 +307,20 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
         history_api: false,
         threat_feeds: false,
         profile_audit: false,
+        process_details: false,
         request_id: None,
     })?;
     let result = decode_fields(fields);
     if text.len() > MAX_INTENT_MESSAGE_BYTES {
         match result {
+            Ok(
+                ClientMessage::ProcessDetails { request_id, .. }
+                | ClientMessage::ProcessDetailsSettings { request_id, .. }
+                | ClientMessage::ProcessDetailsEnable { request_id, .. }
+                | ClientMessage::ProcessDetailsDisable { request_id, .. },
+            ) => {
+                return Err(super::process_details_wire::invalid(Some(request_id)));
+            }
             Ok(
                 ClientMessage::ProfileAudit { request_id, .. }
                 | ClientMessage::ProfileAuditClear { request_id, .. }
@@ -323,6 +333,7 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
                     history_api: false,
                     threat_feeds: false,
                     profile_audit: true,
+                    process_details: false,
                     request_id: Some(request_id),
                 });
             }
@@ -341,6 +352,7 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
                     history_api: true,
                     threat_feeds: false,
                     profile_audit: false,
+                    process_details: false,
                     request_id: Some(request_id),
                 });
             }
@@ -361,6 +373,7 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
                     history_api: false,
                     threat_feeds: false,
                     profile_audit: false,
+                    process_details: false,
                     request_id: Some(request_id),
                 });
             }
@@ -377,6 +390,7 @@ pub fn decode_client_message(text: &str) -> Result<ClientMessage, IntentDecodeEr
                     history_api: false,
                     threat_feeds: false,
                     profile_audit: false,
+                    process_details: false,
                     request_id: Some(request_id),
                 });
             }
@@ -426,6 +440,11 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
     if fields.iter().any(|(key, value)| key == "action" && value.as_str() == Some("supportBundle")) {
         return super::support_bundle_wire::decode_fields(fields, nested_duplicate);
     }
+    if fields.iter().any(|(key, value)| {
+        key == "action" && value.as_str().is_some_and(super::process_details_wire::is_request)
+    }) {
+        return super::process_details_wire::decode_fields(fields, nested_duplicate);
+    }
     let modern = fields
         .iter()
         .any(|(key, value)| key == "action" && value.as_str().is_some_and(modern_action));
@@ -440,6 +459,7 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
             history_api: false,
             threat_feeds: false,
             profile_audit: false,
+            process_details: false,
             request_id: None,
         });
     }
@@ -451,6 +471,7 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
         history_api: false,
         threat_feeds: false,
         profile_audit: false,
+        process_details: false,
         request_id,
     };
     let mut map = serde_json::Map::new();

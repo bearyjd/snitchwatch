@@ -65,6 +65,7 @@ pub struct RunningBridge {
     pub(crate) analysis_exports: crate::analysis_export::AnalysisExports,
     /// The profile enforcer and auto-switch tasks (issue #46).
     pub(crate) profile_tasks: Vec<tokio::task::JoinHandle<()>>,
+    pub(crate) process_details_tasks: [tokio::task::JoinHandle<()>; 2],
     /// Per-rule hit counts, saved once more at shutdown, and the ticker that
     /// broadcasts and saves them in between.
     pub(crate) rule_hits: RuleHitsHandle,
@@ -123,7 +124,7 @@ impl RunningBridge {
             task.abort();
         }
         self.curated.save_now();
-        for task in &self.profile_tasks {
+        for task in self.profile_tasks.iter().chain(&self.process_details_tasks) {
             task.abort();
         }
         // Aborting the ticker doesn't cancel a save it already handed to

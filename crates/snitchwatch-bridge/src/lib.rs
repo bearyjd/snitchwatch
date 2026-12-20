@@ -32,6 +32,7 @@ pub mod history;
 pub mod notice;
 pub mod pause_answers;
 pub mod profiles;
+pub mod process_details;
 pub mod prompt_slot;
 pub mod redact;
 pub mod log_ring;

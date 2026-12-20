@@ -21,7 +21,7 @@ const OTHER: &str = "/home/[user]";
 /// the parent of every home on an atomic desktop), display-safe, no
 /// whitespace other than a plain space, no quotes, and at most
 /// [`MAX_PATH_CHARS`]. A trailing `/` is ignored.
-pub(super) fn usable_owner_home(home: Option<&str>) -> Option<&str> {
+pub(crate) fn usable_owner_home(home: Option<&str>) -> Option<&str> {
     let raw = home?;
     // Reject by byte length first: a character is at most 4 bytes. The caps
     // apply to the value as given, before a trailing `/` run is trimmed.

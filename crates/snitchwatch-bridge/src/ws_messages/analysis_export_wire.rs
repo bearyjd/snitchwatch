@@ -84,6 +84,7 @@ fn error(request_id: Option<String>, reason: ExportError) -> IntentDecodeError {
         history_api: false,
         threat_feeds: false,
         profile_audit: false,
+        process_details: false,
         request_id,
     }
 }

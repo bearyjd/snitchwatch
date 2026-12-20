@@ -59,9 +59,15 @@ impl UiService {
     /// a decided row, never as a waiting prompt. The caller holds the cache
     /// lock the pause's scan of waiting prompts takes too, and builds the
     /// Allow once reply after releasing it.
-    pub(super) fn allow_on_arrival(&self, cache: &mut ConnectionCache, row: ConnectionRow) {
+    pub(super) fn allow_on_arrival(
+        &self,
+        cache: &mut ConnectionCache,
+        row: ConnectionRow,
+        details: Option<crate::process_details::Prepared>,
+    ) {
         let decided_row = crate::pause_answers::allowed_on_arrival(row);
         cache.insert_decided(decided_row.clone());
+        cache.retain_process_details(&decided_row.id, details);
         if self.broadcast.receiver_count() > 0 {
             let msg = ServerMessage::InsertConnectionRows {
                 rows: vec![decided_row],

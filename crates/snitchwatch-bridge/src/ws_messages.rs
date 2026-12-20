@@ -11,6 +11,7 @@ mod curated_wire;
 mod diagnostic_wire;
 mod history_control_wire;
 pub(crate) mod history_wire;
+mod process_details_wire;
 mod profile_audit_wire;
 mod support_bundle_wire;
 pub use support_bundle_wire::SupportBundleOutcome;
@@ -40,6 +41,7 @@ pub use history_wire::{
     HISTORY_CONSENT_TEXT_ID, HistoryConsent, HistoryCursor, HistoryHealth, HistoryOutcome,
     HistoryStatus, QueryCursor,
 };
+pub use process_details_wire::ProcessDetailsOutcome;
 pub use profile_audit_wire::{PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID, ProfileAuditConsent, ProfileAuditOutcome};
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
@@ -69,6 +71,11 @@ pub enum ServerMessage {
         request_id: String,
         #[serde(flatten)]
         outcome: SupportBundleOutcome,
+    },
+    ProcessDetails {
+        request_id: String,
+        #[serde(flatten)]
+        outcome: ProcessDetailsOutcome,
     },
     ProfileAudit {
         request_id: String,
@@ -522,6 +529,32 @@ client_message! {
         #[serde(skip)]
         reply: Option<ReplyTo>,
     },
+    ProcessDetails {
+        request_id: String,
+        row_id: String,
+        #[serde(skip)]
+        sender_uid: Option<u32>,
+        #[serde(skip)]
+        reply: Option<ReplyTo>,
+    },
+    ProcessDetailsSettings {
+        request_id: String,
+        #[serde(skip)]
+        reply: Option<ReplyTo>,
+    },
+    ProcessDetailsEnable {
+        request_id: String,
+        consent_text_id: String,
+        #[serde(skip)]
+        sender_uid: Option<u32>,
+        #[serde(skip)]
+        reply: Option<ReplyTo>,
+    },
+    ProcessDetailsDisable {
+        request_id: String,
+        #[serde(skip)]
+        reply: Option<ReplyTo>,
+    },
     ProfileAudit {
         request_id: String,
         before_seq: Option<u64>,
@@ -894,6 +927,10 @@ impl std::fmt::Debug for ClientMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SupportBundle { .. } => f.write_str("ClientMessage(SupportBundle)"),
+            Self::ProcessDetails { .. }
+            | Self::ProcessDetailsSettings { .. }
+            | Self::ProcessDetailsEnable { .. }
+            | Self::ProcessDetailsDisable { .. } => f.write_str("ClientMessage(ProcessDetails)"),
             Self::ProfileAudit { .. }
             | Self::ProfileAuditClear { .. }
             | Self::ProfileAuditNetworks { .. } => f.write_str("ClientMessage(ProfileAudit)"),
@@ -926,6 +963,7 @@ impl std::fmt::Debug for ServerMessage {
         match self {
             Self::SupportBundle { .. } => f.write_str("ServerMessage(SupportBundle)"),
             Self::ProfileAudit { .. } => f.write_str("ServerMessage(ProfileAudit)"),
+            Self::ProcessDetails { .. } => f.write_str("ServerMessage(ProcessDetails)"),
             Self::ThreatFeedsResult { .. } => f.write_str("ServerMessage(ThreatFeedsResult)"),
             Self::HistoryInvalidated { .. } => f.write_str("ServerMessage(HistoryInvalidated)"),
             Self::HistoryResult { .. } => f.write_str("ServerMessage(HistoryResult)"),
@@ -968,3 +1006,6 @@ mod profile_message_tests;
 mod tests;
 #[cfg(test)]
 mod threat_feed_message_tests;
+
+#[cfg(test)]
+mod process_details_wire_tests;

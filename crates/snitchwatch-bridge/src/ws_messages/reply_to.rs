@@ -35,6 +35,7 @@ pub struct ReplyTo {
     stalled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     audit_in_flight: Arc<AtomicUsize>,
     bundle_in_flight: Arc<AtomicUsize>,
+    process_details_in_flight: Arc<tokio::sync::Semaphore>,
 }
 
 impl ReplyTo {
@@ -45,6 +46,7 @@ impl ReplyTo {
             stalled: std::sync::Arc::default(),
             audit_in_flight: Arc::default(),
             bundle_in_flight: Arc::default(),
+            process_details_in_flight: Arc::new(tokio::sync::Semaphore::new(8)),
         }
     }
 
@@ -84,6 +86,10 @@ impl ReplyTo {
     pub(crate) fn try_bundle_slot(&self) -> Option<BundleSlot> {
         self.bundle_in_flight.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).ok()?;
         Some(BundleSlot(self.bundle_in_flight.clone()))
+    }
+
+    pub(crate) fn try_process_details_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.process_details_in_flight.clone().try_acquire_owned().ok()
     }
 
     /// Whether the connection was found not reading its answers.

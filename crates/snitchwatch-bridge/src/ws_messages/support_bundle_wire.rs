@@ -22,6 +22,7 @@ pub(super) fn decode_fields(
         history_api: false,
         threat_feeds: false,
         profile_audit: false,
+        process_details: false,
         request_id: None,
     };
     let mut request_id = None;

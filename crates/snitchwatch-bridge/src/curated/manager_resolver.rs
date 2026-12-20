@@ -144,7 +144,7 @@ impl CuratedDefaults {
             super::super::account_names()
                 .into_iter()
                 .find(|name| forward(name) == Some(uid))
-                .map(str::to_string)
+                .map(crate::accounts::Account::named)
         });
         self.set_account_lookups(lookup, names);
     }
@@ -194,7 +194,10 @@ impl CuratedDefaults {
                     .map(|name| {
                         let uid = lookup(name)
                             .filter(|uid| (1..=SYS_UID_MAX).contains(uid))
-                            .filter(|uid| names(*uid).as_deref() == Some(name));
+                            .filter(|uid| {
+                                names(*uid).and_then(|account| account.name).as_deref()
+                                    == Some(name)
+                            });
                         (name, uid)
                     })
                     .collect();

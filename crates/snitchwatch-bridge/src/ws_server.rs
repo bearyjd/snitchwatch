@@ -484,7 +484,14 @@ async fn pump_authenticated<S, R>(
                         // Never log submitted fields or decoder errors: a
                         // malformed ticket may otherwise appear in diagnostics.
                         warn!("client message rejected by protocol validation");
-                        if error.profile_audit {
+                        if error.process_details {
+                            if let Some(request_id) = error.request_id {
+                                let _ = reply_to.try_send(ServerMessage::ProcessDetails {
+                                    request_id,
+                                    outcome: crate::ws_messages::ProcessDetailsOutcome::InvalidRequest,
+                                });
+                            }
+                        } else if error.profile_audit {
                             if let Some(request_id) = error.request_id {
                                 let _ = reply_to.try_send(ServerMessage::ProfileAudit {
                                     request_id,
@@ -582,6 +589,7 @@ async fn forward_outbound<S>(
                     Ok(ServerMessage::CuratedBroadOptInPrepared { .. }
                         | ServerMessage::CuratedDefaultsRequestResult { .. }
                         | ServerMessage::SupportBundle { .. }
+                        | ServerMessage::ProcessDetails { .. }
                         | ServerMessage::CacheSummaryExport { .. }
                         | ServerMessage::CacheSummaryExportRefused { .. }
                         | ServerMessage::HistoryInvalidated { .. }
@@ -731,6 +739,10 @@ fn stamp_reply(
         | ClientMessage::UpdateProfile { reply, .. }
         | ClientMessage::RequestBlocklistEntries { reply, .. }
         | ClientMessage::SupportBundle { reply, .. }
+        | ClientMessage::ProcessDetails { reply, .. }
+        | ClientMessage::ProcessDetailsSettings { reply, .. }
+        | ClientMessage::ProcessDetailsEnable { reply, .. }
+        | ClientMessage::ProcessDetailsDisable { reply, .. }
         | ClientMessage::ProfileAudit { reply, .. }
         | ClientMessage::ProfileAuditClear { reply, .. }
         | ClientMessage::ProfileAuditNetworks { reply, .. } => *reply = Some(reply_to.clone()),
@@ -768,6 +780,8 @@ fn stamp_sender(message: ClientMessage, generation: u64, peer_uid: Option<u32>) 
     let mut message = message;
     match &mut message {
         ClientMessage::SupportBundle { sender_uid, .. }
+        | ClientMessage::ProcessDetails { sender_uid, .. }
+        | ClientMessage::ProcessDetailsEnable { sender_uid, .. }
         | ClientMessage::ProfileAuditClear { sender_uid, .. }
         | ClientMessage::ProfileAuditNetworks { sender_uid, .. } => *sender_uid = peer_uid,
         _ => {}

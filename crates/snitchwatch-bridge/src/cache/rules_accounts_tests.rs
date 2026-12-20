@@ -28,7 +28,7 @@ fn counting(calls: &Arc<AtomicUsize>) -> AccountLookup {
     let calls = calls.clone();
     Arc::new(move |_| {
         calls.fetch_add(1, Ordering::SeqCst);
-        Some("someone".to_string())
+        Some(crate::accounts::Account::named("someone"))
     })
 }
 
@@ -119,4 +119,52 @@ async fn a_hung_batch_takes_later_uids_when_it_is_free() {
     .await
     .expect("the queued uid was never looked up");
     assert_eq!(*seen.lock().unwrap(), vec![958, 959]);
+}
+
+#[tokio::test]
+async fn detached_home_lookup_leaves_intake_free_and_drains_the_next_uid() {
+    use std::collections::BTreeSet;
+
+    let (entered, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = StdMutex::new(released);
+    let lookup: AccountLookup = Arc::new(move |uid| {
+        entered.send(uid).unwrap();
+        if uid == 99 {
+            let _ = released
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+        }
+        Some(crate::accounts::Account {
+            name: None,
+            home: Some(format!("/home/user-{uid}")),
+        })
+    });
+    let sync = RulesSync::new(broadcast::channel(8).0);
+    sync.learn_homes_detached(&lookup, BTreeSet::from([99]));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), arrivals.recv())
+            .await
+            .unwrap(),
+        Some(99)
+    );
+    assert_eq!(sync.owner_home(99), None);
+    sync.learn_homes_detached(&lookup, BTreeSet::from([100]));
+    assert!(arrivals.try_recv().is_err());
+    release.send(()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), arrivals.recv())
+            .await
+            .unwrap(),
+        Some(100)
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while sync.owner_home(100).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(sync.owner_home(100).as_deref(), Some("/home/user-100"));
 }

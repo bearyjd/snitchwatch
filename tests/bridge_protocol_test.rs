@@ -30,6 +30,8 @@ mod diagnostics;
 mod gui_lifecycle;
 #[path = "bridge_protocol_test/profile_audit.rs"]
 mod profile_audit;
+#[path = "bridge_protocol_test/process_details.rs"]
+mod process_details;
 #[path = "bridge_protocol_test/rules.rs"]
 mod rules;
 #[path = "bridge_protocol_test/source_network.rs"]

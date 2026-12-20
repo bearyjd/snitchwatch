@@ -283,10 +283,10 @@ async fn an_account_outside_the_system_range_is_unconfirmed() {
 #[tokio::test]
 async fn an_account_whose_uid_names_another_account_is_unconfirmed() {
     let reverse: [(crate::accounts::AccountLookup, bool); 3] = [
-        (Arc::new(|_| Some("alice".into())), false),
+        (Arc::new(|_| Some(crate::accounts::Account::named("alice"))), false),
         (Arc::new(|_| None), false),
         (
-            Arc::new(|uid| (uid == 990).then(|| "systemd-resolve".into())),
+            Arc::new(|uid| (uid == 990).then(|| crate::accounts::Account::named("systemd-resolve"))),
             true,
         ),
     ];

@@ -18,7 +18,31 @@ use crate::translator::display::strip_display_hazards;
 
 /// Looks up the account name of a uid; [`system_lookup`] in production,
 /// a fake in tests (which must never read the host's accounts).
-pub type AccountLookup = Arc<dyn Fn(u32) -> Option<String> + Send + Sync>;
+pub type AccountLookup = Arc<dyn Fn(u32) -> Option<Account> + Send + Sync>;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Account {
+    pub name: Option<String>,
+    pub home: Option<String>,
+}
+
+impl Account {
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: Some(name.into()),
+            home: None,
+        }
+    }
+}
+
+// Account homes stay out of diagnostic formatting.
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Longest account name sent, in characters.
 pub const MAX_ACCOUNT_NAME_CHARS: usize = 64;
@@ -68,10 +92,10 @@ pub fn display_name(raw: &str) -> Option<String> {
 
 /// The host's account database, through `getpwuid_r`.
 pub fn system_lookup() -> AccountLookup {
-    Arc::new(account_name)
+    Arc::new(account)
 }
 
-fn account_name(uid: u32) -> Option<String> {
+fn account(uid: u32) -> Option<Account> {
     let mut buffer = vec![0u8; 1024];
     loop {
         // SAFETY: an all-zero `passwd` is a valid out-parameter; it is only
@@ -93,13 +117,24 @@ fn account_name(uid: u32) -> Option<String> {
             buffer.resize(buffer.len() * 2, 0);
             continue;
         }
-        if rc != 0 || found.is_null() || entry.pw_name.is_null() {
+        if rc != 0 || found.is_null() {
             return None;
         }
-        // SAFETY: on success `pw_name` points at a NUL-terminated string
-        // inside `buffer`, which is still alive.
-        let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) };
-        return name.to_str().ok().map(str::to_string);
+        let field = |ptr: *const libc::c_char| {
+            if ptr.is_null() {
+                return None;
+            }
+            // SAFETY: on success these passwd fields point to NUL-terminated
+            // strings inside the still-live NSS buffer.
+            unsafe { std::ffi::CStr::from_ptr(ptr) }
+                .to_str()
+                .ok()
+                .map(str::to_owned)
+        };
+        return Some(Account {
+            name: field(entry.pw_name),
+            home: field(entry.pw_dir),
+        });
     }
 }
 
@@ -150,14 +185,20 @@ pub fn look_up_blocking(
     lookup: &AccountLookup,
     uids: Vec<u32>,
     budget: Duration,
-) -> Vec<(u32, Option<String>)> {
+) -> Vec<(u32, Option<Account>)> {
     let started = Instant::now();
     let mut found = Vec::with_capacity(uids.len());
     for uid in uids {
         if !found.is_empty() && started.elapsed() >= budget {
             break;
         }
-        found.push((uid, lookup(uid).as_deref().and_then(display_name)));
+        let account = lookup(uid)
+            .map(|raw| Account {
+                name: raw.name.as_deref().and_then(display_name),
+                home: crate::redact::usable_owner_home(raw.home.as_deref()).map(str::to_owned),
+            })
+            .filter(|cached| cached.name.is_some() || cached.home.is_some());
+        found.push((uid, account));
     }
     found
 }
@@ -165,7 +206,7 @@ pub fn look_up_blocking(
 /// What a finished lookup found.
 #[derive(Debug, Clone)]
 enum Known {
-    Named(String),
+    Found(Account),
     /// No account, or the lookup failed: looked up again from this time.
     Missing {
         retry_at: Instant,
@@ -199,7 +240,7 @@ impl KnownAccounts {
                 break;
             }
             let known = match self.names.get(&uid) {
-                Some(Known::Named(_)) => true,
+                Some(Known::Found(_)) => true,
                 Some(Known::Missing { retry_at }) => now < *retry_at,
                 None => false,
             };
@@ -252,7 +293,7 @@ impl KnownAccounts {
     /// Remember lookups; a uid not found is looked up again after
     /// [`MISSING_RETRY`]. When full, one entry makes room (a miss first);
     /// a batch's claims are kept apart and never forgotten.
-    pub fn learn(&mut self, found: Vec<(u32, Option<String>)>, now: Instant) {
+    pub fn learn(&mut self, found: Vec<(u32, Option<Account>)>, now: Instant) {
         for (uid, name) in found {
             self.claimed.remove(&uid);
             if self.names.len() >= MAX_KNOWN_ACCOUNTS && !self.names.contains_key(&uid) {
@@ -267,12 +308,19 @@ impl KnownAccounts {
                 }
             }
             let known = match name {
-                Some(name) => Known::Named(name),
+                Some(account) => Known::Found(account),
                 None => Known::Missing {
                     retry_at: now + MISSING_RETRY,
                 },
             };
             self.names.insert(uid, known);
+        }
+    }
+
+    pub(crate) fn home(&self, uid: u32) -> Option<&str> {
+        match self.names.get(&uid)? {
+            Known::Found(account) => account.home.as_deref(),
+            Known::Missing { .. } => None,
         }
     }
 
@@ -282,7 +330,7 @@ impl KnownAccounts {
         user_name_uids(rule)
             .into_iter()
             .filter_map(|uid| match self.names.get(&uid)? {
-                Known::Named(name) => Some((uid.to_string(), name.clone())),
+                Known::Found(account) => Some((uid.to_string(), account.name.clone()?)),
                 Known::Missing { .. } => None,
             })
             .collect()
