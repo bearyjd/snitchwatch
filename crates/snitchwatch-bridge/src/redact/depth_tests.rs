@@ -5,7 +5,10 @@ use super::{CapHit, DepthBudget, Scope};
 
 #[test]
 fn caps_are_the_spec_values() {
-    assert_eq!((MAX_WRAPPER_DEPTH, MAX_SHELL_DEPTH, MAX_RESCAN_DEPTH), (4, 3, 2));
+    assert_eq!(
+        (MAX_WRAPPER_DEPTH, MAX_SHELL_DEPTH, MAX_RESCAN_DEPTH),
+        (4, 3, 2)
+    );
     let b = DepthBudget::new();
     assert_eq!(b.remaining(Scope::Wrapper), 4);
     assert_eq!(b.remaining(Scope::Shell), 3);
@@ -19,7 +22,12 @@ fn fourth_wrapper_is_ok_and_fifth_hits_the_wrapper_cap() {
         b = b.enter_wrapper().expect("within the cap");
     }
     assert_eq!(b.remaining(Scope::Wrapper), 0);
-    assert_eq!(b.enter_wrapper(), Err(CapHit { scope: Scope::Wrapper }));
+    assert_eq!(
+        b.enter_wrapper(),
+        Err(CapHit {
+            scope: Scope::Wrapper
+        })
+    );
 }
 
 #[test]
@@ -28,7 +36,12 @@ fn third_shell_string_is_ok_and_fourth_hits_the_shell_cap() {
     for _ in 0..3 {
         b = b.enter_shell().expect("within the cap");
     }
-    assert_eq!(b.enter_shell(), Err(CapHit { scope: Scope::Shell }));
+    assert_eq!(
+        b.enter_shell(),
+        Err(CapHit {
+            scope: Scope::Shell
+        })
+    );
 }
 
 #[test]
@@ -37,17 +50,31 @@ fn second_rescan_is_ok_and_third_hits_the_rescan_cap() {
     for _ in 0..2 {
         b = b.enter_rescan().expect("within the cap");
     }
-    assert_eq!(b.enter_rescan(), Err(CapHit { scope: Scope::Rescan }));
+    assert_eq!(
+        b.enter_rescan(),
+        Err(CapHit {
+            scope: Scope::Rescan
+        })
+    );
 }
 
 #[test]
 fn each_scope_spends_only_its_own_counter() {
     let w = DepthBudget::new().enter_wrapper().unwrap();
-    assert_eq!((w.remaining(Scope::Shell), w.remaining(Scope::Rescan)), (3, 2));
+    assert_eq!(
+        (w.remaining(Scope::Shell), w.remaining(Scope::Rescan)),
+        (3, 2)
+    );
     let s = DepthBudget::new().enter_shell().unwrap();
-    assert_eq!((s.remaining(Scope::Wrapper), s.remaining(Scope::Rescan)), (4, 2));
+    assert_eq!(
+        (s.remaining(Scope::Wrapper), s.remaining(Scope::Rescan)),
+        (4, 2)
+    );
     let r = DepthBudget::new().enter_rescan().unwrap();
-    assert_eq!((r.remaining(Scope::Wrapper), r.remaining(Scope::Shell)), (4, 3));
+    assert_eq!(
+        (r.remaining(Scope::Wrapper), r.remaining(Scope::Shell)),
+        (4, 3)
+    );
 }
 
 #[test]

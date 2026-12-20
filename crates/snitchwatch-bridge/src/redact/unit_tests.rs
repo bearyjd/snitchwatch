@@ -36,8 +36,23 @@ fn sensitive_names_strong_stems_match_as_substrings() {
 #[test]
 fn sensitive_names_weak_names_match_as_whole_segments() {
     for n in [
-        "key", "pass", "pwd", "sig", "signature", "auth", "authorization", "session", "cookie",
-        "bearer", "private", "ssh_key", "Pwd", "--key", "Set-Cookie", "sessionId", "privateKey",
+        "key",
+        "pass",
+        "pwd",
+        "sig",
+        "signature",
+        "auth",
+        "authorization",
+        "session",
+        "cookie",
+        "bearer",
+        "private",
+        "ssh_key",
+        "Pwd",
+        "--key",
+        "Set-Cookie",
+        "sessionId",
+        "privateKey",
     ] {
         assert!(is_sensitive_name(n), "{n} should be sensitive");
     }
@@ -46,8 +61,21 @@ fn sensitive_names_weak_names_match_as_whole_segments() {
 #[test]
 fn weak_names_do_not_match_inside_a_longer_segment() {
     for n in [
-        "keyboard", "--passive", "--author", "monkey", "passenger", "design", "sigma", "user",
-        "host", "p", "-p", "port", "dbname", "x", "",
+        "keyboard",
+        "--passive",
+        "--author",
+        "monkey",
+        "passenger",
+        "design",
+        "sigma",
+        "user",
+        "host",
+        "p",
+        "-p",
+        "port",
+        "dbname",
+        "x",
+        "",
     ] {
         assert!(!is_sensitive_name(n), "{n} should not be sensitive");
     }
@@ -55,7 +83,14 @@ fn weak_names_do_not_match_inside_a_longer_segment() {
 
 #[test]
 fn flag_only_extras_need_a_leading_dash() {
-    for n in ["-storepass", "-keypass", "-passin", "-passout", "--bypass", "-pass"] {
+    for n in [
+        "-storepass",
+        "-keypass",
+        "-passin",
+        "-passout",
+        "--bypass",
+        "-pass",
+    ] {
         assert!(is_sensitive_name(n), "{n} should be sensitive");
     }
     // The same words as plain names (an assignment or query key) do not hit.
@@ -66,13 +101,18 @@ fn flag_only_extras_need_a_leading_dash() {
 
 #[test]
 fn hazard_strip_keeps_control_whitespace_and_deletes_the_rest() {
-    let s = strip_hazards_keep_whitespace("a\u{200b}b\nc\td\re\u{b}f\u{c}g\u{1b}[0m\u{0}h\u{202e}i\u{2028}j");
+    let s = strip_hazards_keep_whitespace(
+        "a\u{200b}b\nc\td\re\u{b}f\u{c}g\u{1b}[0m\u{0}h\u{202e}i\u{2028}j",
+    );
     assert_eq!(s, "ab\nc\td\re\u{b}f\u{c}g[0mhij");
 }
 
 #[test]
 fn hazard_strip_removes_a_hazard_inside_a_word() {
-    assert_eq!(strip_hazards_keep_whitespace("--pass\u{200b}word"), "--password");
+    assert_eq!(
+        strip_hazards_keep_whitespace("--pass\u{200b}word"),
+        "--password"
+    );
 }
 
 #[test]
@@ -80,7 +120,10 @@ fn quote_split_groups_quotes_and_keeps_them_in_the_word() {
     let t = "a 'b c' \"d e\"  f\tg\nh";
     let s = quote_split(t);
     assert!(s.balanced);
-    assert_eq!(words(t, &s.words), vec!["a", "'b c'", "\"d e\"", "f", "g", "h"]);
+    assert_eq!(
+        words(t, &s.words),
+        vec!["a", "'b c'", "\"d e\"", "f", "g", "h"]
+    );
 }
 
 #[test]
@@ -116,7 +159,11 @@ fn plain_split_ignores_quotes() {
 fn inner_range_drops_one_matching_outer_quote_pair() {
     let t = "'abc' \"d\" 'e";
     let s = quote_split(t);
-    let inner: Vec<&str> = s.words.iter().map(|w| &t[inner_range(t, w.clone())]).collect();
+    let inner: Vec<&str> = s
+        .words
+        .iter()
+        .map(|w| &t[inner_range(t, w.clone())])
+        .collect();
     assert_eq!(inner, vec!["abc", "d", "e"]);
 }
 
@@ -133,10 +180,16 @@ fn splitters_survive_multibyte_text() {
 #[test]
 fn bound_leaves_short_input_alone() {
     let b = bound_input("short");
-    assert_eq!((b.examined, b.omitted, b.touches_cut), ("short", false, false));
+    assert_eq!(
+        (b.examined, b.omitted, b.touches_cut),
+        ("short", false, false)
+    );
     let exact = "a".repeat(MAX_INPUT_BYTES_PER_ARG);
     let b = bound_input(&exact);
-    assert_eq!((b.examined.len(), b.omitted), (MAX_INPUT_BYTES_PER_ARG, false));
+    assert_eq!(
+        (b.examined.len(), b.omitted),
+        (MAX_INPUT_BYTES_PER_ARG, false)
+    );
 }
 
 #[test]

@@ -1,7 +1,5 @@
 //! Bounds that apply to redaction (spec "Bounds" table). Constants, not settings.
 
-use std::ops::Range;
-
 /// Arguments kept; the rest are counted in `args_omitted`.
 pub const MAX_ARGS: usize = 64;
 /// Characters per argument after redaction.
@@ -34,7 +32,32 @@ pub struct Bounded<'a> {
 }
 
 /// Stage 1: apply the input byte cap.
+///
+/// A token (a maximal run of characters that are neither whitespace nor
+/// quotes) that touches the cut is flagged: its visible head can be the start
+/// of a secret whose tail was never examined.
 pub fn bound_input(text: &str) -> Bounded<'_> {
-    let _: Option<Range<usize>> = None;
-    Bounded { examined: text, omitted: false, touches_cut: false }
+    if text.len() <= MAX_INPUT_BYTES_PER_ARG {
+        return Bounded {
+            examined: text,
+            omitted: false,
+            touches_cut: false,
+        };
+    }
+    let mut cut = MAX_INPUT_BYTES_PER_ARG;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let examined = &text[..cut];
+    let is_token_char =
+        |c: char| !(c.is_ascii_whitespace() || c == '\u{b}' || c == '\'' || c == '"');
+    let touches_cut = match (examined.chars().next_back(), text[cut..].chars().next()) {
+        (Some(last), Some(next)) => is_token_char(last) && is_token_char(next),
+        _ => false,
+    };
+    Bounded {
+        examined,
+        omitted: true,
+        touches_cut,
+    }
 }

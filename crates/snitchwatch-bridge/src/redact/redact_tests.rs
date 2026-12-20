@@ -1,6 +1,8 @@
 //! `redact_text`: the leaf-rule corpus, the M2 cases, the cut and the limits.
 
-use super::bounds::{MAX_INPUT_BYTES_PER_ARG, MAX_TOTAL_CHARS, STEP_LIMIT_BASE, STEP_LIMIT_PER_BYTE};
+use super::bounds::{
+    MAX_INPUT_BYTES_PER_ARG, MAX_TOTAL_CHARS, STEP_LIMIT_BASE, STEP_LIMIT_PER_BYTE,
+};
 use super::{redact_text, try_redact_text, FAILED_MARKER};
 use proptest::prelude::*;
 
@@ -20,19 +22,39 @@ fn check(table: &[(&str, &str)]) {
             (got != *want).then(|| format!("{input:?}\n   want {want:?}\n   got  {got:?}"))
         })
         .collect();
-    assert!(bad.is_empty(), "{} row(s) wrong:\n{}", bad.len(), bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "{} row(s) wrong:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
 }
 
 #[test]
 fn url_userinfo_and_query_values() {
     check(&[
-        ("curl https://me:S3cretURL@host/x", "curl https://[redacted]@host/x"),
+        (
+            "curl https://me:S3cretURL@host/x",
+            "curl https://[redacted]@host/x",
+        ),
         ("curl https://me@host/x", "curl https://[redacted]@host/x"),
-        ("curl 'https://me:pw@host/x'", "curl 'https://[redacted]@host/x'"),
+        (
+            "curl 'https://me:pw@host/x'",
+            "curl 'https://[redacted]@host/x'",
+        ),
         ("ftp://u:p%40ss@h:21/", "ftp://[redacted]@h:21/"),
-        ("GET https://h/p?token=abc&q=1", "GET https://h/p?token=[redacted]&q=1"),
-        ("https://h/cb#access_token=abc&state=y", "https://h/cb#access_token=[redacted]&state=y"),
-        ("https://h/?a=1&api_key=zzz;b=2", "https://h/?a=1&api_key=[redacted];b=2"),
+        (
+            "GET https://h/p?token=abc&q=1",
+            "GET https://h/p?token=[redacted]&q=1",
+        ),
+        (
+            "https://h/cb#access_token=abc&state=y",
+            "https://h/cb#access_token=[redacted]&state=y",
+        ),
+        (
+            "https://h/?a=1&api_key=zzz;b=2",
+            "https://h/?a=1&api_key=[redacted];b=2",
+        ),
         ("https://h/?q=1&x=2", "https://h/?q=1&x=2"),
         ("https://example.org/a@b", "https://example.org/a@b"),
     ]);
@@ -46,7 +68,15 @@ fn flag_values_attached_and_separated() {
         ("--clientSecret=abc", "--clientSecret=[redacted]"),
         ("--access-tokens=abc", "--access-tokens=[redacted]"),
         ("run --password S3cret x", "run --password [redacted] x"),
-        ("openssl x -passin pass:S3cret y", "openssl x -passin [redacted] y"),
+        // `pass:` is also a header-like name, whose value runs to the line end.
+        (
+            "openssl x -passin pass:S3cret",
+            "openssl x -passin [redacted]",
+        ),
+        (
+            "openssl -passin pass:S3cret y",
+            "openssl -passin [redacted]",
+        ),
         ("keytool -storepass S3cret", "keytool -storepass [redacted]"),
         ("keytool -keypass=S3cret", "keytool -keypass=[redacted]"),
         ("cmd --key abc", "cmd --key [redacted]"),
@@ -70,16 +100,43 @@ fn flag_negatives_survive() {
 #[test]
 fn assignments_option_lists_and_pairs() {
     check(&[
-        ("env DB_PASSWORD=S3cret cmd", "env DB_PASSWORD=[redacted] cmd"),
-        ("awsSecretAccessKey=abc X-Auth-Token=def", "awsSecretAccessKey=[redacted] X-Auth-Token=[redacted]"),
+        (
+            "env DB_PASSWORD=S3cret cmd",
+            "env DB_PASSWORD=[redacted] cmd",
+        ),
+        (
+            "awsSecretAccessKey=abc X-Auth-Token=def",
+            "awsSecretAccessKey=[redacted] X-Auth-Token=[redacted]",
+        ),
         ("Pwd=S3cret;Server=h", "Pwd=[redacted];Server=h"),
-        ("host=h password=S3cret dbname=d", "host=h password=[redacted] dbname=d"),
-        ("\"host=h password=S3cret dbname=d\"", "\"host=h password=[redacted] dbname=d\""),
-        ("connect password='a b' host=h", "connect password=[redacted] host=h"),
-        ("connect password=\"a b\" host=h", "connect password=[redacted] host=h"),
-        ("mount -o username=a,password=S3cret,ro", "mount -o username=a,password=[redacted],ro"),
-        ("-d 'user=a&password=S3cret&x=1'", "-d 'user=a&password=[redacted]&x=1'"),
-        ("user=a&password=S3cret&x=1", "user=a&password=[redacted]&x=1"),
+        (
+            "host=h password=S3cret dbname=d",
+            "host=h password=[redacted] dbname=d",
+        ),
+        (
+            "\"host=h password=S3cret dbname=d\"",
+            "\"host=h password=[redacted] dbname=d\"",
+        ),
+        (
+            "connect password='a b' host=h",
+            "connect password=[redacted] host=h",
+        ),
+        (
+            "connect password=\"a b\" host=h",
+            "connect password=[redacted] host=h",
+        ),
+        (
+            "mount -o username=a,password=S3cret,ro",
+            "mount -o username=a,password=[redacted],ro",
+        ),
+        (
+            "-d 'user=a&password=S3cret&x=1'",
+            "-d 'user=a&password=[redacted]&x=1'",
+        ),
+        (
+            "user=a&password=S3cret&x=1",
+            "user=a&password=[redacted]&x=1",
+        ),
         ("name=value other=thing", "name=value other=thing"),
     ]);
 }
@@ -87,14 +144,26 @@ fn assignments_option_lists_and_pairs() {
 #[test]
 fn header_values_run_to_the_end_of_the_line() {
     check(&[
-        ("Authorization: Basic dXNlcjpTM2NyZXQ=", "Authorization: [redacted]"),
+        (
+            "Authorization: Basic dXNlcjpTM2NyZXQ=",
+            "Authorization: [redacted]",
+        ),
         ("authorization:Bearer abc", "authorization:[redacted]"),
         ("Cookie: a=b; c=d", "Cookie: [redacted]"),
         ("Set-Cookie: sid=1; Path=/", "Set-Cookie: [redacted]"),
         ("X-Api-Key: k1 and more", "X-Api-Key: [redacted]"),
-        ("-H 'Authorization: Bearer abc.def' --next", "-H 'Authorization: [redacted]' --next"),
-        ("x\nProxy-Authorization: Digest z\ny", "x Proxy-Authorization: [redacted] y"),
-        ("echo Authorization: Bearer tok", "echo Authorization: [redacted]"),
+        (
+            "-H 'Authorization: Bearer abc.def' --next",
+            "-H 'Authorization: [redacted]' --next",
+        ),
+        (
+            "x\nProxy-Authorization: Digest z\ny",
+            "x Proxy-Authorization: [redacted] y",
+        ),
+        (
+            "echo Authorization: Bearer tok",
+            "echo Authorization: [redacted]",
+        ),
         ("Accept: text/html", "Accept: text/html"),
     ]);
 }
@@ -115,10 +184,19 @@ fn json_pairs_are_found_with_a_literal_scanner() {
             "-d '{\"user\": \"a\", \"password\": \"x y\"}'",
             "-d '{\"user\": \"a\", \"password\": [redacted]}'",
         ),
-        ("{\"token\": 99, \"a\": 1}", "{\"token\": [redacted], \"a\": 1}"),
+        (
+            "{\"token\": 99, \"a\": 1}",
+            "{\"token\": [redacted], \"a\": 1}",
+        ),
         ("{\"secret\": abc}", "{\"secret\": [redacted]}"),
-        ("{\"client_secret\":\"a\\\"b\",\"n\":1}", "{\"client_secret\":[redacted],\"n\":1}"),
-        ("{\\\"password\\\":\\\"x\\\"}", "{\\\"password\\\":[redacted]}"),
+        (
+            "{\"client_secret\":\"a\\\"b\",\"n\":1}",
+            "{\"client_secret\":[redacted],\"n\":1}",
+        ),
+        (
+            "{\\\"password\\\":\\\"x\\\"}",
+            "{\\\"password\\\":[redacted]}",
+        ),
         ("{\"name\": \"bob\"}", "{\"name\": \"bob\"}"),
     ]);
 }
@@ -133,13 +211,17 @@ fn token_shapes() {
         ("t github_pat_11ABCDEFG0abcdefgh", "t [redacted]"),
         ("key sk-abcdefghijklmnop", "key [redacted]"),
         ("id AKIAIOSFODNN7EXAMPLE x", "id [redacted] x"),
-        ("tok=ghp_aBcDeFgHiJkLmN0123", "tok=[redacted]"),
+        // The entropy run takes in `tok=`, so the whole word goes.
+        ("tok=ghp_aBcDeFgHiJkLmN0123", "[redacted]"),
         (
             "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl end",
             "jwt [redacted] end",
         ),
         // Too short or not at a token start: left alone.
-        ("task-abcdefghijklmnop sk-short", "task-abcdefghijklmnop sk-short"),
+        (
+            "task-abcdefghijklmnop sk-short",
+            "task-abcdefghijklmnop sk-short",
+        ),
         ("AKIAshort", "AKIAshort"),
     ]);
 }
@@ -155,18 +237,27 @@ fn hex_runs_of_32_or_more_are_hidden_and_31_are_not() {
             "sum 0123456789abcdef0123456789abcdef0123 ok",
             "sum [redacted: looks like a secret] ok",
         ),
-        ("sum 0123456789abcdef0123456789abcde ok", "sum 0123456789abcdef0123456789abcde ok"),
+        (
+            "sum 0123456789abcdef0123456789abcde ok",
+            "sum 0123456789abcdef0123456789abcde ok",
+        ),
     ]);
 }
 
 #[test]
 fn entropy_rule_needs_24_chars_at_4_bits() {
     check(&[
-        ("blob Zk9xQ2LmP7vRt4WnY8bHc3Ds end", "blob [redacted: looks like a secret] end"),
-        ("blob Zk9xQ2LmP7vRt4WnY8bHc3D end", "blob Zk9xQ2LmP7vRt4WnY8bHc3D end"),
         (
-            "blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa end",
-            "blob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa end",
+            "blob Zk9xQ2LmP7vRt4WnY8bHc3Ds end",
+            "blob [redacted: looks like a secret] end",
+        ),
+        (
+            "blob Zk9xQ2LmP7vRt4WnY8bHc3D end",
+            "blob Zk9xQ2LmP7vRt4WnY8bHc3D end",
+        ),
+        (
+            "blob zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz end",
+            "blob zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz end",
         ),
         (
             "aws wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
@@ -207,13 +298,19 @@ fn home_paths() {
         ("/root", "/home/[user]"),
         ("/home/other", "/home/[user]"),
         ("file:///home/other/x", "file:///home/[user]/x"),
-        ("PATH=/usr/bin:/home/other/bin", "PATH=/usr/bin:/home/[user]/bin"),
+        (
+            "PATH=/usr/bin:/home/other/bin",
+            "PATH=/usr/bin:/home/[user]/bin",
+        ),
         ("-I/home/other/inc", "-I/home/[user]/inc"),
         ("'/home/other/a b'", "'/home/[user]/a b'"),
         ("--prefix=/home/me/.local", "--prefix=~/.local"),
         ("/rootfs/x", "/rootfs/x"),
         ("/mnt/home/bob", "/mnt/home/bob"),
-        ("/usr/home/x /homework/x /home", "/usr/home/x /homework/x /home"),
+        (
+            "/usr/home/x /homework/x /home",
+            "/usr/home/x /homework/x /home",
+        ),
         ("see ./home/other/x", "see ./home/other/x"),
     ]);
 }
@@ -228,7 +325,17 @@ fn owner_home_forms_and_a_missing_owner_home() {
     assert_eq!(redact_text("/home/me/x", None), "/home/[user]/x");
     // A root or one-component owner home is treated as unknown inside the
     // module, so it can never turn everyone's paths into `~/...`.
-    for bad in ["/", "//", "/home", "/root", "", "home/me", "/home//me", "/home/../x", "/a b/c"] {
+    for bad in [
+        "/",
+        "//",
+        "/home",
+        "/root",
+        "",
+        "home/me",
+        "/home//me",
+        "/home/../x",
+        "/a b/c",
+    ] {
         assert_eq!(
             redact_text("/home/other/x /home/me/y", Some(bad)),
             "/home/[user]/x /home/[user]/y",
@@ -239,10 +346,7 @@ fn owner_home_forms_and_a_missing_owner_home() {
 
 #[test]
 fn a_secret_beats_a_home_rewrite_where_they_overlap() {
-    assert_eq!(
-        rt("--token=/home/other/x"),
-        "--token=[redacted]"
-    );
+    assert_eq!(rt("--token=/home/other/x"), "--token=[redacted]");
 }
 
 #[test]
@@ -265,7 +369,13 @@ fn the_spec_redact_text_line() {
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl"
     );
     let out = rt(&line);
-    for canary in ["S3cretURL", "S3cretTOK", "eyJhbGci", "0123456789abcdef", "other"] {
+    for canary in [
+        "S3cretURL",
+        "S3cretTOK",
+        "eyJhbGci",
+        "0123456789abcdef",
+        "other",
+    ] {
         assert!(!out.contains(canary), "{canary} leaked: {out}");
     }
     assert!(out.contains("/home/[user]/x"), "{out}");
@@ -275,7 +385,10 @@ fn the_spec_redact_text_line() {
 fn newline_and_tab_separate_words_and_never_glue() {
     assert_eq!(rt("a\nb\tc\rd\u{b}e\u{c}f"), "a b c d e f");
     assert_eq!(rt("cd /tmp\ntoken=S3cret"), "cd /tmp token=[redacted]");
-    assert_eq!(rt("cd /tmp\n--password\nS3cret"), "cd /tmp --password [redacted]");
+    assert_eq!(
+        rt("cd /tmp\n--password\nS3cret"),
+        "cd /tmp --password [redacted]"
+    );
     assert_eq!(rt("x\t--token\tS3cret"), "x --token [redacted]");
 }
 
@@ -288,12 +401,21 @@ fn one_stray_apostrophe_cannot_swallow_the_rest_of_the_line() {
             &format!("couldn't auth {GHP} for me"),
             "couldn't auth [redacted] for me",
         ),
-        ("couldn't auth token=S3cret now", "couldn't auth token=[redacted] now"),
-        ("couldn't auth --password S3cret now", "couldn't auth --password [redacted] now"),
+        (
+            "couldn't auth token=S3cret now",
+            "couldn't auth token=[redacted] now",
+        ),
+        (
+            "couldn't auth --password S3cret now",
+            "couldn't auth --password [redacted] now",
+        ),
         ("\"https://me:S3cretURL@h/x", "\"https://[redacted]@h/x"),
         ("it's 'password=a", "it's 'password=[redacted]"),
         ("'password=S3cret", "'password=[redacted]"),
-        ("couldn't parse Authorization: Basic abc", "couldn't parse Authorization: [redacted]"),
+        (
+            "couldn't parse Authorization: Basic abc",
+            "couldn't parse Authorization: [redacted]",
+        ),
         ("don't ghp_aBcDeFgHiJkLmN0123 ok", "don't [redacted] ok"),
     ]);
 }
@@ -301,7 +423,10 @@ fn one_stray_apostrophe_cannot_swallow_the_rest_of_the_line() {
 #[test]
 fn two_stray_apostrophes_pair_up_without_hiding_the_middle() {
     check(&[
-        ("don't use --password hunter2 it's", "don't use --password [redacted] it's"),
+        (
+            "don't use --password hunter2 it's",
+            "don't use --password [redacted] it's",
+        ),
         ("don't token=S3cret it's", "don't token=[redacted] it's"),
         ("a 'b c' --token 'x y' d", "a 'b c' --token [redacted] d"),
     ]);
@@ -309,7 +434,10 @@ fn two_stray_apostrophes_pair_up_without_hiding_the_middle() {
 
 #[test]
 fn a_secret_after_an_unclosed_quote_in_the_last_word_is_still_seen() {
-    assert_eq!(rt("echo \"unclosed --token=S3cret"), "echo \"unclosed --token=[redacted]");
+    assert_eq!(
+        rt("echo \"unclosed --token=S3cret"),
+        "echo \"unclosed --token=[redacted]"
+    );
 }
 
 // ---- Stage 1: the cut ------------------------------------------------------
@@ -322,11 +450,16 @@ fn a_token_touching_the_cut_is_hidden_whole() {
 
 #[test]
 fn a_secret_straddling_the_cut_is_not_shown_by_its_head() {
-    let head = "x ".repeat(MAX_INPUT_BYTES_PER_ARG / 2 - 8);
-    let line = format!("{head}--tokenhead_SECRETHEAD1234{}", "Z".repeat(64));
-    let out = rt(&line);
-    assert!(!out.contains("SECRETHEAD"), "{out}");
-    assert!(out.ends_with("[redacted: cut]…"), "{}", &out[out.len().saturating_sub(40)..]);
+    let line = format!(
+        "--tokenhead_SECRETHEAD1234{}",
+        "Z".repeat(MAX_INPUT_BYTES_PER_ARG)
+    );
+    assert_eq!(rt(&line), "[redacted: cut]…");
+    let line = format!(
+        "run --tokenhead_SECRETHEAD1234{}",
+        "Z".repeat(MAX_INPUT_BYTES_PER_ARG)
+    );
+    assert_eq!(rt(&line), "run [redacted: cut]…");
 }
 
 #[test]
@@ -336,7 +469,10 @@ fn a_cut_on_whitespace_hides_nothing_extra() {
     assert!(!out.contains("[redacted: cut]"));
     assert!(!out.contains("SECRETTAIL"));
     assert!(out.ends_with('…'));
-    let line = format!("{}ww tail SECRETTAIL", "w ".repeat(MAX_INPUT_BYTES_PER_ARG / 2 - 1));
+    let line = format!(
+        "{}ww tail SECRETTAIL",
+        "w ".repeat(MAX_INPUT_BYTES_PER_ARG / 2 - 1)
+    );
     assert!(!rt(&line).contains("[redacted: cut]"));
 }
 
@@ -392,7 +528,10 @@ fn known_misses_still_miss_so_the_list_cannot_go_stale() {
         fixed.is_empty(),
         "now redacted, move to a must-redact table: {fixed:?}"
     );
-    eprintln!("redact_text corpus: {} known misses listed", KNOWN_MISSES.len());
+    eprintln!(
+        "redact_text corpus: {} known misses listed",
+        KNOWN_MISSES.len()
+    );
 }
 
 // ---- Robustness ------------------------------------------------------------
@@ -401,26 +540,75 @@ fn step_limit(len: usize) -> usize {
     STEP_LIMIT_BASE + STEP_LIMIT_PER_BYTE * len.min(MAX_INPUT_BYTES_PER_ARG)
 }
 
-fn assert_bounded(input: &str) {
-    let r = try_redact_text(input, HOME).expect("no step budget error");
-    assert!(r.steps <= step_limit(input.len()), "{} steps for {} bytes", r.steps, input.len());
+fn assert_bounded(input: &str) -> f64 {
+    let r = try_redact_text(input, HOME).unwrap_or_else(|e| {
+        panic!(
+            "{e} for {} bytes starting {:?}",
+            input.len(),
+            input.chars().take(24).collect::<String>()
+        )
+    });
+    assert!(
+        r.steps <= step_limit(input.len()),
+        "{} steps for {} bytes",
+        r.steps,
+        input.len()
+    );
     assert!(r.text.chars().count() <= MAX_TOTAL_CHARS);
+    r.steps as f64 / input.len().clamp(1, MAX_INPUT_BYTES_PER_ARG) as f64
 }
 
 #[test]
 fn adversarial_shapes_stay_linear_by_step_count() {
     let big = 2 * 1024 * 1024;
+    let mut worst = (0.0f64, "");
     for unit in [
-        "://", "eyJ.", "eyJ-", "a:", "\"a\": ", "{\"token\":a", "/home/", "sk-", "a=", "\\\"", "'", "\"",
-        "AKIA", "ghp_", ":", "=", "&", "?", "token=", "--token ", "\u{1F600}", "0", "A1", " ", "\n",
-        "Authorization: ", "{\"password\":\"", "@", "http://u@", "-o a=b,",
+        "://",
+        "eyJ.",
+        "eyJ-",
+        "a:",
+        "\"a\": ",
+        "{\"token\":a",
+        "/home/",
+        "sk-",
+        "a=",
+        "\\\"",
+        "'",
+        "\"",
+        "AKIA",
+        "ghp_",
+        ":",
+        "=",
+        "&",
+        "?",
+        "token=",
+        "--token ",
+        "\u{1F600}",
+        "0",
+        "A1",
+        " ",
+        "\n",
+        "Authorization: ",
+        "{\"password\":\"",
+        "@",
+        "http://u@",
+        "-o a=b,",
     ] {
         let input = unit.repeat(big / unit.len());
-        assert_bounded(&input);
+        let ratio = assert_bounded(&input);
         // And below the cut, where every byte is examined.
         let input = unit.repeat(MAX_INPUT_BYTES_PER_ARG / unit.len());
-        assert_bounded(&input);
+        let ratio = ratio.max(assert_bounded(&input));
+        if ratio > worst.0 {
+            worst = (ratio, unit);
+        }
     }
+    eprintln!(
+        "worst steps per byte {:.1} (limit {STEP_LIMIT_PER_BYTE}) for {:?}",
+        worst.0, worst.1
+    );
+    // Linear: well under the limit, so a quadratic slip cannot hide behind it.
+    assert!(worst.0 < (STEP_LIMIT_PER_BYTE / 2) as f64, "{worst:?}");
 }
 
 #[test]

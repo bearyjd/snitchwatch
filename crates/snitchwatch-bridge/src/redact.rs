@@ -1,11 +1,27 @@
-//! Secret redaction for text that comes from outside (C06, shared with O04).
-//! STUB: pass-through while the tests are written first.
+//! Secret redaction for text that comes from outside (C06; O04 reuses it).
+//!
+//! Spec: `docs/superpowers/specs/2026-12-19-c06-process-tree-and-args.md`,
+//! plan `docs/superpowers/plans/2026-12-19-c06-1a-redactor-core.md`.
+//! Pure: no I/O, no regex, no environment. Best effort, not a secrets scanner.
+//!
+//! This is the first half of C06-1: [`redact_text`] and its leaf rules, plus
+//! [`DepthBudget`]. `redact_argv`, the stage 3 command splitter and the stage 6
+//! per-program table are C06-1b.
+//!
+//! Every rule reports spans of one canonical string and the spans are merged
+//! and rendered once, so the quote-aware split and the plain split (issue #485,
+//! M2) can both report and the union is hidden.
 
 pub mod bounds;
 pub mod depth;
-pub(crate) mod hazards;
-pub(crate) mod names;
-pub(crate) mod split;
+mod hazards;
+mod headers;
+mod home;
+mod names;
+mod spans;
+mod split;
+mod stages;
+mod tokens;
 
 #[cfg(test)]
 mod depth_tests;
@@ -17,12 +33,14 @@ mod unit_tests;
 pub use bounds::*;
 pub use depth::{CapHit, DepthBudget, Scope};
 
+use spans::{Kind, Scan};
+
 /// Rule set name reported with every result.
 pub const RULES_VERSION: &str = "redact-v1";
-/// What `redact_text` returns when a stage fails.
+/// What [`redact_text`] returns when a stage fails: the whole line is hidden.
 pub const FAILED_MARKER: &str = "[redacted: redaction failed]";
 
-/// Why redaction could not finish.
+/// Why redaction could not finish. Callers fail closed (omit the field).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RedactError {
     #[error("redaction exceeded its work budget")]
@@ -35,11 +53,13 @@ pub enum RedactError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RedactedText {
     pub text: String,
+    /// Values hidden (home-path rewrites are not counted).
     pub redactions: usize,
+    /// Work done, as counted by the scanners (what the linear-time tests assert).
     pub steps: usize,
 }
 
-/// Redacted argv (filled by `redact_argv` in C06-1b).
+/// Redacted argv: the output of `redact_argv` (C06-1b). Only the shape lands here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Redacted {
     pub args: Vec<String>,
@@ -47,16 +67,71 @@ pub struct Redacted {
     pub args_omitted: usize,
     pub redactions: usize,
     pub rules_version: &'static str,
+    /// Fields left out and why (for example `args:redactionFailed`).
     pub withheld: Vec<&'static str>,
 }
 
-pub fn try_redact_text(
-    line: &str,
-    _owner_home: Option<&str>,
-) -> Result<RedactedText, RedactError> {
-    Ok(RedactedText { text: line.to_string(), redactions: 0, steps: 0 })
+/// Redact free text (a log line, a message): stage 1 caps, the header and
+/// `"name": value` rules over the whole line, then stages 4, 5, 7, 8 (form
+/// bodies), 9 and 10 over the quote-aware words and over a plain split. Stages
+/// 3 and 6 are not run: a log line is not a command. Hosts, IP addresses and
+/// non-home paths survive. Never panics; a stage error hides the whole line.
+pub fn redact_text(line: &str, owner_home: Option<&str>) -> String {
+    try_redact_text(line, owner_home)
+        .map(|r| r.text)
+        .unwrap_or_else(|_| FAILED_MARKER.to_string())
 }
 
-pub fn redact_text(line: &str, owner_home: Option<&str>) -> String {
-    try_redact_text(line, owner_home).map(|r| r.text).unwrap_or_else(|_| FAILED_MARKER.to_string())
+/// [`redact_text`] with the error and the counters visible.
+pub fn try_redact_text(line: &str, owner_home: Option<&str>) -> Result<RedactedText, RedactError> {
+    let bounded = bound_input(line);
+    let canonical = hazards::strip_hazards_keep_whitespace(bounded.examined);
+    let mut scan = Scan::new(&canonical);
+    scan.tick(canonical.len())?;
+
+    if bounded.touches_cut {
+        let start = canonical
+            .bytes()
+            .rposition(|b| hazards::is_ws(b) || matches!(b, b'\'' | b'"'))
+            .map_or(0, |p| p + 1);
+        scan.mark(start, canonical.len(), Kind::Cut);
+    }
+
+    headers::header_rule(&mut scan)?;
+    headers::json_rule(&mut scan)?;
+
+    let quoted = split::quote_split(&canonical);
+    stages::scan_words(&mut scan, &quoted.words)?;
+    // A stray quote can pair up across words (`couldn't ... don't`) and hide
+    // the middle of the line, so any text with a quote or backslash is also
+    // scanned as plain words; the union of both is hidden.
+    if canonical.bytes().any(|b| matches!(b, b'\'' | b'"' | b'\\')) {
+        let plain = split::plain_split(&canonical);
+        stages::scan_words(&mut scan, &plain)?;
+    }
+    tokens::scan(&mut scan)?;
+    home::scan(&mut scan, owner_home)?;
+
+    let steps = scan.steps();
+    let (rendered, redactions) = scan.render()?;
+    let text = cap_output(&rendered, bounded.omitted);
+    Ok(RedactedText {
+        text,
+        redactions,
+        steps,
+    })
+}
+
+/// Cap to [`MAX_TOTAL_CHARS`] characters, ellipsis included, and run the final
+/// display-hazard strip (by now there is no whitespace left to glue).
+fn cap_output(rendered: &str, omitted: bool) -> String {
+    let mut text = crate::translator::display::strip_display_hazards(rendered);
+    if omitted {
+        text.push('…');
+    }
+    if text.chars().count() > MAX_TOTAL_CHARS {
+        text = text.chars().take(MAX_TOTAL_CHARS - 1).collect();
+        text.push('…');
+    }
+    text
 }
