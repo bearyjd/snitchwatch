@@ -10,6 +10,7 @@ use crate::cache::rule_hits_handle::RuleHitsHandle;
 use crate::daemon_commands::{BecameCurrent, CommandError, ConnKey, PendingReply, StreamId};
 use crate::ws_messages::ServerMessage;
 use snitchwatch_proto::protocol::{Action, Notification, Rule};
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
@@ -355,15 +356,38 @@ impl RulesSync {
             .filter(|rule| super::within_limits(rule))
             .flat_map(user_name_uids)
             .collect();
+        let Some(learning) = self.spawn_account_batch(lookup, uids) else {
+            return;
+        };
+        if tokio::time::timeout(ACCOUNT_LOOKUP_WAIT, learning)
+            .await
+            .is_err()
+        {
+            warn!("account names are still being looked up; the list shows them when found");
+        }
+    }
+
+    pub(crate) fn owner_home(&self, uid: u32) -> Option<String> {
+        lock(&self.cache).accounts.home(uid).map(str::to_owned)
+    }
+
+    /// Use the same bounded NSS queue as rule names without waiting on it.
+    pub(crate) fn learn_homes_detached(&self, lookup: &AccountLookup, uids: BTreeSet<u32>) {
+        drop(self.spawn_account_batch(lookup, uids));
+    }
+
+    fn spawn_account_batch(
+        &self,
+        lookup: &AccountLookup,
+        uids: BTreeSet<u32>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let (batch, serial) = {
             let mut cache = lock(&self.cache);
-            let Some(batch) = cache.accounts.want(uids, Instant::now()) else {
-                return;
-            };
+            let batch = cache.accounts.want(uids, Instant::now())?;
             (batch, cache.accounts.batch_serial())
         };
         let (lookup, sync) = (lookup.clone(), self.clone());
-        let learning = tokio::task::spawn_blocking(move || {
+        Some(tokio::task::spawn_blocking(move || {
             let _guard = BatchGuard {
                 cache: sync.cache.clone(),
                 serial,
@@ -371,7 +395,9 @@ impl RulesSync {
             let mut batch = Some(batch);
             while let Some(uids) = batch {
                 let found = look_up_blocking(&lookup, uids.clone(), ACCOUNT_BATCH_BUDGET);
-                let named = found.iter().any(|(_, name)| name.is_some());
+                let named = found
+                    .iter()
+                    .any(|(_, account)| account.as_ref().is_some_and(|a| a.name.is_some()));
                 let listed = {
                     let mut cache = lock(&sync.cache);
                     cache.accounts.learn(found, Instant::now());
@@ -384,13 +410,7 @@ impl RulesSync {
                     sync.publish_after_command();
                 }
             }
-        });
-        if tokio::time::timeout(ACCOUNT_LOOKUP_WAIT, learning)
-            .await
-            .is_err()
-        {
-            warn!("account names are still being looked up; the list shows them when found");
-        }
+        }))
     }
 
     /// Hold a `Subscribe`'s rules until its connection sends HELLO. An

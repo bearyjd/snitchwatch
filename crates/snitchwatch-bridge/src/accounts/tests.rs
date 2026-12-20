@@ -62,15 +62,19 @@ fn lookups_only_show_clean_names() {
     let lookup: AccountLookup = Arc::new(move |uid| {
         counted.fetch_add(1, Ordering::SeqCst);
         match uid {
-            958 => Some("snitchwatch".into()),
-            7 => Some("\u{202e}".into()),
+            958 => Some(Account::named("snitchwatch")),
+            7 => Some(Account::named("\u{202e}")),
             _ => None,
         }
     });
     let found = look_up_blocking(&lookup, vec![958, 7, 5], Duration::from_secs(60));
     assert_eq!(
         found,
-        vec![(958, Some("snitchwatch".into())), (7, None), (5, None)]
+        vec![
+            (958, Some(Account::named("snitchwatch"))),
+            (7, None),
+            (5, None)
+        ]
     );
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
@@ -79,16 +83,19 @@ fn lookups_only_show_clean_names() {
 /// always runs); the rest are left for a later snapshot.
 #[test]
 fn a_batch_stops_starting_lookups_past_its_budget() {
-    let lookup: AccountLookup = Arc::new(|_| Some("x".into()));
+    let lookup: AccountLookup = Arc::new(|_| Some(Account::named("x")));
     let found = look_up_blocking(&lookup, vec![1, 2, 3], Duration::ZERO);
-    assert_eq!(found, vec![(1, Some("x".into()))]);
+    assert_eq!(found, vec![(1, Some(Account::named("x")))]);
 }
 
 #[test]
 fn known_accounts_are_named_per_rule() {
     let now = Instant::now();
     let mut known = KnownAccounts::default();
-    known.learn(vec![(958, Some("snitchwatch".into())), (5, None)], now);
+    known.learn(
+        vec![(958, Some(Account::named("snitchwatch"))), (5, None)],
+        now,
+    );
     let rule = with(leaf("user.name", "958"));
     assert_eq!(
         known.names_for(&rule),
@@ -110,7 +117,10 @@ fn one_batch_runs_at_a_time_and_later_uids_queue_for_it() {
         "in flight"
     );
     assert_eq!(known.next_batch(), Some(vec![9]), "queued for the batch");
-    known.learn(vec![(6, Some("a".into())), (8, None), (9, None)], now);
+    known.learn(
+        vec![(6, Some(Account::named("a"))), (8, None), (9, None)],
+        now,
+    );
     assert_eq!(known.next_batch(), None);
     assert_eq!(
         known.want(BTreeSet::from([6, 8, 9, 10]), now),
@@ -159,7 +169,7 @@ fn uids_a_batch_ran_out_of_time_for_are_wanted_again() {
     let now = Instant::now();
     let mut known = KnownAccounts::default();
     let batch = known.want(BTreeSet::from([1, 2, 3]), now).unwrap();
-    known.learn(vec![(1, Some("a".into()))], now);
+    known.learn(vec![(1, Some(Account::named("a")))], now);
     known.release(&batch);
     assert_eq!(known.next_batch(), None);
     assert_eq!(known.want(BTreeSet::from([1, 2, 3]), now), Some(vec![2, 3]));
@@ -172,20 +182,20 @@ fn a_full_map_evicts_one_entry_and_keeps_claims() {
     let now = Instant::now();
     let mut known = KnownAccounts::default();
     let full: Vec<_> = (0..MAX_KNOWN_ACCOUNTS as u32)
-        .map(|uid| (uid, Some(format!("u{uid}"))))
+        .map(|uid| (uid, Some(Account::named(format!("u{uid}")))))
         .collect();
     known.learn(full, now);
     assert_eq!(
         known.want(BTreeSet::from([50_000, 50_001]), now),
         Some(vec![50_000, 50_001])
     );
-    known.learn(vec![(50_000, Some("new".into()))], now);
+    known.learn(vec![(50_000, Some(Account::named("new")))], now);
     assert_eq!(known.names.len(), MAX_KNOWN_ACCOUNTS);
     assert_eq!(
         known
             .names
             .values()
-            .filter(|k| matches!(k, Known::Named(_)))
+            .filter(|k| matches!(k, Known::Found(_)))
             .count(),
         MAX_KNOWN_ACCOUNTS
     );

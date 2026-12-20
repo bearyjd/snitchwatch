@@ -2611,6 +2611,7 @@ dependencies = [
  "tower 0.5.3",
  "tracing",
  "zbus 4.4.0",
+ "zeroize",
 ]
 
 [[package]]

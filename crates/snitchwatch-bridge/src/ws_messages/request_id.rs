@@ -22,6 +22,10 @@ impl ClientMessage {
 
     fn name_and_request_id(&self) -> (&'static str, Option<&str>) {
         match self {
+            Self::ProcessDetails { request_id, .. } => ("processDetails", Some(request_id.as_str())),
+            Self::ProcessDetailsSettings { request_id, .. } => ("processDetailsSettings", Some(request_id.as_str())),
+            Self::ProcessDetailsEnable { request_id, .. } => ("processDetailsEnable", Some(request_id.as_str())),
+            Self::ProcessDetailsDisable { request_id, .. } => ("processDetailsDisable", Some(request_id.as_str())),
             Self::SupportBundle { request_id, .. } => ("supportBundle", Some(request_id.as_str())),
             Self::ProfileAudit { request_id, .. } => ("profileAudit", Some(request_id.as_str())),
             Self::ProfileAuditClear { request_id, .. } => {

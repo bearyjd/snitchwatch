@@ -301,6 +301,13 @@ where
     // which left the tray icon stuck at `Idle` regardless of real state.
     let tray_pub = Arc::new(TrayStatePublisher::new());
 
+    let process_details = Arc::new(snitchwatch_bridge::process_details::ProcessDetails::load(
+        match &options.storage {
+            storage::Storage::Persistent(dir) => Some(dir.as_path()),
+            storage::Storage::Ephemeral(_) => None,
+        },
+    ));
+
     // Shared connection cache (pending-row state + decided-row history).
     // `with_tray_publisher` (not `::new`) so `insert_pending`/`resolve`
     // republish `TrayState::Pending(n)`/`Idle` on every change — see
@@ -309,7 +316,8 @@ where
     let filter_pause = Arc::new(FilterPause::new());
     let cache = Arc::new(Mutex::new(
         ConnectionCache::with_tray_publisher(config.cache_capacity, tray_pub.clone())
-            .with_filter_pause(filter_pause.clone()),
+            .with_filter_pause(filter_pause.clone())
+            .with_process_details(process_details.clone()),
     ));
 
     // The daemon side comes first: the blocklist sink sends through its rule
@@ -326,6 +334,7 @@ where
     .with_client_presence(client_presence.clone())
     .with_answer_timeout(answer_timeout)
     .with_account_lookup(snitchwatch_bridge::accounts::system_lookup())
+    .with_process_details(process_details.clone())
     .with_daemon_transport(match grpc_endpoint {
         GrpcEndpoint::Tcp(_) => DaemonTransport::Tcp,
         GrpcEndpoint::Unix(_) => DaemonTransport::Unix,
@@ -466,6 +475,10 @@ where
     profile_tasks.push(audit_task);
     let profile_audit =
         snitchwatch_bridge::profiles::audit_router::ProfileAuditRouter::new(audit_writer.clone(), profiles_mgr.clone());
+    let (process_details_router, process_settings_task) =
+        snitchwatch_bridge::process_details::ProcessDetailsRouter::spawn(process_details.clone());
+    let process_expiry_task =
+        tokio::spawn(async move { process_details.expire_entries().await });
     let blocklist_tasks = BlocklistTasks::spawn(
         blocklists_mgr.clone(),
         broadcast_tx.clone(),
@@ -663,7 +676,8 @@ where
                 action = message.action()
             );
             let routed = span.in_scope(|| {
-                let msg = profile_audit.try_route(message, &corr)?;
+                let msg = process_details_router.try_route(message, &corr)?;
+                let msg = profile_audit.try_route(msg, &corr)?;
                 let msg = support_bundle.try_route(msg, &corr)?;
                 let msg = exports_for_pump.try_route(msg, &corr)?;
                 // Blocklist messages go to the single blocklist worker;
@@ -858,6 +872,7 @@ where
         blocklist_tasks,
         analysis_exports,
         profile_tasks,
+        process_details_tasks: [process_settings_task, process_expiry_task],
         rule_hits,
         rule_hits_ticker,
         curated_handle,

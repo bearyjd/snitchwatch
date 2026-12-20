@@ -15,6 +15,7 @@ use crate::filter_pause::FilterPause;
 use crate::history::guard::DecisionOutcome;
 use crate::history::record::AnsweredBy;
 use crate::notice::NoticeBus;
+use crate::process_details::{self, Epoch, Prepared, ProcessDetails, Source};
 use crate::translator::connection::{connection_to_row, event_to_row};
 use crate::translator::verdict::{once_rule, verdict_to_rule};
 use crate::tray_state::{TrayState, TrayStatePublisher};
@@ -128,6 +129,7 @@ pub struct UiService {
     /// Names `user.name` uids for display (`crate::accounts`); none in
     /// tests unless one sets a fake.
     account_lookup: Option<crate::accounts::AccountLookup>,
+    process_details: Option<Arc<ProcessDetails>>,
     /// Connection history capture (`crate::history::capture`). `None`, the
     /// only value production code gives it while history is off, bypasses
     /// capture for both pings and prompts.
@@ -171,6 +173,7 @@ impl UiService {
             daemon_config: Default::default(),
             answer_timeout: crate::deferred_answers::ANSWER_TIMEOUT,
             account_lookup: None,
+            process_details: None,
             history_capture: None,
             threat_feeds: None,
         }
@@ -211,6 +214,31 @@ impl UiService {
     pub fn with_account_lookup(mut self, lookup: crate::accounts::AccountLookup) -> Self {
         self.account_lookup = Some(lookup);
         self
+    }
+
+    pub fn with_process_details(mut self, handle: Arc<ProcessDetails>) -> Self {
+        self.process_details = Some(handle);
+        self
+    }
+
+    fn process_details_epoch(&self) -> Option<Epoch> {
+        self.process_details.as_ref()?.capture_epoch()
+    }
+
+    fn prepare_process_details(
+        &self,
+        epoch: Epoch,
+        conn: &Connection,
+        row: &ConnectionRow,
+        source: Source,
+    ) -> Prepared {
+        let owner = (!matches!(conn.user_id, 65534 | u32::MAX)).then_some(conn.user_id);
+        let home = owner.and_then(|uid| self.rules.owner_home(uid));
+        if let (None, Some(uid), Some(lookup)) = (&home, owner, &self.account_lookup) {
+            self.rules
+                .learn_homes_detached(lookup, std::collections::BTreeSet::from([uid]));
+        }
+        process_details::prepare(epoch, conn, home.as_deref(), source, row.started_at_ms)
     }
 
     /// Tests shorten the time a prompt waits for a person.
@@ -350,7 +378,7 @@ impl Ui for UiService {
         // surface each as a decided row so the Connections view's rule-match
         // diagnostics cover every connection, not just the ones the user was
         // prompted for.
-        if let Some(stats) = req.stats {
+        if let Some(mut stats) = req.stats {
             self.prompt_slot.observe(
                 stats.rule_misses,
                 stats.uptime,
@@ -371,28 +399,42 @@ impl Ui for UiService {
             // the rules cache lock the next block takes.
             self.rules
                 .observe_daemon_rules(stats.rules, stats.uptime, self.commands.in_flight());
-            // The events that became rows, kept for history only when it is on.
-            let mut captured: Vec<&snitchwatch_proto::protocol::Event> = Vec::new();
-            let new_rows: Vec<_> = {
+            // Keep the event order aligned with the translated rows for both
+            // private intake and history. No sensitive field is copied.
+            let details_epoch = self.process_details_epoch();
+            let (new_rows, sources): (Vec<_>, Vec<_>) = {
                 let rules = self.rules_handle();
                 let rules = rules.lock().unwrap_or_else(|e| e.into_inner());
                 let listed = |name: &str| rules.rules().map(|r| r.contains_key(name));
-                let mut rows = Vec::new();
-                for event in &stats.events {
-                    if let Some(row) = event_to_row(event, listed) {
-                        if recorder.is_some() {
-                            captured.push(event);
-                        }
-                        rows.push(row);
-                    }
-                }
-                rows
+                stats
+                    .events
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, event)| {
+                        event_to_row(event, listed).map(|row| (row, index))
+                    })
+                    .unzip()
             };
+            // Prepare before waiting for the live cache. Staging uses the
+            // same limits as the retained store, regardless of Ping size.
+            let mut prepared = process_details::Store::default();
+            let mut translated = sources.iter().zip(&new_rows).peekable();
+            for (index, event) in stats.events.iter_mut().enumerate() {
+                let row = translated.next_if(|(source, _)| **source == index);
+                if let Some(conn) = event.connection.as_mut() {
+                    if let Some((epoch, (_, row))) = details_epoch.zip(row) {
+                        let details = self.prepare_process_details(epoch, conn, row, Source::Event);
+                        prepared.insert(row.id.clone(), details, tokio::time::Instant::now());
+                    }
+                    crate::translator::connection::discard_process_inputs(conn);
+                }
+            }
             if !new_rows.is_empty() {
                 {
                     let mut cache = self.cache.lock().await;
                     for row in &new_rows {
                         cache.insert_decided(row.clone());
+                        cache.retain_process_details(&row.id, prepared.take(&row.id));
                     }
                 }
                 // Threat feeds, with no lock held: one bounded in-memory lookup
@@ -412,7 +454,9 @@ impl Ui for UiService {
             // History, last: after the cache lock (and the rules lock above)
             // is dropped and the live rows are out. Bounded, never waits.
             if let Some(capture) = &recorder {
-                if !captured.is_empty() {
+                if !sources.is_empty() {
+                    let captured: Vec<_> =
+                        sources.iter().map(|&index| &stats.events[index]).collect();
                     capture.observe(&captured);
                 }
             }
@@ -461,7 +505,7 @@ impl Ui for UiService {
 
     async fn ask_rule(&self, request: Request<Connection>) -> Result<Response<Rule>, Status> {
         self.liveness.touch();
-        let conn = request.into_inner();
+        let mut conn = request.into_inner();
         let ask_id = self.next_ask_id.fetch_add(1, Ordering::Relaxed);
         // Before the presence check: a connection nobody was asked about
         // (no GUI open) is still a new connection to check.
@@ -485,6 +529,10 @@ impl Ui for UiService {
             .and_then(|capture| capture.begin_decision(&conn));
 
         let row = connection_to_row(&conn, ask_id);
+        let details = self
+            .process_details_epoch()
+            .map(|epoch| self.prepare_process_details(epoch, &conn, &row, Source::Prompt));
+        crate::translator::connection::discard_process_inputs(&mut conn);
         // Captured before `row` moves into the broadcast message below.
         // Both `row.process` and `row.dst_host` are attacker-influenced
         // (`row.process` is the basename of `process_path`: daemon-attested
@@ -513,7 +561,7 @@ impl Ui for UiService {
             // Ask is never left waiting once a pause applies (issue #78,
             // `pause_answers`).
             if self.filter_pause.applies_to(&admission) {
-                self.allow_on_arrival(&mut cache, row);
+                self.allow_on_arrival(&mut cache, row, details);
                 drop(cache);
                 let now_secs = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -547,6 +595,7 @@ impl Ui for UiService {
                     "authenticated GUI session lost before admission",
                 ));
             };
+            cache.retain_process_details(&row.id, details);
             // Publish insertion under the settlement mutex so cancellation
             // cannot publish removal first and leave a stale prompt behind.
             let _ = self

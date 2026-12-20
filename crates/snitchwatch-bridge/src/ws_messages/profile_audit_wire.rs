@@ -93,6 +93,7 @@ pub(super) fn decode_fields(
         history_api: false,
         threat_feeds: false,
         profile_audit: true,
+        process_details: false,
         request_id: request_id(&fields),
     };
     if nested_duplicate || error.request_id.is_none() {

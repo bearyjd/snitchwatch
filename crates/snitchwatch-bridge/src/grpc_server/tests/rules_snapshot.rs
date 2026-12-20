@@ -70,7 +70,7 @@ async fn a_snapshot_carries_account_names_for_its_user_name_uids() {
     let seen = looked_up.clone();
     let lookup: crate::accounts::AccountLookup = Arc::new(move |uid| {
         seen.lock().unwrap().push(uid);
-        (uid == 958).then(|| "snitchwatch".to_string())
+        (uid == 958).then(|| crate::accounts::Account::named("snitchwatch"))
     });
     let (svc, _cache, mut rx) = rules_service(DaemonTransport::Unix);
     let svc = svc.with_account_lookup(lookup);
@@ -128,7 +128,7 @@ async fn slow_account_lookups_do_not_hold_up_subscribe() {
     let lookup: crate::accounts::AccountLookup = Arc::new(move |_| {
         *counted.lock().unwrap() += 1;
         let _ = released.lock().unwrap().recv();
-        Some("snitchwatch".to_string())
+        Some(crate::accounts::Account::named("snitchwatch"))
     });
     let (svc, _cache, mut rx) = rules_service(DaemonTransport::Unix);
     let svc = svc.with_account_lookup(lookup);

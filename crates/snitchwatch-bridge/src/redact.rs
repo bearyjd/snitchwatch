@@ -69,6 +69,7 @@ mod uncertain_tests;
 mod unit_tests;
 
 pub use bounds::*;
+pub(crate) use home::usable_owner_home;
 pub use depth::{CapHit, DepthBudget, Scope};
 
 use spans::{Kind, Scan};

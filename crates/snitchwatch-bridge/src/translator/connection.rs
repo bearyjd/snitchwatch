@@ -39,6 +39,15 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Verdicts and history use the connection identity, not these fields.
+pub(crate) fn discard_process_inputs(connection: &mut Connection) {
+    connection.process_args = Vec::new();
+    connection.process_cwd = String::new();
+    connection.process_tree = Vec::new();
+    connection.process_env = Default::default();
+    connection.process_checksums = Default::default();
+}
+
 pub fn connection_to_row(conn: &Connection, notification_id: u64) -> ConnectionRow {
     let process = if conn.process_path.is_empty() {
         "<unknown>".to_string()

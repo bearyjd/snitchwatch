@@ -178,7 +178,7 @@ async fn a_subscribe_blocked_in_account_lookup_keeps_later_refusal_markers() {
             .unwrap()
             .recv_timeout(Duration::from_secs(5))
             .expect("the test must release account lookup");
-        Some("snitchwatch".to_string())
+        Some(crate::accounts::Account::named("snitchwatch"))
     });
     let (svc, _cache, mut rx) = rules_service(DaemonTransport::Unix);
     let svc = svc.with_account_lookup(lookup);

@@ -8,6 +8,7 @@
 
 use crate::client_presence::Admission;
 use crate::filter_pause::FilterPause;
+use crate::process_details::{Prepared, ProcessDetails};
 use crate::tray_state::{TrayState, TrayStatePublisher};
 use crate::ws_messages::{AutoAnswer, ConnectionRow, VerdictDuration, VerdictScope};
 use std::collections::HashMap;
@@ -61,6 +62,7 @@ pub struct ConnectionCache {
     capacity: usize,
     tray: Option<Arc<TrayStatePublisher>>,
     filter_pause: Option<Arc<FilterPause>>,
+    process_details: Option<Arc<ProcessDetails>>,
     /// Set by the daemon watchdog (issue #58): every republish keeps the
     /// tray on `DaemonDown` while it is.
     daemon_down: bool,
@@ -82,6 +84,7 @@ impl ConnectionCache {
             capacity,
             tray: None,
             filter_pause: None,
+            process_details: None,
             daemon_down: false,
         }
     }
@@ -93,7 +96,29 @@ impl ConnectionCache {
             capacity,
             tray: Some(tray),
             filter_pause: None,
+            process_details: None,
             daemon_down: false,
+        }
+    }
+
+    pub fn with_process_details(mut self, handle: Arc<ProcessDetails>) -> Self {
+        self.process_details = Some(handle);
+        self
+    }
+
+    pub(crate) fn retain_process_details(&self, row_id: &str, prepared: Option<Prepared>) {
+        if let (Some(details), Some(prepared)) = (&self.process_details, prepared) {
+            // Intake runs at insertion. A decided row may already have been
+            // evicted if the cache is full of prompts.
+            if self.rows.last().is_some_and(|row| row.id == row_id) {
+                details.insert(row_id, prepared);
+            }
+        }
+    }
+
+    fn forget_details(&self, row_id: &str) {
+        if let Some(details) = &self.process_details {
+            details.remove(row_id);
         }
     }
 
@@ -258,6 +283,7 @@ impl ConnectionCache {
                 let _ = sender.send(Err(UnansweredVerdict::GuiLost));
             }
             self.rows.retain(|row| row.id != row_id);
+            self.forget_details(row_id);
             Self::publish_cancellation(cancellations, row_id);
             self.republish_pending_count();
             return Err(CacheError::NotPending(row_id.to_string()));
@@ -300,6 +326,7 @@ impl ConnectionCache {
         };
         Self::publish_cancellation(entry.cancellations, row_id);
         self.rows.retain(|row| row.id != row_id);
+        self.forget_details(row_id);
         self.republish_pending_count();
         true
     }
@@ -379,7 +406,8 @@ impl ConnectionCache {
                 .position(|r| !self.pending.contains_key(&r.id));
             match idx {
                 Some(i) => {
-                    self.rows.remove(i);
+                    let evicted = self.rows.remove(i);
+                    self.forget_details(&evicted.id);
                 }
                 None => {
                     // All rows are pending — we cannot evict, capacity is

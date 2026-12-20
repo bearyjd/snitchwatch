@@ -101,6 +101,9 @@ pub const THREAT_FEEDS_CONSENT_V2: &str = "threatFeedsConsentV2";
 /// Private profile transition audit pages and controls (P07).
 pub const PROFILE_AUDIT_V1: &str = "profileAuditV1";
 
+/// Private, owner-scoped process details and consent settings.
+pub const PROCESS_DETAILS_V1: &str = "processDetailsV1";
+
 /// Private bridge support section with bounded, redacted diagnostic data.
 pub const SUPPORT_BUNDLE_V1: &str = "supportBundleV1";
 
@@ -131,6 +134,7 @@ pub fn advertised() -> Vec<String> {
         DAEMON_POLICY_V1.to_string(),
         PROFILE_AUDIT_V1.to_string(),
         SUPPORT_BUNDLE_V1.to_string(),
+        PROCESS_DETAILS_V1.to_string(),
     ]
 }
 
@@ -184,7 +188,8 @@ mod tests {
                     "aiCacheSummaryExportV1",
                     "daemonPolicyV1",
                     "profileAuditV1",
-                    "supportBundleV1"
+                    "supportBundleV1",
+                    "processDetailsV1"
                 ],
             })
         );
