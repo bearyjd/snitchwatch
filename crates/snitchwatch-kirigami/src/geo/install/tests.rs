@@ -151,7 +151,7 @@ fn dbip_country_lite_and_existing_maxmind_country_types_decode_and_install() {
 // Explicit external-artifact check. Ordinary tests never read vendor data or
 // use the network. The packaging README records the pinned input and command.
 #[test]
-#[ignore = "requires the separately downloaded, hash-verified official October 2026 MMDB"]
+#[ignore = "requires the separately downloaded, hash-verified official December 2026 MMDB"]
 fn dbip_official_file_compatibility() {
     use crate::geo::resolver::{CountryLookup, MmdbLookup};
     let path = std::path::PathBuf::from(
@@ -159,15 +159,15 @@ fn dbip_official_file_compatibility() {
             .expect("set SNITCHWATCH_DBIP_PROOF to the verified extracted file"),
     );
     let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(bytes.len(), 8_348_509);
+    assert_eq!(bytes.len(), 8_412_283);
     validate(&bytes).unwrap();
     let reader = maxminddb::Reader::from_source(&bytes).unwrap();
     assert_eq!(reader.metadata().database_type, "DBIP-Country-Lite");
-    assert_eq!(reader.metadata().build_epoch, 1_790_818_572);
-    assert_eq!(reader.metadata().node_count, 1_383_101);
+    assert_eq!(reader.metadata().build_epoch, 1_796_092_673);
+    assert_eq!(reader.metadata().node_count, 1_393_730);
     assert_eq!(
         reader.networks(Default::default()).unwrap().count(),
-        1_382_908
+        1_393_537
     );
     let lookup = MmdbLookup::open(&path).unwrap();
     assert_eq!(

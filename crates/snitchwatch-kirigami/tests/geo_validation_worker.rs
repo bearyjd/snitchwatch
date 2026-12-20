@@ -172,11 +172,11 @@ fn blocked_input_and_timeout_kill_and_reap_the_worker() {
 }
 
 #[test]
-#[ignore = "requires the separately downloaded, hash-verified official October 2026 MMDB"]
+#[ignore = "requires the separately downloaded, hash-verified official December 2026 MMDB"]
 fn official_dbip_country_passes_the_real_isolated_validator() {
     let file = std::env::var_os("SNITCHWATCH_DBIP_PROOF").expect("set SNITCHWATCH_DBIP_PROOF");
     let bytes = std::fs::read(file).unwrap();
-    assert_eq!(bytes.len(), 8_348_509);
+    assert_eq!(bytes.len(), 8_412_283);
     let home = tempfile::tempdir().unwrap();
     worker::validate_with_command(
         &bytes,
