@@ -48,6 +48,13 @@ ColumnLayout {
         case "manualChoiceCleared":
             text = "Manual choice released: moved to another network";
             break;
+        case "enforced": {
+            if (!row.enforcement) return "Profile rule installation checked";
+            const counts = row.enforcement;
+            const name = row.to ? row.to.name + " · " : "";
+            return name + counts.installed + " installed, " + counts.notEnforced + " not installed, "
+                + counts.pending + " pending" + (counts.reasonSample ? ". " + counts.reasonSample : "");
+        }
         case "cleared":
             return "Profile history cleared by " + (row.actorUid === null ? "a local request" : actor(row.actorUid));
         case "activated":

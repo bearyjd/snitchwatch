@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use mock_opensnitchd::lists::{spawn_responder, ListsPolicy};
 use mock_opensnitchd::MockOpensnitchd;
+use snitchwatch_bridge::profiles::audit::Kind;
 use snitchwatch_bridge::rule_policy::PROFILE_MANAGED_REASON;
 use snitchwatch_bridge::ws_messages::{
-    ClientMessage, ProfileRuleWire, ProfileSummary, RuleCommandOutcome, ServerMessage,
-    ENFORCEMENT_RULE_INSTALLED,
+    ClientMessage, ProfileAuditOutcome, ProfileRuleWire, ProfileSummary, ReplyTo,
+    RuleCommandOutcome, ServerMessage, ENFORCEMENT_RULE_INSTALLED,
 };
 use snitchwatch_bridge_cli::{
     run_with_options, BridgeConfig, BridgeMode, RunOptions, RunningBridge, Storage,
@@ -240,6 +241,38 @@ async fn an_active_profiles_rules_are_installed_and_strays_deleted() {
     mock_opensnitchd::validate_rule_shape(rule).expect("a rule the daemon accepts");
     let profiles = installed(&mut b.rx).await;
     assert_eq!(profiles[0].rules[0].enforcement_reason, None);
+
+    let (tx, mut audit_rx) = mpsc::channel(1);
+    send(
+        &b.bridge,
+        ClientMessage::ProfileAudit {
+            request_id: "checked".into(),
+            before_seq: None,
+            limit: 20,
+            reply: Some(ReplyTo::new(tx)),
+        },
+    )
+    .await;
+    let ServerMessage::ProfileAudit {
+        outcome: ProfileAuditOutcome::Page { records, .. },
+        ..
+    } = tokio::time::timeout(WAIT, audit_rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected the private audit page");
+    };
+    let summaries: Vec<_> = records
+        .iter()
+        .filter(|row| row.kind == Kind::Enforced)
+        .collect();
+    assert_eq!(summaries.len(), 1);
+    let summary = summaries[0].enforcement.as_ref().unwrap();
+    assert_eq!(
+        (summary.installed, summary.not_enforced, summary.pending),
+        (1, 0, 0)
+    );
 
     let row = listed_row(&mut b, RULE_NAME).await;
     assert_eq!(row["readOnlyReason"], PROFILE_MANAGED_REASON);

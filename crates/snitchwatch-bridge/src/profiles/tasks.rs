@@ -65,6 +65,9 @@ impl ProfilesManager {
         triggers: Vec<watch::Receiver<u64>>,
     ) -> Vec<JoinHandle<()>> {
         let mut handles = Vec::new();
+        if self.audit.get().is_some() {
+            handles.push(tokio::spawn(self.clone().run_enforcement_audit_deadline()));
+        }
         for mut trigger in triggers {
             let manager = self.clone();
             handles.push(tokio::spawn(async move {

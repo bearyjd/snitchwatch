@@ -33,6 +33,7 @@ pub mod audit;
 pub mod audit_router;
 pub mod audit_writer;
 mod audit_writer_shared;
+mod enforcement_audit;
 pub mod enforcer;
 pub mod matcher;
 pub mod materializer;
@@ -92,6 +93,8 @@ pub enum ProfilesError {
 /// The active profile's rule statuses, by rule id.
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Statuses {
+    revision: u64,
+    enforcement_audit: Option<enforcement_audit::Activation>,
     profile_id: Option<String>,
     rules: HashMap<String, Enforcement>,
 }
@@ -109,6 +112,7 @@ impl Statuses {
                         .collect()
                 })
                 .unwrap_or_default(),
+            ..Self::default()
         }
     }
 }
@@ -132,6 +136,7 @@ pub struct ProfilesManager {
     chose_this_run: std::sync::atomic::AtomicBool,
     statuses: StdMutex<Statuses>,
     enforce_requested: Notify,
+    enforcement_audit_changed: Notify,
     /// One enforcement pass at a time.
     pass_lock: Mutex<()>,
 }
@@ -170,6 +175,7 @@ impl ProfilesManager {
             chose_this_run: std::sync::atomic::AtomicBool::new(false),
             statuses: StdMutex::new(statuses),
             enforce_requested: Notify::new(),
+            enforcement_audit_changed: Notify::new(),
             pass_lock: Mutex::new(()),
         }
     }
@@ -390,9 +396,9 @@ impl ProfilesManager {
         profile.rules.push(rule);
         self.store.upsert_profile(&profile)?;
         if profile.active {
-            lock(&self.statuses)
-                .rules
-                .insert(rule_id, Enforcement::Pending);
+            let mut statuses = lock(&self.statuses);
+            statuses.revision = statuses.revision.wrapping_add(1);
+            statuses.rules.insert(rule_id, Enforcement::Pending);
             self.request_enforcement();
         }
         self.changed();
@@ -405,7 +411,9 @@ impl ProfilesManager {
         profile.rules.retain(|r| r.id != rule_id);
         self.store.upsert_profile(&profile)?;
         if profile.active {
-            lock(&self.statuses).rules.remove(rule_id);
+            let mut statuses = lock(&self.statuses);
+            statuses.revision = statuses.revision.wrapping_add(1);
+            statuses.rules.remove(rule_id);
             self.request_enforcement();
         }
         self.changed();
@@ -501,7 +509,16 @@ impl ProfilesManager {
     /// Every rule of a newly active profile starts pending, so the page
     /// never shows a status from an earlier activation.
     fn reset_statuses(&self, active: Option<&Profile>) {
-        *lock(&self.statuses) = Statuses::pending(active);
+        let mut statuses = lock(&self.statuses);
+        let mut next = Statuses::pending(active);
+        next.revision = statuses.revision.wrapping_add(1);
+        if statuses.profile_id == next.profile_id {
+            next.enforcement_audit = statuses.enforcement_audit.take();
+        } else if self.audit.get().is_some() {
+            next.enforcement_audit = active.and_then(enforcement_audit::Activation::new);
+            self.enforcement_audit_changed.notify_one();
+        }
+        *statuses = next;
     }
 
     /// One enforcement pass: install the active profile's rules that pass
@@ -509,12 +526,17 @@ impl ProfilesManager {
     /// status. Announces a change of status.
     pub async fn enforce(&self) {
         let _pass = self.pass_lock.lock().await;
-        let active = match self.store.get_active() {
-            Ok(active) => active,
-            Err(e) => {
-                error!(error = %e, "profiles: couldn't read the active profile; nothing applied");
-                return;
-            }
+        let (active, revision) = {
+            let _switch = self.switch_lock.lock().await;
+            let active = match self.store.get_active() {
+                Ok(active) => active,
+                Err(e) => {
+                    error!(error = %e, "profiles: couldn't read the active profile; nothing applied");
+                    return;
+                }
+            };
+            let revision = lock(&self.statuses).revision;
+            (active, revision)
         };
         let context = self.rule_sink.policy_context();
         let materialized = active
@@ -541,17 +563,27 @@ impl ProfilesManager {
         // Lock order everywhere: `switch_lock`, then `statuses` (issue #485
         // M1). Nothing holding `switch_lock` waits on `pass_lock`.
         let _switch = self.switch_lock.lock().await;
-        self.record_statuses(active.map(|p| p.id), rules);
+        self.record_statuses(active.map(|p| p.id), revision, rules);
     }
 
     /// Store a pass's statuses, keeping an unchanged "Rule installed" time.
-    fn record_statuses(&self, profile_id: Option<String>, rules: HashMap<String, Enforcement>) {
+    fn record_statuses(
+        &self,
+        profile_id: Option<String>,
+        revision: u64,
+        rules: HashMap<String, Enforcement>,
+    ) {
         let mut statuses = lock(&self.statuses);
-        if statuses.profile_id != profile_id {
-            // Another profile became active during the pass; its own pass
-            // follows.
+        if statuses.profile_id != profile_id || statuses.revision != revision {
+            // A switch, reactivation, or rule edit invalidated this pass.
             return;
         }
+        // A response after the deadline must not replace the timeout snapshot.
+        let timed_out = if statuses.enforcement_deadline_due() {
+            statuses.finish_enforcement_audit(true)
+        } else {
+            None
+        };
         let mut changed = false;
         for (id, status) in rules {
             let kept = matches!(
@@ -566,7 +598,11 @@ impl ProfilesManager {
                 changed = true;
             }
         }
+        let completed = timed_out.or_else(|| statuses.finish_enforcement_audit(false));
         drop(statuses);
+        if let Some(completed) = completed {
+            self.offer_enforcement_summary(completed);
+        }
         if changed {
             self.changed();
         }
@@ -691,3 +727,7 @@ mod tests;
 #[cfg(test)]
 #[path = "audit_transition_tests.rs"]
 mod audit_transition_tests;
+
+#[cfg(test)]
+#[path = "enforcement_audit_tests.rs"]
+mod enforcement_audit_tests;
