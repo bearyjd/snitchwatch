@@ -228,6 +228,13 @@ fn the_cap_table_matches_the_owner_set_values() {
 }
 
 #[test]
+fn the_redactor_path_cap_matches_the_process_path_cap() {
+    // `redact` may not name this module (a source guard), so the tie lives here.
+    assert_eq!(crate::redact::MAX_PATH_CHARS, PROCESS_PATH);
+    assert_eq!(crate::redact::MAX_CWD_CHARS, PROCESS_PATH);
+}
+
+#[test]
 fn column_types_are_enforced_so_no_value_hides_behind_affinity() {
     // Found in review: with plain affinity, a TEXT "hash" with a NUL after 16
     // characters passed `length() = 16` while storing a million bytes.

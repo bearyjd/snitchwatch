@@ -83,7 +83,7 @@ pub fn strip_display_hazards(input: &str) -> String {
 /// `unicodedata` (Unicode 16.0.0). Since its re-review it is also the
 /// characters outside Cf that render as nothing: the combining grapheme
 /// joiner, the Hangul fillers and the variation selectors.
-fn is_display_hazard(c: char) -> bool {
+pub(crate) fn is_display_hazard(c: char) -> bool {
     matches!(c,
         '\u{2028}' // LINE SEPARATOR (Zl)
         | '\u{2029}' // PARAGRAPH SEPARATOR (Zp)
