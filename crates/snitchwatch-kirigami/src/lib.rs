@@ -40,6 +40,7 @@ pub mod deny_status_model;
 pub mod firewall_controller;
 pub mod geo;
 pub mod geo_model;
+pub mod gui_lag;
 pub(crate) mod history_clear;
 pub mod history_controller;
 pub mod history_filter;

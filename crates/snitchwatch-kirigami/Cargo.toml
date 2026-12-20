@@ -32,6 +32,11 @@ name = "application_widgets"
 path = "tests/application_widgets.rs"
 harness = false
 
+[[test]]
+name = "gui_lag_qml"
+path = "tests/gui_lag_qml.rs"
+harness = false
+
 # Test-only seams in `scanner.rs` (transport override). Never a default and
 # enabled only by the self dev-dependency below, so `cargo build`/`--release`
 # and the packaged binary do not contain them; `cargo test` does.
