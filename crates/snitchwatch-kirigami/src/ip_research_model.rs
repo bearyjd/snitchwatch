@@ -23,6 +23,7 @@ use crate::settings_controller::{ip_research_snapshot, mutate_ip_research};
 #[path = "ip_research_native_test.rs"]
 mod native;
 #[cfg(test)]
+#[allow(clippy::duplicate_mod, dead_code)]
 #[path = "../tests/common/mod.rs"]
 mod test_common;
 
