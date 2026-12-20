@@ -73,6 +73,7 @@
 
 use crate::cache::rules::{Adopted, RulesSync};
 use crate::corr::Corr;
+use crate::log_ring::RingStr;
 use snitchwatch_proto::protocol::{Action, Notification, NotificationReply, NotificationReplyCode};
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -500,11 +501,12 @@ impl DaemonCommands {
             }
             let waiter = inner.waiters.remove(&reply.id).expect("checked above");
             info!(
-                corr = %waiter.corr,
+                ring = true,
+                corr = waiter.corr.as_str(),
                 conn = waiter.corr.conn(),
                 notif = reply.id,
                 ok,
-                elapsed_ms = waiter.sent_at.elapsed().as_millis() as u64,
+                elapsedMs = waiter.sent_at.elapsed().as_millis() as u64,
                 "daemon reply"
             );
             if ok {
@@ -523,21 +525,23 @@ impl DaemonCommands {
             let right_stream = late.stream.is_none_or(|sent_to| sent_to == stream);
             if ok && in_time && right_stream {
                 warn!(
-                    id = reply.id,
+                    ring = true,
+                    notif = reply.id,
                     "applying a daemon OK that arrived after its timeout"
                 );
                 self.rules.apply_confirmed(&late.command);
             } else if in_time && right_stream {
                 warn!(
-                    id = reply.id,
+                    ring = true,
+                    notif = reply.id,
                     "applying a daemon ERROR that arrived after its timeout"
                 );
                 self.rules.apply_refused(&late.command);
             } else {
-                warn!(id = reply.id, ok, "ignoring a late daemon reply");
+                warn!(ring = true, notif = reply.id, ok, "ignoring a late daemon reply");
             }
         } else {
-            warn!(id = reply.id, "ignoring a reply for an unknown command");
+            warn!(ring = true, notif = reply.id, "ignoring a reply for an unknown command");
         }
         false
     }
@@ -686,10 +690,11 @@ impl DaemonCommands {
         // request's corr to the id the daemon logs. Only static text and
         // numbers: no rule name, path or host (O04-1).
         info!(
-            corr = %corr,
+            ring = true,
+            corr = corr.as_str(),
             conn = corr.conn(),
             notif = id,
-            kind = Action::try_from(notification.r#type).map_or("UNKNOWN", |a| a.as_str_name()),
+            kind = Action::try_from(notification.r#type).ok().ring_str(),
             "daemon command sent"
         );
         let (tx, rx) = oneshot::channel();
