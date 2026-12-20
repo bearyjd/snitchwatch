@@ -14,13 +14,14 @@ work together, and the Bazzite scanner is a separate workspace component.
 | Persistent connection history | The r17 source adds a desktop opt-in, paged history, app and destination filters, and recorded rule evidence. It needs a compatible host bridge that advertises `historyV1`. |
 | IP research | Source builds add a Research… action for concrete public IPv4 connections, with a provider chooser and mandatory browser preview. All providers start off. |
 
-The latest published GUI bundle is [r16.2](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2),
+The latest stable GUI bundle is [r16.2](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2),
 built from `552eb6f8`. It predates the Host Firewall page added to main.
 Bazzite Tower builds its system bridge from a separate source pin. The current
 accepted pin, `468425c1`, includes authenticated history control and `historyV1`.
 [Tower source pin](https://github.com/bearyjd/bazzite-tower/commit/7e81ad4e1f9e40b2e50fcd4bc78dcaa0d9388a34)
 
-The GUI Flatpak has its own release process. See the
+The GUI Flatpak has its own release process. Candidate bundles appear in
+[GitHub Releases](https://github.com/bearyjd/snitchwatch/releases) as prereleases. See the
 [changelog](CHANGELOG.md) for the release history and the
 [roadmap](ROADMAP.md) for the current feature and deployment status.
 

@@ -6,7 +6,7 @@ See the [changelog](CHANGELOG.md) for published release history.
 
 ## Publication and deployment
 
-- The latest [published GUI](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
+- The latest [stable GUI](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
   is the r16.2 Flatpak from `552eb6f8`. It raises the existing window on a
   second launch and follows the connected daemon's policy for source-network rules.
 - Source on main includes the [Host Firewall page](https://github.com/bearyjd/snitchwatch/pull/452).

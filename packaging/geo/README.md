@@ -1,7 +1,7 @@
 # Country data release input
 
-Both Flatpak profiles include the same `dbip-country-lite.json` module. The
-October 2026 DB-IP Country Lite MMDB is fetched at **build time** from the
+The system Flatpak includes the `dbip-country-lite.json` module. The
+December 2026 DB-IP Country Lite MMDB is fetched at **build time** from the
 official, month-specific HTTPS URL and verified against the recorded SHA-256.
 The application has no background database updater and needs no API key or
 runtime network grant to use this dataset. Data updates ship with app releases.
@@ -49,9 +49,11 @@ To refresh a release:
      dbip_official_file_compatibility -- --ignored
    ```
 
-5. Build both Flatpak profiles and inspect the staged database, attribution,
-   license, and provenance before publishing the application release. The
-   offline shape tests do not establish a successful full Flatpak build.
+5. Run a clean build of the system Flatpak using
+   `packaging/flatpak/org.snitchwatch.Snitchwatch.system.yml`. Before publishing,
+   verify the staged database against the recorded SHA-256 and inspect the
+   staged attribution, license, and provenance. The offline shape tests do
+   not establish a successful full Flatpak build.
 
 Rollback is an application release rollback (Flatpak commit), or replacing the
 native package with its previous release. User imports remain separate and

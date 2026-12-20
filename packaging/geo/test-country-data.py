@@ -30,10 +30,10 @@ class CountryData(unittest.TestCase):
         ])
         for source in module["sources"][1:]:
             self.assertTrue((GEO / source["path"]).is_file())
-        self.assertEqual(provenance["release"], "2026-10")
-        self.assertEqual(provenance["archive_bytes"], 4123384)
-        self.assertEqual(provenance["database_bytes"], 8348509)
-        self.assertEqual(provenance["database_sha256"], "dbd70ccfa2a13627eaf4913d19920a1a229f1b3c5439ac01c509995b6364202a")
+        self.assertEqual(provenance["release"], "2026-12")
+        self.assertEqual(provenance["archive_bytes"], 4166653)
+        self.assertEqual(provenance["database_bytes"], 8412283)
+        self.assertEqual(provenance["database_sha256"], "83d74f5ddede7aa8a842e4025318f5428e06db969593a9210b92c80b17c09c1d")
         self.assertEqual(provenance["license"], "CC-BY-4.0")
         self.assertEqual(provenance["license_text_sha256"], hashlib.sha256((GEO / "CC-BY-4.0.txt").read_bytes()).hexdigest())
         self.assertIn(provenance["attribution"], (GEO / "ATTRIBUTION.txt").read_text())
@@ -43,11 +43,11 @@ class CountryData(unittest.TestCase):
         module = json.loads((GEO / "dbip-country-lite.json").read_text())
         source = module["sources"][0]
         provenance = json.loads((GEO / "provenance.json").read_text())
-        self.assertEqual(source["url"], "https://download.db-ip.com/free/dbip-country-lite-2026-10.mmdb.gz")
-        self.assertEqual(source["sha256"], "4cd44536ddfd40fec7eca94a233f7d19f38d470e6522e653cb8d27001f5fe177")
+        self.assertEqual(source["url"], "https://download.db-ip.com/free/dbip-country-lite-2026-12.mmdb.gz")
+        self.assertEqual(source["sha256"], "377db6bea7629904eace4bfc84291d1bf9008bc05c71a1b24af2ffa37b10c521")
         self.assertEqual(source["sha256"], provenance["archive_sha256"])
         self.assertEqual(provenance["metadata"]["database_type"], "DBIP-Country-Lite")
-        self.assertEqual(provenance["metadata"]["build_epoch"], 1790818572)
+        self.assertEqual(provenance["metadata"]["build_epoch"], 1796092673)
         commands = "\n".join(module["build-commands"])
         for required in ["gzip -dc", "/app/share/snitchwatch/dbip-country-lite.mmdb", "CC-BY-4.0.txt", "ATTRIBUTION.txt", "provenance.json"]:
             self.assertIn(required, commands)
@@ -60,7 +60,7 @@ class CountryData(unittest.TestCase):
     def test_attribution_and_lookup_paths_survive_packaging(self):
         self.assertTrue((GEO / "ATTRIBUTION.txt").is_file(), "Missing database attribution")
         attribution = (GEO / "ATTRIBUTION.txt").read_text()
-        for required in ["IP Geolocation by DB-IP", "https://db-ip.com", "https://creativecommons.org/licenses/by/4.0/", "2026-10", "unmodified"]:
+        for required in ["IP Geolocation by DB-IP", "https://db-ip.com", "https://creativecommons.org/licenses/by/4.0/", "2026-12", "unmodified"]:
             self.assertIn(required, attribution)
         paths = (ROOT / "crates/snitchwatch-kirigami/src/geo/paths.rs").read_text()
         for path in ["/app/share/snitchwatch/dbip-country-lite.mmdb", "/usr/share/snitchwatch/dbip-country-lite.mmdb"]:
