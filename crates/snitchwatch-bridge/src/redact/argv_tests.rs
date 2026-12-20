@@ -488,7 +488,7 @@ fn known_misses_still_miss_so_the_list_cannot_go_stale() {
 fn a_stray_quote_in_one_element_does_not_swallow_the_others() {
     must_hide(&[
         &["echo", "don't", "--password", "S3cret"],
-        &["echo", "\"", "-u", "me:S3cret", "x"],
+        &["curl", "\"", "-u", "me:S3cret", "x"],
         &["curl", "it's", "-u", "me:S3cret", "x"],
         &["app", "'", "--token=S3cret", "'"],
     ]);
