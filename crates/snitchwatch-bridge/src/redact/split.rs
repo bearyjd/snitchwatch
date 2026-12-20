@@ -14,7 +14,7 @@ pub struct QuoteSplit {
 
 /// Split on space and control whitespace. Single and double quotes group (a
 /// quote in the middle of a word groups too, so `password='a b'` is one word);
-/// a backslash escapes the next byte outside single quotes. No expansion.
+/// a backslash escapes the next byte (inside quotes too). No expansion.
 pub fn quote_split(text: &str) -> QuoteSplit {
     let bytes = text.as_bytes();
     let n = bytes.len();
@@ -26,7 +26,9 @@ pub fn quote_split(text: &str) -> QuoteSplit {
         let b = bytes[i];
         match quote {
             Some(q) => {
-                if q == b'"' && b == b'\\' {
+                // libpq and logfmt write `\'` inside single quotes too, and
+                // `quoted_end` honours it: the two must agree on where a value ends.
+                if b == b'\\' {
                     i = (i + 2).min(n);
                     continue;
                 }

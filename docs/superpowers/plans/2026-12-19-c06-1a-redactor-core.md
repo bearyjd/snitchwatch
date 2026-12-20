@@ -121,3 +121,22 @@ still reads as the flag).
 
 None. No message, no capability string, no GUI state, no history change, no
 consent-text change, no `Cargo.lock` change.
+
+## Review round 2 (PR #493)
+
+HIGH: `json_value_end` pre-scanned to the end of the line for every sensitive
+key and never charged it (`"sid":1,` repeated cost about n^2/16 byte visits with
+an unchanged step count). The line end is now found once per line (`LineEnd`)
+and every byte it visits is charged. Fixed with cached line ends, tested by
+counting visited bytes.
+
+Fixed with a failing test first: the CSI strip no longer takes a space as a
+parameter byte and keeps the text after an incomplete sequence; `=>` is a
+separator (spaced, quoted-key and `:name=>` forms); URL passwords holding `/`,
+`?` or `#`; escaped-JSON values with an inner `\\\"`; `\'` inside libpq single
+quotes (`quote_split` agrees with `quoted_end`); any non-name byte starts a
+name; attached flag values run to the end of the word; ODBC `{...}` values;
+JSON keys with spaces; `token[]=` query keys; whole-component shape rule
+(`/root+x`, `/home/a+b`); `/usr/bin://home/x` is a path list; `scheme://token:pw@`
+is not a header; owner-home matching is charged. Findings still open (LOW, or
+not worth the code) are in `KNOWN_MISSES`.

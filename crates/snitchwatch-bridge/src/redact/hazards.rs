@@ -14,9 +14,10 @@ pub(crate) fn is_ws(b: u8) -> bool {
 
 /// Make the line safe to display without ever joining two words.
 ///
-/// - A complete ANSI CSI sequence (`ESC [`, parameter and intermediate bytes,
-///   one final byte) is removed as one unit, so a coloured `name=value` field
-///   keeps its shape.
+/// - A complete ANSI CSI sequence (`ESC [`, parameter bytes 0x30-0x3f,
+///   intermediate bytes 0x21-0x2f, one final byte) is removed as one unit, so a
+///   coloured `name=value` field keeps its shape. An incomplete one (`ESC [ `
+///   then a space) is one space and removes no text.
 /// - `\n \r \t \v \f` stay.
 /// - U+2028, U+2029 and U+0085 are line breaks: they become `\n`.
 /// - Any other control character, and any non-ASCII whitespace, becomes one
@@ -29,12 +30,32 @@ pub fn strip_hazards_keep_whitespace(input: &str) -> String {
     while let Some(c) = chars.next() {
         match c {
             '\u{1b}' if chars.peek() == Some(&'[') => {
-                chars.next();
-                while chars
-                    .next_if(|p| matches!(p, '\u{20}'..='\u{3f}'))
+                // Look through the final byte before consuming anything.
+                let mut ahead = chars.clone();
+                ahead.next();
+                let mut ok = false;
+                while ahead
+                    .next_if(|p| matches!(p, '\u{30}'..='\u{3f}'))
                     .is_some()
                 {}
-                chars.next_if(|p| matches!(p, '\u{40}'..='\u{7e}'));
+                while ahead
+                    .next_if(|p| matches!(p, '\u{21}'..='\u{2f}'))
+                    .is_some()
+                {}
+                if ahead
+                    .next_if(|p| matches!(p, '\u{40}'..='\u{7e}'))
+                    .is_some()
+                {
+                    ok = true;
+                }
+                if ok {
+                    chars = ahead;
+                } else {
+                    // Not a complete sequence: the ESC and `[` are one space,
+                    // and the text after them stays (it may be a word).
+                    chars.next();
+                    out.push(' ');
+                }
             }
             '\n' | '\r' | '\t' | '\u{b}' | '\u{c}' => out.push(c),
             '\u{2028}' | '\u{2029}' | '\u{85}' => out.push('\n'),

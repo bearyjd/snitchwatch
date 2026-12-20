@@ -23,6 +23,10 @@ const OTHER: &str = "/home/[user]";
 /// [`MAX_PATH_CHARS`]. A trailing `/` is ignored.
 pub(super) fn usable_owner_home(home: Option<&str>) -> Option<&str> {
     let home = home?.trim_end_matches('/');
+    // Reject by byte length first: a character is at most 4 bytes.
+    if home.len() > MAX_PATH_CHARS * 4 {
+        return None;
+    }
     let ok_char = |c: char| {
         !c.is_control()
             && !is_display_hazard(c)
@@ -54,7 +58,7 @@ fn path_start(b: &[u8], i: usize) -> bool {
     };
     // The colon of `scheme://` is not a path start: the path begins after the
     // slashes.
-    if p == b':' && b[i..].starts_with(b"//") {
+    if p == b':' && b[i..].starts_with(b"//") && scheme_before(b, i - 1) {
         return false;
     }
     if matches!(
@@ -88,6 +92,19 @@ fn path_start(b: &[u8], i: usize) -> bool {
     p.is_ascii_alphabetic() && i >= 2 && b[i - 2] == b'-' && (i == 2 || !is_user_byte(b[i - 3]))
 }
 
+/// Does a URI scheme end right before the `:` at `colon`? A letter, then
+/// letters, digits, `+`, `-` or `.`, not glued to a path (`/usr/bin://home` is a
+/// path list, not a URI).
+fn scheme_before(b: &[u8], colon: usize) -> bool {
+    let mut start = colon;
+    while start > 0
+        && (b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'+' | b'-' | b'.'))
+    {
+        start -= 1;
+    }
+    start < colon && b[start].is_ascii_alphabetic() && (start == 0 || b[start - 1] != b'/')
+}
+
 /// The same home under the other prefix (`/var/home/u` <-> `/home/u`).
 fn alternate(home: &str) -> Option<String> {
     if let Some(r) = home.strip_prefix("/var/home/") {
@@ -109,15 +126,21 @@ pub(super) fn scan(s: &mut Scan, owner_home: Option<&str>) -> Result<(), RedactE
         .chain(alt.as_deref())
         .map(|h| h[1..].split('/').collect())
         .collect();
+    let mut work = 0;
     for i in 0..n {
         if b[i] != b'/' || !path_start(b, i) {
             continue;
         }
-        if let Some(end) = homes.iter().find_map(|h| match_components(b, i, h)) {
+        if let Some(end) = homes
+            .iter()
+            .find_map(|h| match_components(b, i, h, &mut work))
+        {
             s.mark(i, end, Kind::Home(OWNER));
         } else if let Some(end) = shape_end(b, i) {
             s.mark(i, end, Kind::Home(OTHER));
         }
+        // Failed matches cost too: charge them as they happen.
+        s.tick(std::mem::take(&mut work))?;
     }
     Ok(())
 }
@@ -142,10 +165,13 @@ fn skip_separators(b: &[u8], mut pos: usize) -> Option<usize> {
 
 /// Does the path at `i` hold exactly these components, then end on a component
 /// boundary? Returns where the match ends.
-fn match_components(b: &[u8], i: usize, comps: &[&str]) -> Option<usize> {
+fn match_components(b: &[u8], i: usize, comps: &[&str], work: &mut usize) -> Option<usize> {
     let mut pos = i;
     for comp in comps {
-        pos = skip_separators(b, pos)?;
+        let from = pos;
+        let next = skip_separators(b, pos);
+        *work += 1 + next.unwrap_or(pos).saturating_sub(from);
+        pos = next?;
         if !b[pos..].starts_with(comp.as_bytes()) {
             return None;
         }
@@ -193,14 +219,25 @@ fn user_component_end(b: &[u8], pos: usize) -> Option<(usize, usize)> {
 /// at `i`, if any, with repeated `/` and `.` components skipped.
 fn shape_end(b: &[u8], i: usize) -> Option<usize> {
     let (start, end) = user_component_end(b, i)?;
+    // A name that goes on (`/root+backup`) is another directory.
+    let whole = |e: usize| b.get(e).is_none_or(|&c| ends_component(c) || c == b'=');
+    // The user component runs to the end of the path component, whatever its bytes.
+    let user = |from: usize| {
+        user_component_end(b, from).map(|(_, mut e)| {
+            while e < b.len() && !ends_component(b[e]) && b[e] != b'=' {
+                e += 1;
+            }
+            e
+        })
+    };
     match &b[start..end] {
-        b"home" => user_component_end(b, end).map(|(_, e)| e),
-        b"root" => Some(end),
+        b"home" => user(end),
+        b"root" => whole(end).then_some(end),
         b"var" => {
             let (s2, e2) = user_component_end(b, end)?;
             match &b[s2..e2] {
-                b"home" => user_component_end(b, e2).map(|(_, e)| e),
-                b"roothome" => Some(e2),
+                b"home" => user(e2),
+                b"roothome" => whole(e2).then_some(e2),
                 _ => None,
             }
         }

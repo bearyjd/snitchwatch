@@ -33,6 +33,12 @@ pub(super) fn scan_words(s: &mut Scan, words: &[Range<usize>]) -> Result<(), Red
 /// sensitive query (or fragment) parameters.
 fn url_rules(s: &mut Scan, r: &Range<usize>) -> Result<(), RedactError> {
     let b = s.bytes;
+    // The last `@` of the word, for a password that holds `/`, `?` or `#`.
+    let word_at = b[r.clone()]
+        .iter()
+        .rposition(|&c| c == b'@')
+        .map(|p| r.start + p);
+    s.tick(r.len())?;
     let mut i = r.start;
     while i + 3 <= r.end {
         let scheme_before = i > r.start
@@ -49,6 +55,13 @@ fn url_rules(s: &mut Scan, r: &Range<usize>) -> Result<(), RedactError> {
         s.tick(end - auth)?;
         if let Some(at) = b[auth..end].iter().rposition(|&c| c == b'@') {
             s.secret(auth, auth + at);
+        } else if let Some(at) = word_at.filter(|&at| at > end && has_password_colon(b, auth, end))
+        {
+            // `user:p/ss@host`: the password holds an unescaped `/`, `?` or
+            // `#`. Hide through the last `@` of the word (over-hiding is
+            // preferred); `https://example.org/a@b` has no `:`, so it stays.
+            s.secret(auth, at);
+            end = at;
         }
         i = end.max(i + 3);
     }
@@ -62,20 +75,30 @@ fn url_rules(s: &mut Scan, r: &Range<usize>) -> Result<(), RedactError> {
             end += 1;
         }
         s.tick(end - seg + 1)?;
-        let name_len = b[seg..end]
-            .iter()
-            .take_while(|&&c| is_pct_name_byte(c))
-            .count();
-        if name_len > 0
-            && seg + name_len < end
-            && b[seg + name_len] == b'='
-            && is_sensitive_encoded(&s.text[seg..seg + name_len])
-        {
+        // The name is everything before the first `=` (`token[]`, `a%5B0%5D`).
+        let name_len = b[seg..end].iter().position(|&c| c == b'=').unwrap_or(0);
+        if name_len > 0 && is_sensitive_encoded(&s.text[seg..seg + name_len]) {
             s.secret(seg + name_len + 1, end);
         }
         seg = end + 1;
     }
     Ok(())
+}
+
+/// Is there a `user:password` pair (not `host:port`) in `b[auth..end]`? An IPv6
+/// host in brackets is skipped first.
+fn has_password_colon(b: &[u8], auth: usize, end: usize) -> bool {
+    let mut from = auth;
+    if b.get(auth) == Some(&b'[') {
+        from = b[auth..end]
+            .iter()
+            .position(|&c| c == b']')
+            .map_or(end, |p| auth + p + 1);
+    }
+    b[from..end]
+        .iter()
+        .position(|&c| c == b':')
+        .is_some_and(|p| !b[from + p + 1..end].iter().all(u8::is_ascii_digit))
 }
 
 /// Stage 5, separated form: `--name value` and `-name value` (a dash and two or
@@ -111,10 +134,16 @@ fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactE
         s.tick(j - i)?;
         if j < r.end && b[j] == b'=' && is_sensitive_encoded(&s.text[i..j]) {
             let flag = b[i] == b'-';
-            let end = value_end(b, j + 1, r.end, form && !flag, list && !flag, flag);
+            // `name=>value` (Ruby, Perl, PHP) is one separator.
+            let v = if b.get(j + 1) == Some(&b'>') && j + 1 < r.end {
+                j + 2
+            } else {
+                j + 1
+            };
+            let end = value_end(b, v, r.end, form && !flag, list && !flag, flag);
             s.tick(end - j)?;
-            if end > j + 1 {
-                s.secret(j + 1, end);
+            if end > v {
+                s.secret(v, end);
                 i = end;
                 continue;
             }
@@ -125,12 +154,9 @@ fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactE
 }
 
 fn name_boundary(b: &[u8], start: usize, i: usize) -> bool {
-    i == start
-        || is_ws(b[i - 1])
-        || matches!(
-            b[i - 1],
-            b';' | b',' | b'&' | b'=' | b'\'' | b'"' | b'(' | b'[' | b'{'
-        )
+    // Any byte that cannot continue a name starts one (`$password=`,
+    // `:password=`, `/password=`): over-hiding is preferred.
+    i == start || !is_pct_name_byte(b[i - 1])
 }
 
 /// A name byte, or the `%` of a percent-escape (`%74oken` is `token`).
@@ -146,11 +172,19 @@ fn value_end(b: &[u8], v: usize, end: usize, form: bool, list: bool, flag: bool)
     if v >= end {
         return v;
     }
+    // An attached flag value is the whole word: `--password="a b"tail`.
+    if flag {
+        return end;
+    }
     if matches!(b[v], b'\'' | b'"') {
         return quoted_end(b, v, end);
     }
-    if flag {
-        return end;
+    // An ODBC braced value (`PWD={a;b}`) runs to its closing brace.
+    if b[v] == b'{' {
+        return b[v..end]
+            .iter()
+            .position(|&c| c == b'}')
+            .map_or(end, |p| v + p + 1);
     }
     let mut j = v;
     while j < end

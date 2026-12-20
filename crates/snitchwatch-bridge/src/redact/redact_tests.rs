@@ -532,7 +532,23 @@ const KNOWN_MISSES: &[(&str, &str)] = &[
     ("--pw=hunter2", "hunter2"),
     ("echo dXNlcjpwYXNz", "dXNlcjpwYXNz"),
     ("git clone me:S3cretKM@host.example:repo.git", "S3cretKM"),
-    ("{\"my pass phrase\": \"swordfish\"}", "swordfish"),
+    // A value on the line after its name (headers, YAML, XML): the line rules
+    // never look past the end of the line.
+    (
+        "Authorization: \nBasic dXNlcjpTM2NyZXQ=",
+        "dXNlcjpTM2NyZXQ=",
+    ),
+    ("password:\n  S3cretYML", "S3cretYML"),
+    ("<password>S3cretXML</password>", "S3cretXML"),
+    // A home path written as JSON escapes (`\/`) is not recognised.
+    ("{\"p\":\"\\/home\\/bob\\/x\"}", "bob"),
+    // `..` after the owner home is not resolved: it names another account.
+    ("/home/me/../bob/x", "bob"),
+    // A `;` ends a query value, so a value that holds one shows its tail.
+    ("https://h/?token=alpha;S3cretQS", "S3cretQS"),
+    // `host:port` is told from `user:pass` by digits only, so a numeric
+    // password with an unescaped `/` reads as a port.
+    ("https://u:123/x@h", "123"),
     ("couldn't parse 'password=S3cret b2cretKM'", "b2cretKM"),
     ("login me hunter2KM", "hunter2KM"),
     // A zero-width character is deleted so `--pass\u200bword` reads as the
@@ -635,10 +651,15 @@ fn adversarial_shapes_stay_linear_by_step_count() {
 }
 
 #[test]
-fn two_mib_argument_and_100k_words() {
+fn two_mib_argument_and_many_words_past_the_cut() {
+    // Only the first 16 KiB is examined, so this checks the cut and the output
+    // cap. The many-words case that is fully examined is the last two lines;
+    // the 64-argument argv entry point is C06-1b.
     assert_bounded(&"a".repeat(2 * 1024 * 1024));
     assert_bounded(&"a=b ".repeat(100_000));
     assert_bounded(&"x ".repeat(100_000));
+    assert_bounded(&"a=b ".repeat(MAX_INPUT_BYTES_PER_ARG / 4));
+    assert_bounded(&"x ".repeat(MAX_INPUT_BYTES_PER_ARG / 2));
 }
 
 #[test]

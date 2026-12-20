@@ -28,6 +28,8 @@ mod depth_tests;
 #[cfg(test)]
 mod redact_tests;
 #[cfg(test)]
+mod review2_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod unit_tests;

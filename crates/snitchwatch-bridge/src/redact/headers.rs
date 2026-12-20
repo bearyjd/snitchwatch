@@ -60,7 +60,9 @@ pub(super) fn header_rule(s: &mut Scan) -> Result<(), RedactError> {
             start -= 1;
         }
         s.tick(colon - start)?;
-        if start == name_end || !is_sensitive_name(&s.text[start..name_end]) {
+        // `scheme://token:pw@host` is URL userinfo (stage 4), not a header.
+        let in_url = start >= 3 && &s.bytes[start - 3..start] == b"://";
+        if in_url || start == name_end || !is_sensitive_name(&s.text[start..name_end]) {
             continue;
         }
         let mut value = colon + 1;
@@ -86,8 +88,15 @@ pub(super) fn json_rule(s: &mut Scan) -> Result<(), RedactError> {
     let n = s.bytes.len();
     s.tick(n)?;
     let mut skip_until = 0;
+    let mut line = LineEnd::default();
     for colon in 0..n {
-        if s.bytes[colon] != b':' || colon < skip_until {
+        // `:` and the fat arrow `=>` (Ruby, Perl, PHP) separate a key from its value.
+        let sep = match s.bytes[colon] {
+            b':' => 1,
+            b'=' if s.bytes.get(colon + 1) == Some(&b'>') => 2,
+            _ => continue,
+        };
+        if colon < skip_until {
             continue;
         }
         let mut k = colon;
@@ -104,15 +113,24 @@ pub(super) fn json_rule(s: &mut Scan) -> Result<(), RedactError> {
         };
         let close = if esc { 2 } else { 1 };
         let name_end = k - close;
-        // A plain double-quoted key may hold `\u0077` escapes.
-        let key_byte = |b: u8| is_name_byte(b) || (!esc && q == b'"' && b == b'\\');
-        let mut name_start = name_end;
-        while name_start > 0 && key_byte(s.bytes[name_start - 1]) {
-            name_start -= 1;
-        }
+        let name_start = if esc {
+            let mut st = name_end;
+            while st > 0 && is_name_byte(s.bytes[st - 1]) {
+                st -= 1;
+            }
+            st
+        } else {
+            // A plain quoted key may hold spaces and `\u0077` escapes: take all of
+            // it, up to its opening quote (at most MAX_KEY_BYTES back).
+            let floor = name_end.saturating_sub(MAX_KEY_BYTES);
+            let mut st = name_end;
+            while st > floor && s.bytes[st - 1] != q && !matches!(s.bytes[st - 1], b'\n' | b'\r') {
+                st -= 1;
+            }
+            st
+        };
         s.tick(colon - name_start)?;
-        let open = close;
-        let opened = name_start >= open
+        let opened = name_start >= close
             && s.bytes[name_start - 1] == q
             && (!esc || s.bytes[name_start - 2] == b'\\');
         if name_start == name_end
@@ -121,17 +139,22 @@ pub(super) fn json_rule(s: &mut Scan) -> Result<(), RedactError> {
         {
             continue;
         }
-        let mut v = colon + 1;
+        let mut v = colon + sep;
         while v < n && is_ws(s.bytes[v]) {
             v += 1;
         }
-        let end = json_value_end(s.bytes, v);
+        let before = line.visited();
+        let end = json_value_end(s.bytes, v, &mut line);
+        s.tick(line.visited() - before)?;
         s.tick(end - v)?;
         s.secret(v, end);
         skip_until = end;
     }
     Ok(())
 }
+
+/// Longest quoted JSON key the scanner looks back over.
+const MAX_KEY_BYTES: usize = 256;
 
 /// Spaced assignment, `password = value` or `password= value` (a libpq
 /// connection string, an ini line). The unspaced form is stage 7. The name is
@@ -147,7 +170,9 @@ pub(super) fn spaced_assignment_rule(s: &mut Scan) -> Result<(), RedactError> {
             continue;
         }
         let spaced_before = eq > 0 && blank(s.bytes[eq - 1]);
-        let spaced_after = eq + 1 < n && blank(s.bytes[eq + 1]);
+        // `=>` (Ruby, Perl, PHP) is one separator.
+        let after = eq + 1 + usize::from(s.bytes.get(eq + 1) == Some(&b'>'));
+        let spaced_after = after < n && blank(s.bytes[after]);
         if !spaced_before && !spaced_after {
             continue;
         }
@@ -163,7 +188,7 @@ pub(super) fn spaced_assignment_rule(s: &mut Scan) -> Result<(), RedactError> {
         if start == name_end || !is_sensitive_name(&s.text[start..name_end]) {
             continue;
         }
-        let mut v = eq + 1;
+        let mut v = after;
         while v < n && blank(s.bytes[v]) {
             v += 1;
         }
@@ -204,27 +229,61 @@ pub(super) fn quoted_end(bytes: &[u8], v: usize, limit: usize) -> usize {
     limit
 }
 
+/// The end of the line that holds a position, found once per line.
+///
+/// The scan result is kept while later positions stay on the same line, so a
+/// line of n short values costs n bytes, not n^2/16 (review round 2, HIGH).
+/// `visited` counts every byte looked at, so the caller can charge it.
+#[derive(Default)]
+pub(super) struct LineEnd {
+    from: usize,
+    end: usize,
+    visited: usize,
+}
+
+impl LineEnd {
+    /// End (exclusive) of the line holding `v`: the next `\n` or `\r`, or the
+    /// end of `bytes`. `v` must not go backwards across lines.
+    pub(super) fn end(&mut self, bytes: &[u8], v: usize) -> usize {
+        if self.end > 0 && v >= self.from && v <= self.end {
+            return self.end;
+        }
+        let tail = bytes.get(v..).unwrap_or_default();
+        let len = tail
+            .iter()
+            .position(|&b| matches!(b, b'\n' | b'\r'))
+            .unwrap_or(tail.len());
+        self.visited += len.max(1);
+        self.from = v;
+        self.end = v + len;
+        self.end
+    }
+
+    pub(super) fn visited(&self) -> usize {
+        self.visited
+    }
+}
+
 /// End of the JSON value that starts at `v` (equal to `v` when there is none).
 /// A string, array or object ends at its matching close and never runs past the
 /// end of the line.
-fn json_value_end(bytes: &[u8], v: usize) -> usize {
+fn json_value_end(bytes: &[u8], v: usize, line: &mut LineEnd) -> usize {
     let n = bytes.len();
     if v >= n {
         return v;
     }
-    let line_end = bytes[v..]
-        .iter()
-        .position(|&b| matches!(b, b'\n' | b'\r'))
-        .map_or(n, |p| v + p);
+    let line_end = line.end(bytes, v);
     match bytes[v] {
         b'"' | b'\'' => return quoted_end(bytes, v, line_end),
         b'[' | b'{' => return bracket_end(bytes, v, line_end),
         _ => {}
     }
     if bytes[v] == b'\\' && bytes.get(v + 1) == Some(&b'"') {
+        // `\"..."` inside a shell string: an inner `\\\"` (a backslash before
+        // the pair) is an escaped quote of the value, not its end.
         let mut i = v + 2;
         while i + 1 < line_end {
-            if bytes[i] == b'\\' && bytes[i + 1] == b'"' {
+            if bytes[i] == b'\\' && bytes[i + 1] == b'"' && bytes[i - 1] != b'\\' {
                 return i + 2;
             }
             i += 1;
