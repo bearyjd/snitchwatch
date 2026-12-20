@@ -59,6 +59,8 @@ Kirigami.ApplicationWindow {
         check(requests.length === 1, "Clear waits for confirmation");
         const dialog = audit.confirmationDialog;
         check(dialog && dialog.visible, "confirmation opened");
+        check(dialog.parent === window.overlay && dialog.anchors.centerIn === dialog.parent,
+            "confirmation is centered in the window overlay");
         dialog.customFooterActions[0].trigger();
         check(requests[1][0] === "clear" && requests[1][1] === "7", "confirmed clear includes session");
         audit.confirm("disable");

@@ -236,6 +236,12 @@ ColumnLayout {
     Kirigami.PromptDialog {
         id: confirmation
         objectName: "profileAuditConfirm"
+        parent: Controls.Overlay.overlay
+        anchors.centerIn: parent
+        // Disable Kirigami's animated position binding. Popup anchors center
+        // the dialog while its contents and opacity change.
+        x: 0
+        y: 0
         property string operation
         property string session
         title: operation === "clear" ? "Clear profile history?"
