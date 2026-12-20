@@ -12,6 +12,7 @@ use super::split::{
     ansi_split, env_split, inner_range, plain_split, plain_split_spaced, quote_split,
     shell_plain_split,
 };
+use super::uncertain;
 use super::wrappers;
 use super::{stages, RedactError};
 use std::ops::Range;
@@ -96,6 +97,11 @@ fn command(
 ) -> Result<(), RedactError> {
     let any_table = programs::rows_pass(c.s, words, names, false)?;
     let text = c.s.text;
+    for (w, name) in words.iter().zip(names) {
+        if uncertain::word_uncertain(name) {
+            c.s.flag_uncertain(w.start);
+        }
+    }
 
     // A sensitive header name that ends its element hides the following words
     // of this command (`echo Authorization: Bearer tok`).
@@ -215,6 +221,12 @@ fn command(
     // Leftover elements with whitespace are rescanned as an argv.
     for (j, w) in words.iter().enumerate() {
         if !consumed[j] && text.as_bytes()[w.clone()].iter().any(|&b| is_ws(b)) {
+            // Several options in one element after a table program
+            // (`env -S mysql '-uroot -pS3cret'`): the row of that program
+            // does not reach into the rescan, so fail closed.
+            if any_table && uncertain::words_in_one_element(&names[j]) {
+                c.s.flag_uncertain(w.start);
+            }
             rescan(c, w.clone(), budget)?;
         }
     }
@@ -372,6 +384,18 @@ fn scan_ansi(c: &mut Ctx, r: &Range<usize>, preceded: bool) -> Result<(), Redact
     c.s.tick(r.len() + 1)?;
     let words = shift(ansi_split(&text[r.clone()]), r.start);
     scan_plain(c, &words, true)
+}
+
+/// Fail closed: from the first place the parser was not certain (see
+/// `uncertain.rs`) to the end of the argv, the text is free text with every
+/// row. It runs once, over the whole remaining text, never per trigger.
+pub(super) fn gate(c: &mut Ctx) -> Result<(), RedactError> {
+    let Some(from) = c.s.uncertain_from() else {
+        return Ok(());
+    };
+    let r = from..c.s.text.len();
+    free_text(c, r.clone())?;
+    scan_cut(c, &r, true)
 }
 
 /// A cap was hit: the string is scanned as free text with every row and is not

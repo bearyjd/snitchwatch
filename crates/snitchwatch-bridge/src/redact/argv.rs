@@ -8,10 +8,12 @@
 //! leftover elements (`command.rs`).
 
 use super::bounds::{bound_input, MAX_ARGS, MAX_ARG_CHARS, MAX_TOTAL_CHARS};
-use super::command::{process_argv, Ctx, Mode};
+use super::command::{gate, process_argv, Ctx, Mode};
 use super::depth::DepthBudget;
 use super::spans::{Kind, Scan};
-use super::{hazards, headers, home, stages, tokens, RedactError, Redacted, RULES_VERSION};
+use super::{
+    hazards, headers, home, stages, tokens, uncertain, RedactError, Redacted, RULES_VERSION,
+};
 use crate::translator::display::strip_display_hazards;
 
 pub(super) fn redact_argv(argv: &[String], owner_home: Option<&str>) -> Redacted {
@@ -72,6 +74,18 @@ pub(super) fn try_redact_argv_with(
     };
     scan.set_elements(&segs);
     scan.tick(text.len())?;
+    // Fail closed: text the parser does not model puts everything after
+    // `argv[0]` through the every-row free-text scan (`command::gate`).
+    if let Some(rest) = segs.get(1) {
+        let after = &text[rest.start..];
+        if uncertain::text_uncertain(after)
+            || segs[1..]
+                .iter()
+                .any(|seg| uncertain::quotes_uncertain(&text[seg.clone()]))
+        {
+            scan.flag_uncertain(rest.start);
+        }
+    }
     for (seg, &(_, touches_cut)) in segs.iter().zip(&input) {
         if touches_cut {
             let at = text[seg.clone()]
@@ -91,6 +105,7 @@ pub(super) fn try_redact_argv_with(
         cmd_elem: vec![false; segs.len()],
     };
     process_argv(&mut ctx, &segs, budget, Mode::Top)?;
+    gate(&mut ctx)?;
     let cmd_elem = ctx.cmd_elem;
 
     stages::scan_listed_flags(&mut scan, &segs)?;

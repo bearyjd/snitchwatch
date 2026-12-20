@@ -31,6 +31,8 @@ const ALL: u16 = (1 << 10) - 1;
 struct Active {
     rows: u16,
     armed: bool,
+    /// Every row on for every word (free text): clusters are read leniently.
+    every: bool,
 }
 
 fn row_bit(name: &str) -> Option<u16> {
@@ -52,6 +54,10 @@ fn row_bit(name: &str) -> Option<u16> {
         "git" => GIT,
         _ => return None,
     })
+}
+
+pub(super) fn is_table_program(name: &str) -> bool {
+    row_bit(name).is_some()
 }
 
 /// A table program written straight after an `=` (`--command=mysql`,
@@ -87,6 +93,7 @@ pub(super) fn rows_pass(
     let fresh = Active {
         rows: if every { ALL } else { 0 },
         armed: every,
+        every,
     };
     let (mut active, mut any) = (fresh, false);
     for (j, w) in words.iter().enumerate() {
@@ -130,13 +137,13 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
     // end the cluster: only those every program of the family agrees on
     // (`-r`, `-w`, `-T`, `-e` take none in some of them: `mysql -rpSECRET`).
     if rows & MYSQL != 0 {
-        if let Some(at) = cluster_value(ft, "p", "uhPS").filter(|&at| at < ft.len()) {
+        if let Some(at) = cluster(s, ft, fs, a.every, "p", "uhPS").filter(|&at| at < ft.len()) {
             s.secret(fs + at, w.end);
         }
     }
     // Rows for getopt programs also read a short cluster (`-xwSECRET`, `-sSu`).
     let mut hide_cluster =
-        |flags: &str, takes_value: &str| match cluster_value(ft, flags, takes_value) {
+        |flags: &str, takes_value: &str| match cluster(s, ft, fs, a.every, flags, takes_value) {
             Some(at) if at < ft.len() => {
                 s.secret(fs + at, w.end);
                 false
@@ -163,7 +170,7 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
             after_next.push('%');
         } else if let Some(v) = t.strip_prefix("--user=") {
             after_here.push((w.end - v.len(), '%'));
-        } else if let Some(at) = cluster_value(ft, "U", "WsIpOmnlctdRbTD") {
+        } else if let Some(at) = cluster(s, ft, fs, a.every, "U", "WsIpOmnlctdRbTD") {
             if at >= ft.len() {
                 after_next.push('%');
             } else {
@@ -182,7 +189,7 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
             .or_else(|| t.strip_prefix("--proxy-user="))
         {
             after_here.push((w.end - v.len(), ':'));
-        } else if let Some(at) = cluster_value(ft, "uU", "AbcCdDeEFHKmoPQrtTwxXyYz") {
+        } else if let Some(at) = cluster(s, ft, fs, a.every, "uU", "AbcCdDeEFHKmoPQrtTwxXyYz") {
             if at >= ft.len() {
                 after_next.push(':');
             } else {
@@ -212,6 +219,25 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
         hide_after(s, inner_range(text, from..w.end), d);
     }
     Ok(())
+}
+
+/// `cluster_value`, fail closed. Where an option that takes a value ends the
+/// cluster before the flag (`-oumask`, `-esshpass`), the parser is not certain
+/// the letter takes one in this program: that is recorded, and in free text
+/// (`every`) the cluster is read as if no letter took a value.
+fn cluster(
+    s: &mut Scan,
+    ft: &str,
+    fs: usize,
+    every: bool,
+    flags: &str,
+    takes_value: &str,
+) -> Option<usize> {
+    let found = cluster_value(ft, flags, if every { "" } else { takes_value });
+    if !every && found.is_none() && cluster_value(ft, flags, "").is_some() {
+        s.flag_uncertain(fs);
+    }
+    found
 }
 
 /// A short-option cluster (`-sSu`, `-xwSECRET`): where the value of the first

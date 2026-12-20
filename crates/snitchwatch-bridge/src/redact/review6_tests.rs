@@ -143,11 +143,16 @@ fn getopt_clusters_reach_their_rows() {
         &["redis-cli", "-ca", "S3cret"],
     ]);
     // An option that takes a value ends the cluster.
-    must_survive(&[
+    must_survive(&[&["ldapsearch", "-xb", "dc=example"]]);
+    // A value option before the flag letter: the cluster is not placed with
+    // certainty (the letter may take no value here), so it fails closed and
+    // the text after the flag letter is hidden (round 11).
+    for argv in [
         &["curl", "-oumask:x", "https://example.test/"],
         &["curl", "-dusername:x", "https://example.test/"],
-        &["ldapsearch", "-xb", "dc=example"],
-    ]);
+    ] {
+        assert_ne!(out(argv), argv, "{argv:?}");
+    }
 }
 
 #[test]

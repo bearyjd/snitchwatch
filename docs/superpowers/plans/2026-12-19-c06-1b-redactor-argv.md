@@ -207,3 +207,26 @@ listed here and is fixed since round 7: round 10 pins it with tests.)
   ssh/shell nesting (fails closed), `--data-urlencode` with a spaced value,
   fish attached `-c`, `>(...)`/`<(...)` splitting, literal `|` in `env -S`,
   over-redaction cases, and C06-2 running the redactor off the gRPC verdict path.
+
+## Review round 11: fail closed instead of another shape patch
+
+Six rounds each found a new leaking shell shape, so the parser no longer decides
+alone what is safe. `redact/uncertain.rs` lists what it cannot model with
+certainty (substitutions, backticks, `${`, here-docs, an unclosed quote, `eval`,
+a variable as a word, a program glued to a short option or after `=`, several
+words in one element after a table program, a cluster whose value option comes
+before the flag letter). The first such offset goes into `Scan::flag_uncertain`,
+and `command::gate` then reads everything from there to the end of the argv as
+free text with every row (spec stage 3, "Uncertainty fails closed"). The
+precise pass still runs; the results are unioned.
+- Tests: `failclosed_tests.rs` (seeds x shell shapes corpus, the reported
+  shapes, a step bound for trigger-only input), `uncertain_tests.rs` (each
+  predicate, and one row per trigger that leaks without it). All 21 mutants of
+  the new guards are caught.
+- Changed expectations: `curl -oumask:x` and `-dusername:x` now over-hide (the
+  cluster is not placed with certainty); `sh -c 'm=mysql; $m -pS3cret'` left
+  `KNOWN_MISSES`.
+- CI: `threat_feeds::parse_tests::arbitrary_bytes_never_panic` asserted a
+  non-empty list, but a comment-only body (`;`) is a valid empty list since
+  #489; the assertion is relaxed and the seed pinned in `proptest-regressions`.
+  `threat_feeds` is the same on `origin/main`, which has the same latent flake.

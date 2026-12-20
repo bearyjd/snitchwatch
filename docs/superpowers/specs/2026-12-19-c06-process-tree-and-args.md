@@ -346,6 +346,29 @@ same code. Each stage is a pure function, and stages run in order.
      to the whole argv: the string that would have been entered is scanned as
      free text (stages 4, 5, 6 every row, 7, 8 and 9) and is not parsed any
      deeper, and the surrounding levels carry on as normal.
+   - *Uncertainty fails closed (C06-1b, review round 11 of PR #498).* The
+     walk above models a fixed set of shapes, and per-shape patching did not
+     converge (six rounds each found a new leaking shell shape). When it meets
+     anything it cannot model with certainty it does not guess: from the first
+     such place **to the end of the argv** (all the text after `argv[0]`) the
+     text is read as free text with **every row** of stage 6, over the quote-aware
+     words, the plain whitespace words and the words with the command
+     separators cut out, in **one pass** however many triggers fired, and with
+     short-option clusters read as if no letter took a value. This overrides
+     "never the every-row fallback" of the leftover rule **only when a trigger
+     fires**. Triggers: a command or process substitution (`$(`, `<(`, `>(`), a
+     backtick, `${`, a here-doc (`<<`); an element with a quote that is never
+     closed; `eval`; a variable used as a word (`$m -p…`); a program glued to a
+     short option (`-esshpass`) or a shell or wrapper starting the value of an
+     option (`--command=bash -c …`); an element holding several words after a
+     table program (`env -S mysql '-uroot -pS3cret'`); a short-option cluster in
+     which a value option comes before the flag letter (`-oumask`, `-dp`); and
+     the existing cases (a wrapper or shell nesting cap, no program that can be
+     identified). Stages 4, 5, 7, 8 and 9 already hide the token after a
+     credential-looking flag, header or assignment and any high-entropy token in
+     every argument, so an unknown program loses nothing it did not already
+     lose. The price is over-redaction (a port after `-p`, the value after
+     `-a`) in the commands that trigger it, never a shown secret.
    - *Shell strings.* The rule applies **wherever a word's basename is `sh`,
      `bash`, `dash`, `zsh`, `ksh` or `fish`**, not only for the program the
      wrapper list identified (`firejail bash -c '…'`, `podman exec c sh -c

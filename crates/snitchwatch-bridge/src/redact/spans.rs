@@ -50,6 +50,10 @@ pub(super) struct Scan<'a> {
     joins: Vec<usize>,
     /// The text is an argv (`set_elements` was called).
     elements: bool,
+    /// The first offset the parser met something it cannot model with
+    /// certainty (see `uncertain.rs`): everything from there on is read as
+    /// free text with every row.
+    uncertain: Option<usize>,
 }
 
 impl<'a> Scan<'a> {
@@ -66,7 +70,17 @@ impl<'a> Scan<'a> {
             limit,
             joins: Vec::new(),
             elements: false,
+            uncertain: None,
         }
+    }
+
+    /// Record that the parser is not certain from `at` on.
+    pub fn flag_uncertain(&mut self, at: usize) {
+        self.uncertain = Some(self.uncertain.map_or(at, |u| u.min(at)));
+    }
+
+    pub fn uncertain_from(&self) -> Option<usize> {
+        self.uncertain
     }
 
     /// The text is argv elements joined with `\n`: `segs` are their ranges.

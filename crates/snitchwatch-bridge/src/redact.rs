@@ -28,6 +28,7 @@ mod spans;
 mod split;
 mod stages;
 mod tokens;
+mod uncertain;
 mod wrappers;
 
 #[cfg(test)]
@@ -37,7 +38,11 @@ mod argv_unit_tests;
 #[cfg(test)]
 mod depth_tests;
 #[cfg(test)]
+mod failclosed_tests;
+#[cfg(test)]
 mod redact_tests;
+#[cfg(test)]
+mod review10_tests;
 #[cfg(test)]
 mod review2_tests;
 #[cfg(test)]
@@ -53,11 +58,11 @@ mod review7_tests;
 #[cfg(test)]
 mod review8_tests;
 #[cfg(test)]
-mod review10_tests;
-#[cfg(test)]
 mod review9_tests;
 #[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod uncertain_tests;
 #[cfg(test)]
 mod unit_tests;
 

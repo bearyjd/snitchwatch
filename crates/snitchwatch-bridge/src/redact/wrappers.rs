@@ -160,6 +160,10 @@ const WRAPPERS: &[Wrapper] = &[
     },
 ];
 
+pub(super) fn is_wrapper(name: &str) -> bool {
+    find(name).is_some()
+}
+
 fn find(name: &str) -> Option<&'static Wrapper> {
     WRAPPERS.iter().find(|w| w.name == name)
 }

@@ -558,8 +558,6 @@ const KNOWN_MISSES: &[(&[&str], &str)] = &[
         &["npm", "config", "set", "//r/:_authToken", "SECRETNPM"],
         "SECRETNPM",
     ),
-    // A program name held in a shell variable.
-    (&["sh", "-c", "m=mysql; $m -pSECRETVAR"], "SECRETVAR"),
     // A line continuation inside a flag name: flags are matched on the raw text.
     (&["sh", "-c", "sshpass -\\\np SECRETLC ssh h"], "SECRETLC"),
     (&["sh", "-c", "app --pass\\\nword SECRETLW"], "SECRETLW"),
