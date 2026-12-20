@@ -21,8 +21,12 @@ Kirigami.ScrollablePage {
     // Injected by main.qml so the controller's lifetime is owned there.
     property SettingsController controller
     property GeoModel geoModel
+    property var processDetailsController: null
+    property bool demoProcessDetails: false
 
     Component.onCompleted: {
+        if (page.processDetailsController)
+            page.processDetailsController.refresh();
         if (page.controller) {
             page.controller.refreshAutostart();
             page.controller.refreshCrashLog();
@@ -39,6 +43,12 @@ Kirigami.ScrollablePage {
         GeoDatabaseSettings {
             Layout.fillWidth: true
             model: page.geoModel
+        }
+
+        ProcessDetailsSettings {
+            Layout.fillWidth: true
+            controller: page.processDetailsController
+            demoMode: page.demoProcessDetails
         }
 
         Kirigami.Separator { Layout.fillWidth: true }

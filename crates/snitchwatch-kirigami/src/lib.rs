@@ -43,6 +43,7 @@ pub mod geo_model;
 pub mod gui_lag;
 pub(crate) mod history_clear;
 pub mod history_controller;
+pub mod process_details_controller;
 pub mod history_filter;
 pub mod history_range;
 pub mod history_search;

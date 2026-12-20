@@ -63,16 +63,13 @@ Kirigami.Page {
         return verdictHelper.submitGroupBatch(program, level, key, parentDomain, choice, sourceSession, once);
     }
 
-    // Below this page width the inspector is a pushed page, not a column.
     readonly property real compactWidth: Kirigami.Units.gridUnit * 45
     // The window's page stack; null without one (isolated tests: always a column).
     readonly property var hostStack: Controls.ApplicationWindow.window
         ? (Controls.ApplicationWindow.window.pageStack || null) : null
     StackNav { id: detailNav; stack: page.hostStack }
     readonly property bool compact: page.hostStack !== null && page.width < page.compactWidth
-    // The pushed ConnectionDetailPage while one is open (compact mode).
     property var detailPage: null
-    // The panel currently on screen: the pushed page's, else the column's.
     readonly property var activePanel: page.detailPage ? page.detailPage.panel : sideLoader.item
     onCompactChanged: {
         if (page.compact) {
@@ -113,10 +110,12 @@ Kirigami.Page {
     property alias inspectAppBoundRules: inspect.appBoundRules
     property alias inspectMatchedRule: inspect.matchedRule
     property alias inspectMatchedRuleDisplay: inspect.matchedRuleDisplay
-    // For the headless probes and main.qml (the panel on screen).
+    ProcessDetailsSelection { id: processDetails; connectionsPage: page }
+    property alias processDetailsController: processDetails.controller
+    property alias demoProcessDetails: processDetails.demo
+    property alias processDetailsSelection: processDetails.row
     readonly property var decisionSheet: page.activePanel ? page.activePanel.decisionSheet : null
     readonly property var makeRuleSheet: page.activePanel ? page.activePanel.makeRuleSheet : null
-    // The window's MakeRuleController (main.qml), for the Make a rule sheet.
     property var makeRuleController: null
     property alias connectionList: listPane.view
     // Rule-match diagnostics (Little-Snitch-parity "which rule decided this

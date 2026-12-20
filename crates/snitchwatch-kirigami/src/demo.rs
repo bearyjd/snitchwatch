@@ -483,6 +483,23 @@ pub fn demo_rows(now_ms: i64) -> Vec<ConnectionRow> {
         .collect()
 }
 
+/// Synthetic, already-redacted process details for the inspector.
+pub(crate) fn process_details(row: &str) -> Option<serde_json::Value> {
+    let spec = SPECS.get(row.strip_prefix("demo-")?.parse::<usize>().ok()?)?;
+    Some(serde_json::json!({
+        "pid": 4242, "source": "event", "observedMs": 1766140000000i64,
+        "tree": [
+            { "path": spec.path, "pid": 4242 },
+            { "path": "/usr/bin/flatpak", "pid": 4100 },
+            { "path": "/usr/lib/systemd/systemd", "pid": 1 }
+        ],
+        "treeOrder": "selfFirst", "treeTruncated": false,
+        "args": [spec.process, "--profile", "~/demo", "--token=[redacted]"],
+        "argsTruncated": false, "argsOmitted": 0, "cwd": "~/demo",
+        "redactions": 1, "rulesVersion": "redact-v1", "withheld": []
+    }))
+}
+
 /// The demo rows' recommended rules, as `SetRules` carries them.
 pub fn demo_rules() -> Vec<serde_json::Value> {
     [NM_RULE, RESOLVED_RULE]

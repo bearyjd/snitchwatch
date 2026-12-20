@@ -53,6 +53,10 @@ fn main() {
                 "qml/BackgroundGroupBar.qml",
                 "qml/InspectorState.qml",
                 "qml/InspectorPanel.qml",
+                "qml/ProcessDetailsSection.qml",
+                "qml/ProcessDetailsSelection.qml",
+                "qml/ProcessDetailsSettings.qml",
+                "qml/ProcessDetailsSession.qml",
                 "qml/BridgeRequests.qml",
                 "qml/ConnectionDetailPage.qml",
                 "qml/ConnectionList.qml",
@@ -179,6 +183,7 @@ fn main() {
     .file("src/scanner_controller.rs")
     .file("src/firewall_controller.rs")
     .file("src/history_controller.rs")
+    .file("src/process_details_controller.rs")
     .file("src/threat_feeds_controller.rs")
     .file("src/learning_review_controller.rs")
     .file("src/daemon_health_model.rs")

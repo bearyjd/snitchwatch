@@ -64,6 +64,7 @@ struct ConnectionState {
     analysis_export: bool,
     history: bool,
     profile_audit: bool,
+    process_details: bool,
     /// `bridge_capabilities::HISTORY_CONTROL_V1`: preview, clear, delete.
     history_control: bool,
     /// `bridge_capabilities::HISTORY_FILTER_V1`: `historyQuery` may carry a
@@ -106,6 +107,11 @@ impl BridgeHandles {
     pub fn analysis_export_session(&self) -> Option<u64> {
         let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
         (state.connected && state.analysis_export).then_some(state.connection_id)
+    }
+
+    pub fn process_details_session(&self) -> Option<u64> {
+        let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
+        (state.connected && state.process_details).then_some(state.connection_id)
     }
 
     pub fn history_session(&self) -> Option<u64> {
@@ -284,6 +290,16 @@ impl BridgeHandles {
         // admission. Generic JSON forwarding must never assign it a new session.
         if is_broad_intent(&message)
             && (expected_session.is_none() || !connection.curated_broad_opt_in)
+        {
+            return Err(SendClientMessageError::StaleSession);
+        }
+        if matches!(
+            message,
+            ClientMessage::ProcessDetails { .. }
+                | ClientMessage::ProcessDetailsSettings { .. }
+                | ClientMessage::ProcessDetailsEnable { .. }
+                | ClientMessage::ProcessDetailsDisable { .. }
+        ) && (expected_session.is_none() || !connection.process_details)
         {
             return Err(SendClientMessageError::StaleSession);
         }
@@ -524,6 +540,7 @@ async fn connect_and_relay(
         state.profile_audit = advertised(snitchwatch_bridge::bridge_capabilities::PROFILE_AUDIT_V1);
         state.history_control =
             advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_CONTROL_V1);
+        state.process_details = advertised(snitchwatch_bridge::bridge_capabilities::PROCESS_DETAILS_V1);
         state.history_filter =
             advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_FILTER_V1);
         state.threat_feeds = advertised(snitchwatch_bridge::bridge_capabilities::THREAT_FEEDS_V1);
@@ -579,6 +596,7 @@ async fn connect_and_relay(
                         let envelope = ReceivedServerMessage { connection_id, message };
                         if let Some(envelope) = crate::history_controller::route_history_reply(envelope)
                             .and_then(crate::threat_feeds_controller::route_threat_feeds_reply)
+                            .and_then(crate::process_details_controller::route_process_details_reply)
                         {
                             let _ = broadcast_tx.send(envelope);
                         }
@@ -658,6 +676,7 @@ fn mark_connected_with(
     state.profile_audit = false;
     state.history_control = false;
     state.history_filter = false;
+    state.process_details = false;
     state.threat_feeds = false;
     state.threat_feeds_consent_v2 = false;
     state.daemon_policy = Default::default();
@@ -719,6 +738,7 @@ fn disconnect_and_discard(
         state.profile_audit = false;
         state.history_control = false;
         state.history_filter = false;
+        state.process_details = false;
         state.threat_feeds = false;
         state.threat_feeds_consent_v2 = false;
         state.threat_feeds_consent_v2 = false;
