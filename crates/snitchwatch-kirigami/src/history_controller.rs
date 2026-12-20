@@ -14,6 +14,7 @@ use crate::bridge_runtime::ReceivedServerMessage;
 use crate::history_clear::{
     clear_result, lost_reply_notice, retention_request, unconfirmed_notice, Op, Previews, Purpose,
 };
+use crate::history_search::{event_keys, Applied, Failure, Next, Search, TOO_SLOW_TEXT};
 
 const PAGE_SIZE: usize = 50;
 const NEWER_LIMIT: usize = 32;
@@ -43,6 +44,8 @@ pub mod qobject {
         #[qproperty(bool, control_available, cxx_name = "controlAvailable")]
         #[qproperty(QString, clear_json, cxx_name = "clearJson")]
         #[qproperty(QString, notice)]
+        #[qproperty(bool, filter_available, cxx_name = "filterAvailable")]
+        #[qproperty(QString, search_json, cxx_name = "searchJson")]
         type HistoryController = super::HistoryControllerRust;
 
         #[qinvokable]
@@ -84,6 +87,19 @@ pub mod qobject {
         fn evidence(self: Pin<&mut HistoryController>, row: i32);
         #[qinvokable]
         fn suspend(self: Pin<&mut HistoryController>);
+        /// Server-side search, only on a bridge with `historyFilterV1`
+        /// (`filterAvailable`); a no-op otherwise. `range` is "hour", "day",
+        /// "week", "all" or "custom" (then `from_ms`/`to_ms`, to exclusive).
+        /// Edits are sent 300 ms after the last one.
+        #[qinvokable]
+        #[cxx_name = "setSearch"]
+        fn set_search(
+            self: Pin<&mut HistoryController>,
+            text: &QString,
+            range: &QString,
+            from_ms: i64,
+            to_ms: i64,
+        );
     }
 
     impl cxx_qt::Threading for HistoryController {}
@@ -103,6 +119,8 @@ pub struct HistoryControllerRust {
     evidence_json: QString,
     event_keys: Vec<Value>,
     notice: QString,
+    filter_available: bool,
+    search_json: QString,
     active: bool,
     feed_started: bool,
     session: Option<u64>,
@@ -117,6 +135,12 @@ pub struct HistoryControllerRust {
     newer_cursors: Vec<Option<Value>>,
     generation: Option<String>,
     refresh_needed: bool,
+    /// Server-side search state (H03-3b); see `history_search`.
+    search: Search,
+    /// The id of the `historyQuery` in flight, if the pending request is one.
+    query_id: Option<String>,
+    /// The cursor of the last `historyQuery` sent, for the busy retry.
+    last_cursor: Option<Value>,
 }
 
 pub(crate) fn route_history_reply(message: ReceivedServerMessage) -> Option<ReceivedServerMessage> {
@@ -188,7 +212,14 @@ impl qobject::HistoryController {
         self.poll();
     }
 
+    /// The page, its cursors and what the search said about it.
     fn clear_pages(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().search.clear_result();
+        self.as_mut().clear_view();
+        self.publish_search();
+    }
+
+    fn clear_view(mut self: Pin<&mut Self>) {
         let mut this = self.as_mut().rust_mut();
         this.cursor = None;
         this.older_cursor = None;
@@ -218,6 +249,9 @@ impl qobject::HistoryController {
         this.held_notice = None;
         this.generation = None;
         this.refresh_needed = false;
+        this.search.reset();
+        this.query_id = None;
+        self.as_mut().set_filter_available(false);
         self.as_mut().set_available(false);
         self.as_mut().set_busy(false);
         self.as_mut().set_status_json(QString::default());
@@ -248,6 +282,11 @@ impl qobject::HistoryController {
             let control = session.is_some()
                 && handles.as_ref().and_then(|h| h.history_control_session()) == session;
             self.as_mut().set_control_available(control);
+            // `filter` and `range` go only to a bridge that advertised them.
+            let filter = session.is_some()
+                && handles.as_ref().and_then(|h| h.history_filter_session()) == session;
+            self.as_mut().rust_mut().search.set_capable(filter);
+            self.as_mut().set_filter_available(filter);
             self.as_mut().set_status_json(QString::default());
             self.as_mut().set_notice(QString::default());
             self.as_mut().clear_pages();
@@ -277,8 +316,14 @@ impl qobject::HistoryController {
         self.send_op(wire, Op::Other)
     }
 
-    fn send_op(mut self: Pin<&mut Self>, mut wire: Value, op: Op) -> bool {
-        if !self.active || self.busy {
+    fn send_op(self: Pin<&mut Self>, wire: Value, op: Op) -> bool {
+        self.send_request(wire, op, false)
+    }
+
+    /// `supersede`: send even though a request is pending, which the new one
+    /// replaces (its reply, under another id, is then dropped).
+    fn send_request(mut self: Pin<&mut Self>, mut wire: Value, op: Op, supersede: bool) -> bool {
+        if !self.active || (self.busy && !supersede) {
             return false;
         }
         let Some((handles, session)) = crate::bridge_runtime::handles()
@@ -322,15 +367,41 @@ impl qobject::HistoryController {
         sent
     }
 
-    fn query(mut self: Pin<&mut Self>, cursor: Option<Value>) -> bool {
+    fn query(self: Pin<&mut Self>, cursor: Option<Value>) -> bool {
+        self.query_from(cursor, false)
+    }
+
+    /// A user action: a new scope, Older or Newer. Resets the search's
+    /// auto-continue budget; `supersede` replaces a query in flight.
+    fn query_from(mut self: Pin<&mut Self>, cursor: Option<Value>, supersede: bool) -> bool {
+        if !self.search.allowed(Instant::now()) {
+            self.set_notice(QString::from(TOO_SLOW_TEXT));
+            return false;
+        }
+        self.as_mut().rust_mut().search.begin_action();
+        let sent = self.as_mut().send_query(cursor.clone(), supersede);
+        if sent {
+            self.as_mut().rust_mut().cursor = cursor;
+        }
+        sent
+    }
+
+    /// One `historyQuery`, scoped by the search when the bridge allows it.
+    fn send_query(mut self: Pin<&mut Self>, cursor: Option<Value>, supersede: bool) -> bool {
         let mut request = json!({"action": "historyQuery", "limit": PAGE_SIZE});
         if let Some(cursor) = &cursor {
             request["cursor"] = cursor.clone();
         }
-        if self.as_mut().send(request) {
-            self.as_mut().rust_mut().cursor = cursor;
+        if self.as_mut().rust_mut().search.apply(&mut request) == Applied::Blocked {
+            self.publish_search();
+            return false;
+        }
+        if self.as_mut().send_request(request, Op::Other, supersede) {
+            let mut this = self.as_mut().rust_mut();
+            this.query_id = this.pending.as_ref().map(|(id, _)| id.clone());
+            this.last_cursor = cursor;
+            this.event_keys.clear();
             self.as_mut().set_evidence_json(QString::default());
-            self.as_mut().rust_mut().event_keys.clear();
             self.set_page_json(QString::default());
             return true;
         }
@@ -489,6 +560,8 @@ impl qobject::HistoryController {
         {
             return;
         }
+        let was_query =
+            self.query_id.as_deref() == self.pending.as_ref().map(|(id, _)| id.as_str());
         let op = std::mem::take(&mut self.as_mut().rust_mut().pending_op);
         self.as_mut().rust_mut().pending = None;
         self.as_mut().set_busy(false);
@@ -527,10 +600,19 @@ impl qobject::HistoryController {
                     && self.generation.is_some() =>
             {
                 let page = &reply["page"];
-                let keys = page["events"].as_array().into_iter().flatten().map(|event| json!({
-                    "generation": page["generation"], "tsMs": event["ts_ms"], "id": event["id"]
-                })).collect();
-                self.as_mut().rust_mut().event_keys = keys;
+                // A zero-match page of a scoped search is not shown: the bridge's
+                // own cursor (digest included) asks for the next one. If that
+                // cannot be sent, this page is shown as it is.
+                if was_query {
+                    let next = self.as_mut().rust_mut().search.on_page(page);
+                    if let Next::Continue(cursor) = next {
+                        if self.as_mut().send_query(Some(cursor), false) {
+                            return;
+                        }
+                    }
+                }
+                // Evidence names an event by its own row, never by `next_cursor`.
+                self.as_mut().rust_mut().event_keys = event_keys(page);
                 self.as_mut().rust_mut().older_cursor = page["next_cursor"]
                     .as_object()
                     .map(|_| page["next_cursor"].clone());
@@ -538,7 +620,8 @@ impl qobject::HistoryController {
                 let can_newer = !self.newer_cursors.is_empty();
                 self.as_mut().set_can_older(can_older);
                 self.as_mut().set_can_newer(can_newer);
-                self.set_page_json(QString::from(page.to_string()));
+                self.as_mut().set_page_json(QString::from(page.to_string()));
+                self.publish_search();
             }
             Some("evidence")
                 if self.generation.is_some()
@@ -579,7 +662,22 @@ impl qobject::HistoryController {
                 self.refresh();
             }
             outcome => {
-                self.as_mut().clear_pages();
+                // A scoped search's own refusals: a busy bridge is asked once
+                // more, the rest have their own words.
+                let scoped = match outcome {
+                    Some(outcome) if was_query => self
+                        .as_mut()
+                        .rust_mut()
+                        .search
+                        .on_failure(outcome, Instant::now()),
+                    _ => Failure::AsToday,
+                };
+                if let Failure::Retry(delay) = scoped {
+                    self.after_retry(delay);
+                    return;
+                }
+                self.as_mut().clear_view();
+                self.as_mut().publish_search();
                 let held = self.as_mut().rust_mut().held_notice.take();
                 let notice = match outcome {
                     Some("retentionNeedsEviction") => "Shortening retention needs the bridge to evict old history safely, which it cannot do yet. Retention was not changed.",
@@ -588,6 +686,10 @@ impl qobject::HistoryController {
                     Some("outcomeUnknown" | "incomplete" | "dataLeft" | "rollbackFailed") => "The bridge could not confirm complete removal. Refresh to inspect the current state.",
                     Some("off") => "History recording is off.",
                     _ => "The bridge could not complete the history request.",
+                };
+                let notice = match scoped {
+                    Failure::Notice(text) => text,
+                    _ => notice,
                 };
                 // A failed status check must not hide what the change did.
                 self.set_notice(QString::from(match held {
@@ -598,6 +700,8 @@ impl qobject::HistoryController {
         }
     }
 }
+
+mod search;
 
 #[cfg(test)]
 #[path = "history_controller/tests.rs"]

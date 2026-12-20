@@ -65,6 +65,9 @@ struct ConnectionState {
     history: bool,
     /// `bridge_capabilities::HISTORY_CONTROL_V1`: preview, clear, delete.
     history_control: bool,
+    /// `bridge_capabilities::HISTORY_FILTER_V1`: `historyQuery` may carry a
+    /// `filter` and a `range`, and pages carry a scan frontier.
+    history_filter: bool,
     /// `bridge_capabilities::THREAT_FEEDS_V1`.
     threat_feeds: bool,
     /// `bridge_capabilities::THREAT_FEEDS_CONSENT_V2`: the enable request may
@@ -112,6 +115,13 @@ impl BridgeHandles {
     pub fn history_control_session(&self) -> Option<u64> {
         let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
         (state.connected && state.history_control).then_some(state.connection_id)
+    }
+
+    /// The live history session only when its bridge advertised
+    /// `historyFilterV1`: only then may a query carry a filter or range.
+    pub fn history_filter_session(&self) -> Option<u64> {
+        let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
+        (state.connected && state.history && state.history_filter).then_some(state.connection_id)
     }
 
     /// The live session only when its bridge advertised `threatFeedsV1`.
@@ -489,6 +499,8 @@ async fn connect_and_relay(
         state.history = advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_V1);
         state.history_control =
             advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_CONTROL_V1);
+        state.history_filter =
+            advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_FILTER_V1);
         state.threat_feeds = advertised(snitchwatch_bridge::bridge_capabilities::THREAT_FEEDS_V1);
         state.threat_feeds_consent_v2 =
             advertised(snitchwatch_bridge::bridge_capabilities::THREAT_FEEDS_CONSENT_V2);
@@ -609,6 +621,7 @@ fn mark_connected_with(
     state.analysis_export = false;
     state.history = false;
     state.history_control = false;
+    state.history_filter = false;
     state.threat_feeds = false;
     state.threat_feeds_consent_v2 = false;
     state.daemon_policy = Default::default();
@@ -666,6 +679,7 @@ fn disconnect_and_discard(
         state.analysis_export = false;
         state.history = false;
         state.history_control = false;
+        state.history_filter = false;
         state.threat_feeds = false;
         state.threat_feeds_consent_v2 = false;
         state.threat_feeds_consent_v2 = false;

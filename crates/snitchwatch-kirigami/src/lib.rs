@@ -44,6 +44,7 @@ pub(crate) mod history_clear;
 pub mod history_controller;
 pub mod history_filter;
 pub mod history_range;
+pub mod history_search;
 pub(crate) mod host_firewall;
 pub(crate) mod inline_deny;
 pub mod insight;
