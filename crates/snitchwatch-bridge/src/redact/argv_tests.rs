@@ -21,8 +21,14 @@ fn out(argv: &[&str]) -> Vec<String> {
     run(argv).args
 }
 
+thread_local! {
+    /// (rows that must hide, rows that must survive) seen by this thread.
+    static COVERAGE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// Every row must hide the canary and keep the argument count.
 fn must_hide(rows: &[&[&str]]) {
+    COVERAGE.with(|c| c.set((c.get().0 + rows.len(), c.get().1)));
     let bad: Vec<String> = rows
         .iter()
         .filter_map(|argv| {
@@ -37,6 +43,7 @@ fn must_hide(rows: &[&[&str]]) {
 
 /// Every row must come out unchanged.
 fn must_survive(rows: &[&[&str]]) {
+    COVERAGE.with(|c| c.set((c.get().0, c.get().1 + rows.len())));
     let bad: Vec<String> = rows
         .iter()
         .filter_map(|argv| {
@@ -574,4 +581,46 @@ fn work_is_bounded_by_the_step_counter() {
         (r.args.len(), r.args_omitted),
         (MAX_ARGS, 100_000 - MAX_ARGS)
     );
+}
+
+#[test]
+fn deep_but_legitimate_nesting_stays_well_under_the_budget() {
+    // Five wrappers, two nested shell strings and a rescanned element: deep, but
+    // under every cap, so the fail-closed path is not the normal one.
+    let inner = "ionice -c3 mysql -pS3cret 'a b'";
+    let level1 = format!("sh -c {}", sh_quote(inner));
+    let level2 = format!("bash -c \"{}\"", level1.replace('"', "\\\""));
+    let argv: Vec<String> = ["sudo", "nice", "timeout", "5", "env", "sh", "-c", &level2]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (r, steps) = try_redact_argv(&argv, HOME).expect("within budget");
+    assert!(!r.args.join(" ").contains(CANARY));
+    let examined: usize = argv.iter().map(String::len).sum::<usize>() + argv.len();
+    let limit = STEP_LIMIT_BASE + STEP_LIMIT_PER_BYTE * examined;
+    assert!(steps * 2 < limit, "{steps} steps of {limit}");
+}
+
+#[test]
+fn corpus_coverage_count() {
+    // Run the table tests on this thread and count their rows.
+    wrappers_reach_the_program_row();
+    unlisted_programs_shapes_reach_the_row();
+    shell_strings_with_full_option_parsing();
+    nested_shells_and_wrappers();
+    separators_each_with_a_secret_in_the_second_command();
+    separated_values_and_names();
+    bodies_lists_and_token_shapes();
+    header_rule_is_scoped_across_argv_words();
+    generic_dash_p_and_other_uncovered_shapes_survive();
+    every_row_fallback_needs_no_table_word_and_no_program();
+    real_nesting_never_leaks_a_table_secret();
+    control_whitespace_runs_become_one_space();
+    a_stray_quote_in_one_element_does_not_swallow_the_others();
+    let (hidden, survive) = COVERAGE.with(|c| c.get());
+    eprintln!(
+        "redact_argv corpus: {hidden} hidden / {survive} survive / {} known misses",
+        KNOWN_MISSES.len()
+    );
+    assert!(hidden >= 150 && survive >= 25, "{hidden} / {survive}");
 }

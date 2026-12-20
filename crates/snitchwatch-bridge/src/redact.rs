@@ -13,8 +13,8 @@
 //! and rendered once, so the quote-aware split and the plain split (issue #485,
 //! M2) can both report and the union is hidden.
 
-pub mod bounds;
 mod argv;
+pub mod bounds;
 mod brackets;
 mod command;
 pub mod depth;
