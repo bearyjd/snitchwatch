@@ -100,8 +100,9 @@ See the [changelog](CHANGELOG.md) for published release history.
   [Private capture #512](https://github.com/bearyjd/snitchwatch/pull/512) ·
   [Process inspector #516](https://github.com/bearyjd/snitchwatch/pull/516)
 - **Support bundle** on Status previews a bounded, redacted diagnostic
-  snapshot and saves it locally through `supportBundleV1`. Optional GUI and
-  crash logs start unchecked. The bundle omits connection records, captured
+  snapshot and saves it locally. The bridge section uses `supportBundleV1`.
+  The GUI section can also be saved on its own. Optional GUI and crash
+  logs start unchecked. The bundle omits connection records, captured
   process details and daemon logs.
   [Bridge snapshot #511](https://github.com/bearyjd/snitchwatch/pull/511) ·
   [Preview and save #513](https://github.com/bearyjd/snitchwatch/pull/513)

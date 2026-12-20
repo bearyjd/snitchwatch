@@ -200,8 +200,8 @@ analysis export. The bridge offers it only with a persistent state folder.
   the audit, and a profile tied to a place can reveal when the computer was there even without
   network names. Turning recording off erases saved names when possible and reports failures.
   Clear also reports when saved history could not be cleared.
-- An activation’s rule summary records installed, refused and pending counts after the rules
-  settle or after 30 seconds. Pending summaries are retired when an activation is superseded
+- After activation, the audit counts rules installed, not installed and still pending when
+  installation settles or 30 seconds pass. Pending summaries are retired when an activation is superseded
   or its history is cleared.
   [#515](https://github.com/bearyjd/snitchwatch/pull/515)
 
@@ -224,7 +224,8 @@ analysis export. The bridge offers it only with a persistent state folder.
   [Correlation #490](https://github.com/bearyjd/snitchwatch/pull/490) ·
   [Diagnostic log #507](https://github.com/bearyjd/snitchwatch/pull/507) ·
   [GUI measurements #505](https://github.com/bearyjd/snitchwatch/pull/505)
-- Status can preview and save a redacted support bundle locally through `supportBundleV1`.
+- Status can preview and save a redacted support bundle locally. The bridge section uses
+  `supportBundleV1`. If it is unavailable, you can still save the GUI section.
   Optional crash and GUI log excerpts start unchecked. The bundle excludes connection records,
   captured process details and daemon logs.
   [Bridge snapshot #511](https://github.com/bearyjd/snitchwatch/pull/511) ·
