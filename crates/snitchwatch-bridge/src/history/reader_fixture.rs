@@ -4,7 +4,10 @@
 use super::caps::ProcessPath;
 use super::ledger::{record_gap, Gap, GapCause, LedgerLimits};
 use super::lifecycle::Generation;
-use super::reader::{read_page, Context, Cursor, End, Limits, Outcome, Page, Request};
+use super::reader::{
+    read_page, read_page_scoped, Context, Cursor, End, Limits, Outcome, Page, Request, Scoped,
+};
+use super::reader_filter::Scope;
 use super::reader_registry::CancelToken;
 use super::record::{insert_event, Action, AnsweredBy, EventRecord};
 use super::retention_support::{rig, Rig};
@@ -74,6 +77,11 @@ impl Fx {
         record_gap(self.conn(), &gap, &limits).unwrap();
     }
 
+    /// An uncertain gap, for a test that only needs the ledger to have rows.
+    pub fn uncertain_gap(&self, start: i64, end: i64) {
+        self.gap(start, end, GapCause::Uncertain, 1);
+    }
+
     pub fn session(&self, start: i64) {
         let limits = LedgerLimits::from_budget(self.rig.engine.budget());
         start_session(self.conn(), &limits, start, start).unwrap();
@@ -94,12 +102,38 @@ impl Fx {
         }
     }
 
+    /// A filtered or ranged read. The cursor carries the scope's digest, as
+    /// the wire's will; an unfiltered scope carries none.
+    pub fn read_scoped(&self, scope: &Scope, cursor: Option<Cursor>, limit: usize) -> Outcome {
+        let digest = (cursor.is_some() && !scope.is_unfiltered()).then(|| scope.digest());
+        let scoped = Scoped {
+            scope: scope.clone(),
+            cursor_digest: digest,
+        };
+        read_page_scoped(&Request { cursor, limit }, scoped, &self.ctx())
+    }
+
+    pub fn page_scoped(&self, scope: &Scope, cursor: Option<Cursor>, limit: usize) -> Page {
+        match self.read_scoped(scope, cursor, limit) {
+            Outcome::Page(page) => *page,
+            other => panic!("expected a page, got {other:?}"),
+        }
+    }
+
+    pub fn all_pages_scoped(&self, scope: &Scope, limit: usize) -> Vec<Page> {
+        self.pages_by(|cursor| self.page_scoped(scope, cursor, limit))
+    }
+
     /// Every page from the head to the end, newest first.
     pub fn all_pages(&self, limit: usize) -> Vec<Page> {
+        self.pages_by(|cursor| self.page(cursor, limit))
+    }
+
+    fn pages_by(&self, read: impl Fn(Option<Cursor>) -> Page) -> Vec<Page> {
         let mut pages = Vec::new();
         let mut cursor = None;
         loop {
-            let page = self.page(cursor, limit);
+            let page = read(cursor);
             if page.end == End::More {
                 assert!(
                     page.next_cursor.is_some() && page.next_cursor != cursor,

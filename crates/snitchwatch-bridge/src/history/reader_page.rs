@@ -10,8 +10,8 @@
 use super::gap_counts::{pair_flags, summarize_window};
 use super::ledger::{Gap, GapCause};
 use super::reader::{
-    Context, Cursor, End, EventView, GapView, Label, Limits, Page, Partial, Request, SessionView,
-    Standing, Unavail, UnavailKind,
+    Context, Cursor, End, EventView, GapView, Label, Limits, Page, Partial, Request, Scan,
+    SessionView, Standing, Unavail, UnavailKind,
 };
 use super::reader_size::{event_bytes, gap_bytes, segment_bytes, session_bytes, HEADER_BYTES};
 use super::reader_sql::Control;
@@ -34,6 +34,8 @@ pub(super) struct Loaded {
     /// The query ran out of time before the ledger was read: its rows are
     /// unknown, and the window is said to be unexplained.
     pub ledger_unknown: bool,
+    /// A filtered or ranged read: its frontier and what it examined.
+    pub scan: Option<Scan>,
 }
 
 /// Most spans of dropped rows a page's coverage is cut at (see
@@ -99,7 +101,16 @@ impl Loaded {
             watermark_ms: None,
             hi_ms,
             ledger_unknown: false,
+            scan: None,
         }
+    }
+
+    /// A filtered read whose frontier moved past `from`: a page worth keeping
+    /// even with no event and no ledger.
+    pub(super) fn scan_moved(&self, from: Option<Cursor>) -> bool {
+        self.scan
+            .as_ref()
+            .is_some_and(|s| s.frontier.is_some() && s.frontier != from.map(|c| (c.ts_ms, c.id)))
     }
 
     /// The widest window the loaded events allow: all the ledger worth
@@ -202,7 +213,7 @@ impl Loaded {
             bytes: 0,
             segments,
         };
-        c.bytes = c.bytes_with(&self.events[..n]);
+        c.bytes = c.bytes_with(&self.events[..n]) + self.scan.as_ref().map_or(0, |s| s.bytes);
         c
     }
 }
@@ -326,7 +337,23 @@ fn session_views(sessions: &[Session], live: Option<i64>) -> Vec<SessionView> {
         .collect()
 }
 
-fn cursor_after(events: &[EventView], generation: u64, request: &Request) -> Option<Cursor> {
+/// Where the next page starts. A filtered page's is its scan frontier, which
+/// can lie past its last event; a page trimmed to fit (`kept < full`) goes
+/// back to its last kept event, because the rows after it were not delivered.
+fn cursor_after(
+    loaded: &Loaded,
+    generation: u64,
+    request: &Request,
+    trimmed: bool,
+) -> Option<Cursor> {
+    let events = &loaded.events;
+    if let (false, Some((ts_ms, id))) = (trimmed, loaded.scan.as_ref().and_then(|s| s.frontier)) {
+        return Some(Cursor {
+            generation,
+            ts_ms,
+            id,
+        });
+    }
     match events.last() {
         Some(e) => Some(Cursor {
             generation,
@@ -369,13 +396,21 @@ pub(super) fn assemble(
         .or(shrunk.then_some(Partial::Bytes))
         .or(loaded.partial);
     let more = loaded.more || shrunk;
-    let end = end_state(more, evicted);
+    let end = match &loaded.scan {
+        Some(scan) if !more && scan.range_reached => End::RangeStart,
+        _ => end_state(more, evicted),
+    };
+    let next_cursor = more
+        .then(|| cursor_after(&loaded, generation, request, shrunk))
+        .flatten();
+    let scan = loaded
+        .scan
+        .take()
+        .map(|s| s.into_view(shrunk.then(|| loaded.events.last()).flatten()));
     Ok(Page {
         generation,
         at_head: request.cursor.is_none(),
-        next_cursor: more
-            .then(|| cursor_after(&loaded.events, generation, request))
-            .flatten(),
+        next_cursor,
         summary: summarize_window(&window_rows, c.lo_ms, loaded.hi_ms).into(),
         gaps: c.gap_views,
         sessions: c.session_views,
@@ -388,6 +423,7 @@ pub(super) fn assemble(
         partial,
         end,
         bytes: c.bytes,
+        scan,
     })
 }
 

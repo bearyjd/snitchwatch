@@ -12,7 +12,7 @@
 
 use rusqlite::types::ToSqlOutput;
 use rusqlite::ToSql;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::caps;
@@ -32,25 +32,32 @@ const AHEAD_MS: i64 = 86_400_000;
 
 /// What a request may filter on (OD8: these seven fields only). The names are
 /// the wire's; unknown ones are refused.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Filter {
+pub struct Filter {
     /// Case-insensitive (ASCII) substring of the process path.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub apps: Option<Vec<String>>,
     /// Case-insensitive (ASCII) substring of the host **or** the IP.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hosts: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ports: Option<Vec<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub answered_by: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protocols: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub rules: Option<Vec<String>>,
 }
 
 /// `from_ms` inclusive, `to_ms` exclusive (OD5). The names follow the analysis
 /// export's `TimeWindow`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Range {
+pub struct Range {
     pub from_ms: i64,
     pub to_ms: i64,
 }
@@ -259,6 +266,12 @@ impl Scope {
 
     pub fn range(&self) -> Option<Range> {
         self.range
+    }
+
+    /// The normalised filter, for the page to echo; `None` when no field is
+    /// present.
+    pub fn echo(&self) -> Option<Filter> {
+        (self.filter != Filter::default()).then(|| self.filter.clone())
     }
 
     /// No field and no range: the request is the unfiltered one.

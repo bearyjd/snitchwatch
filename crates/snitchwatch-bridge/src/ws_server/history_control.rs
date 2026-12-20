@@ -544,6 +544,7 @@ fn read_failure(outcome: reader::Outcome) -> HistoryOutcome {
         Outcome::StaleGeneration => HistoryOutcome::StaleGeneration,
         Outcome::Superseded => HistoryOutcome::Superseded,
         Outcome::Cancelled => HistoryOutcome::Cancelled,
+        Outcome::InvalidRequest => HistoryOutcome::InvalidRequest,
         Outcome::Unavailable(unavailable) => match unavailable.kind {
             UnavailKind::Off => HistoryOutcome::Off,
             UnavailKind::TooExpensive => HistoryOutcome::TooExpensive,
