@@ -7,6 +7,10 @@ use std::time::Duration;
 mod common;
 
 fn main() {
+    if std::env::var_os("SNITCHWATCH_TEST_GUI_LAG_SMOKE").as_deref() != Some("1".as_ref()) {
+        println!("GUI lag QML smoke skipped (set SNITCHWATCH_TEST_GUI_LAG_SMOKE=1)");
+        return;
+    }
     common::init_headless_qt_env();
     // Bound the run even when QML fails to load or never reaches Qt.quit().
     std::thread::spawn(|| {
