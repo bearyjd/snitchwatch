@@ -26,6 +26,12 @@ pub(super) fn digest(key: &hmac::Key, domain: &[u8], parts: &[&[u8]]) -> Digest 
     digest
 }
 
+pub(crate) fn bundle_profile_label(key: &hmac::Key, id: &str) -> Result<String, ExportError> {
+    let mut redactor = Redactor::new(key);
+    let identity = redactor.register(b'p', digest(key, b"bundle-profile", &[id.as_bytes()]))?;
+    Ok(identity.reference.replacen('-', ":", 1))
+}
+
 pub(super) struct RedactedIdentity {
     pub digest: Digest,
     pub reference: String,

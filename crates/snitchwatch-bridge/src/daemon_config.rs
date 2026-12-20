@@ -37,6 +37,7 @@ pub struct DaemonConfigView {
     pub max_events: Option<u32>,
     /// `Rules.EnableChecksums`.
     pub checksums_enabled: Option<bool>,
+    pub monitor: Option<crate::support_bundle::section::Monitor>,
 }
 
 impl DaemonConfigView {
@@ -56,6 +57,12 @@ impl DaemonConfigView {
                 .and_then(|stats| stats.maxevents)
                 .and_then(|n| u32::try_from(n).ok()),
             checksums_enabled: config.rules.and_then(|rules| rules.enablechecksums),
+            monitor: match config.procmonitormethod.as_deref() {
+                Some("ebpf") => Some(crate::support_bundle::section::Monitor::Ebpf),
+                Some("proc") => Some(crate::support_bundle::section::Monitor::Proc),
+                Some("audit") => Some(crate::support_bundle::section::Monitor::Audit),
+                _ => None,
+            },
         }
     }
 
@@ -148,7 +155,7 @@ mod go {
         firewall: Option<String>,
         pub(super) defaultaction: Option<String>,
         defaultduration: Option<String>,
-        procmonitormethod: Option<String>,
+        pub(super) procmonitormethod: Option<String>,
         fwoptions: Option<GoFwOptions>,
         audit: Option<GoAudit>,
         ebpf: Option<GoEbpf>,
@@ -287,6 +294,7 @@ mod tests {
                 default_action: Some("allow".into()),
                 max_events: Some(250),
                 checksums_enabled: Some(false),
+                monitor: Some(crate::support_bundle::section::Monitor::Ebpf),
             }
         );
         let packaged = DaemonConfigView::parse(PACKAGED);

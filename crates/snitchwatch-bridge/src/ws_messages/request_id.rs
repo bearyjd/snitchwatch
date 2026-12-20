@@ -22,6 +22,7 @@ impl ClientMessage {
 
     fn name_and_request_id(&self) -> (&'static str, Option<&str>) {
         match self {
+            Self::SupportBundle { request_id, .. } => ("supportBundle", Some(request_id.as_str())),
             Self::ProfileAudit { request_id, .. } => ("profileAudit", Some(request_id.as_str())),
             Self::ProfileAuditClear { request_id, .. } => {
                 ("profileAuditClear", Some(request_id.as_str()))

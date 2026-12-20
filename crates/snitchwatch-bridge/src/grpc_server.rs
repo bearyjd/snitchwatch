@@ -334,6 +334,13 @@ impl Ui for UiService {
         // is only one of several signals the bridge treats as a heartbeat.
         self.liveness.touch();
 
+        let version = req.stats.as_ref().and_then(|stats| {
+            crate::daemon_config::DaemonVersion::parse(&stats.daemon_version)
+        });
+        if self.commands.observe_ping(peer, version, req.stats.as_ref().map(Into::into), true) {
+            self.daemon_version_changed.send_modify(|generation| *generation += 1);
+        }
+
         // The daemon's periodic Ping carries `Statistics.events`: recent
         // connections it matched (and decided) against a *pre-existing*
         // rule, entirely without going through the interactive `AskRule`
@@ -344,15 +351,6 @@ impl Ui for UiService {
         // diagnostics cover every connection, not just the ones the user was
         // prompted for.
         if let Some(stats) = req.stats {
-            // The only place the daemon reports its own version (Subscribe's
-            // is the kernel's): a readable one replaces the stored one, and
-            // a change asks for every rule to be checked again. Only the
-            // peer holding the current Notifications stream may set it.
-            let version = crate::daemon_config::DaemonVersion::parse(&stats.daemon_version);
-            if self.commands.observe_daemon_version(peer, version) {
-                self.daemon_version_changed
-                    .send_modify(|generation| *generation += 1);
-            }
             self.prompt_slot.observe(
                 stats.rule_misses,
                 stats.uptime,

@@ -32,6 +32,10 @@ impl ClientPresence {
         SessionLease(self.clone())
     }
 
+    pub(crate) fn session_count(&self) -> usize {
+        self.state.lock().unwrap().clients
+    }
+
     /// Changes each time the last authenticated session ends. Subscribe
     /// before spawning a watcher so no loss slips past an unpolled task.
     pub fn session_losses(&self) -> watch::Receiver<u64> {

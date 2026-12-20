@@ -9,6 +9,14 @@ use super::ServerMessage;
 
 const MAX_PROFILE_AUDIT_IN_FLIGHT: usize = 4;
 
+pub(crate) struct BundleSlot(Arc<AtomicUsize>);
+
+impl Drop for BundleSlot {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+}
+
 pub(crate) struct ProfileAuditSlot(Arc<AtomicUsize>);
 
 impl Drop for ProfileAuditSlot {
@@ -26,6 +34,7 @@ pub struct ReplyTo {
     tx: tokio::sync::mpsc::Sender<ServerMessage>,
     stalled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     audit_in_flight: Arc<AtomicUsize>,
+    bundle_in_flight: Arc<AtomicUsize>,
 }
 
 impl ReplyTo {
@@ -35,6 +44,7 @@ impl ReplyTo {
             tx,
             stalled: std::sync::Arc::default(),
             audit_in_flight: Arc::default(),
+            bundle_in_flight: Arc::default(),
         }
     }
 
@@ -69,6 +79,11 @@ impl ReplyTo {
             })
             .ok()?;
         Some(ProfileAuditSlot(self.audit_in_flight.clone()))
+    }
+
+    pub(crate) fn try_bundle_slot(&self) -> Option<BundleSlot> {
+        self.bundle_in_flight.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).ok()?;
+        Some(BundleSlot(self.bundle_in_flight.clone()))
     }
 
     /// Whether the connection was found not reading its answers.

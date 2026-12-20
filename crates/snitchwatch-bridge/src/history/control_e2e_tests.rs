@@ -102,3 +102,29 @@ fn clear_with_prompts_pending_discards_them_and_records_the_next() {
         0
     );
 }
+
+#[test]
+fn support_bundle_gap_count_uses_reader_admission_and_one_day_overlap() {
+    let rig = gate_rig(Limits::default());
+    let db = Db::open(rig.location.db_path()).unwrap();
+    let now = super::control_wire::now_ms();
+    for (start, end) in [
+        (now - 86_400_001, now - 86_400_001),
+        (now - 90_000_000, now - 2000),
+        (now - 1000, now),
+        (now + 60_000, now + 61_000),
+    ] {
+        db.execute(
+            "INSERT INTO gaps (start_ms, end_ms, start_exact, cause, count) VALUES (?1, ?2, 1, 'disabled', 3)",
+            [start, end],
+        ).unwrap();
+    }
+    assert_eq!(rig.gate.support_gap_count(), Some(2));
+    let readers = rig.gate.readers();
+    let held: Vec<_> = std::iter::from_fn(|| readers.try_acquire().ok()).collect();
+    assert!(!held.is_empty());
+    assert_eq!(rig.gate.support_gap_count(), None);
+    drop(held);
+    rig.gate.disable().unwrap();
+    assert_eq!(rig.gate.support_gap_count(), None);
+}

@@ -294,17 +294,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
     // handshake. The daemon's policy follows it (`DAEMON_POLICY_V1`):
     // subscribed first, so a version change after this read is re-sent.
     let history_client = history_control.and_then(history_control::Service::connect);
-    let mut capabilities = crate::bridge_capabilities::advertised();
-    if history_client.is_some() {
-        capabilities.push(crate::bridge_capabilities::HISTORY_CONTROL_V1.to_owned());
-        capabilities.push(crate::bridge_capabilities::HISTORY_V1.to_owned());
-        capabilities.push(crate::bridge_capabilities::HISTORY_FILTER_V1.to_owned());
-        capabilities.push(crate::bridge_capabilities::HISTORY_SCOPED_DELETE_V1.to_owned());
-    }
-    if threat_feeds.is_some() {
-        capabilities.push(crate::bridge_capabilities::THREAT_FEEDS_V1.to_owned());
-        capabilities.push(crate::bridge_capabilities::THREAT_FEEDS_CONSENT_V2.to_owned());
-    }
+    let capabilities = crate::bridge_capabilities::for_services(history_client.is_some(), threat_feeds.is_some());
     let authenticated = ServerMessage::Authenticated { capabilities };
     if !send_frame(
         &mut sender,
@@ -591,6 +581,7 @@ async fn forward_outbound<S>(
                 received = broadcast_rx.recv() => match received {
                     Ok(ServerMessage::CuratedBroadOptInPrepared { .. }
                         | ServerMessage::CuratedDefaultsRequestResult { .. }
+                        | ServerMessage::SupportBundle { .. }
                         | ServerMessage::CacheSummaryExport { .. }
                         | ServerMessage::CacheSummaryExportRefused { .. }
                         | ServerMessage::HistoryInvalidated { .. }
@@ -739,6 +730,7 @@ fn stamp_reply(
         | ClientMessage::CreateProfile { reply, .. }
         | ClientMessage::UpdateProfile { reply, .. }
         | ClientMessage::RequestBlocklistEntries { reply, .. }
+        | ClientMessage::SupportBundle { reply, .. }
         | ClientMessage::ProfileAudit { reply, .. }
         | ClientMessage::ProfileAuditClear { reply, .. }
         | ClientMessage::ProfileAuditNetworks { reply, .. } => *reply = Some(reply_to.clone()),
@@ -775,7 +767,8 @@ fn stamp_intent(
 fn stamp_sender(message: ClientMessage, generation: u64, peer_uid: Option<u32>) -> ClientMessage {
     let mut message = message;
     match &mut message {
-        ClientMessage::ProfileAuditClear { sender_uid, .. }
+        ClientMessage::SupportBundle { sender_uid, .. }
+        | ClientMessage::ProfileAuditClear { sender_uid, .. }
         | ClientMessage::ProfileAuditNetworks { sender_uid, .. } => *sender_uid = peer_uid,
         _ => {}
     }

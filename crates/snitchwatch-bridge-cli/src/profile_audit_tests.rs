@@ -49,9 +49,12 @@ async fn stalled_profile_audit_does_not_hold_up_a_verdict() {
         None,
         options,
         ANSWER_TIMEOUT,
-        Gates {
-            in_write: Some(write_gate.share()),
-            ..Gates::default()
+        TestGates {
+            audit: Gates {
+                in_write: Some(write_gate.share()),
+                ..Gates::default()
+            },
+            ..TestGates::default()
         },
     )
     .await

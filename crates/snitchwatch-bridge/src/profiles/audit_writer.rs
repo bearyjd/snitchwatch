@@ -139,10 +139,13 @@ enum Command {
     },
 }
 
-struct ReadRequest {
-    before_seq: Option<u64>,
-    limit: usize,
-    reply: oneshot::Sender<PageReply>,
+enum ReadRequest {
+    Page {
+        before_seq: Option<u64>,
+        limit: usize,
+        reply: oneshot::Sender<PageReply>,
+    },
+    SupportSummary(oneshot::Sender<crate::support_bundle::section::AuditSummary>),
 }
 
 /// The producer side of the writer. Cheap to clone.
@@ -287,11 +290,18 @@ impl AuditHandle {
     ) -> Result<Pending<PageReply>, Refused> {
         let permit = self.reads.try_reserve().map_err(refused)?;
         let (reply, rx) = oneshot::channel();
-        permit.send(ReadRequest {
+        permit.send(ReadRequest::Page {
             before_seq,
             limit,
             reply,
         });
+        Ok(Pending::One(rx))
+    }
+
+    pub(crate) fn support_summary(&self) -> Result<Pending<crate::support_bundle::section::AuditSummary>, Refused> {
+        let permit = self.reads.try_reserve().map_err(refused)?;
+        let (reply, rx) = oneshot::channel();
+        permit.send(ReadRequest::SupportSummary(reply));
         Ok(Pending::One(rx))
     }
 
@@ -691,13 +701,29 @@ impl Writer {
     }
 
     fn serve(&self, request: ReadRequest) {
-        let page = self.store.ring().page(request.before_seq, request.limit);
-        let _ = request.reply.send(PageReply {
-            page,
-            persistent: self.store.persistent(),
-            reason: self.store.reason(),
-            dropped_since_load: self.shared.dropped_since_load.load(Ordering::SeqCst),
-        });
+        match request {
+            ReadRequest::Page { before_seq, limit, reply } => {
+                let page = self.store.ring().page(before_seq, limit);
+                let _ = reply.send(PageReply {
+                    page,
+                    persistent: self.store.persistent(),
+                    reason: self.store.reason(),
+                    dropped_since_load: self.shared.dropped_since_load.load(Ordering::SeqCst),
+                });
+            }
+            ReadRequest::SupportSummary(reply) => {
+                let now = self.now();
+                let from = now.saturating_sub(86_400_000);
+                let transitions_24h = self.store.ring().records().iter().filter(|record| {
+                    (from..=now).contains(&record.at_ms)
+                        && matches!(record.kind, super::audit::Kind::Activated | super::audit::Kind::Deactivated)
+                }).count() as u64;
+                let _ = reply.send(crate::support_bundle::section::AuditSummary {
+                    persistent: self.store.persistent(),
+                    transitions_24h,
+                });
+            }
+        }
     }
 
     /// Reads what the handles queued before the last one went away, then
