@@ -68,6 +68,8 @@ mod reader_frontier_prop_tests;
 #[cfg(test)]
 mod reader_frontier_tests;
 #[cfg(test)]
+mod reader_ledger_scope_tests;
+#[cfg(test)]
 mod reader_limits_tests;
 #[cfg(test)]
 mod reader_loss_tests;
@@ -77,6 +79,8 @@ mod reader_open_tests;
 mod reader_page;
 #[cfg(test)]
 mod reader_paging_tests;
+#[cfg(test)]
+mod reader_predicate_cost_tests;
 #[cfg(test)]
 mod reader_progress_tests;
 pub mod reader_registry;

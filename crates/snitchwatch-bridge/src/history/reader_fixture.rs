@@ -10,7 +10,7 @@ use super::reader::{
 use super::reader_filter::Scope;
 use super::reader_registry::CancelToken;
 use super::record::{insert_event, Action, AnsweredBy, EventRecord};
-use super::retention_support::{rig, Rig};
+use super::retention_support::{rig, rig_with, Rig};
 use super::session::{start_session, SessionEnd};
 
 pub(super) const NOW_MS: i64 = 1_000_000_000;
@@ -28,7 +28,16 @@ pub(super) struct Fx {
 
 impl Fx {
     pub fn new() -> Self {
-        let rig = rig();
+        Self::on(rig())
+    }
+
+    /// A store with a `total`-byte budget (the default is 16 MiB; the
+    /// production default is 64 MiB), for rows too big for the small one.
+    pub fn with_budget(total: u64) -> Self {
+        Self::on(rig_with(total))
+    }
+
+    fn on(rig: Rig) -> Self {
         Self {
             db: rig.location.db_path(),
             rig,
@@ -80,6 +89,17 @@ impl Fx {
     /// An uncertain gap, for a test that only needs the ledger to have rows.
     pub fn uncertain_gap(&self, start: i64, end: i64) {
         self.gap(start, end, GapCause::Uncertain, 1);
+    }
+
+    /// Upstream loss of at least `count` items between `start` and `end`.
+    pub fn lost(&self, start: i64, end: i64, count: u64) {
+        self.gap(start, end, GapCause::UpstreamLoss, count);
+    }
+
+    /// A recording session that began at `start` and is still running.
+    pub fn recording_since(&mut self, start: i64) {
+        self.session(start);
+        self.live_session_start_ms = Some(start);
     }
 
     pub fn session(&self, start: i64) {
