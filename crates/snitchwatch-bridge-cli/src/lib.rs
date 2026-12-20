@@ -382,16 +382,6 @@ where
             rules: ui_service_inner.rules_handle(),
         },
     )?;
-    let mut profile_tasks = profiles_mgr
-        .clone()
-        .spawn_enforcer(vec![profile_rules_synced, profile_version_changed]);
-
-    // Network-driven auto-activation. `connect_watcher` degrades to a no-op
-    // watcher (manual-activation-only) if NetworkManager/D-Bus isn't
-    // reachable — never fails `run`, never panics.
-    let network_watcher = network_watcher::connect_watcher().await;
-    profile_tasks.push(profiles_mgr.clone().spawn_auto_switch(network_watcher));
-
     // --- WebSocket server ---------------------------------------------------
     // Generate a fresh handshake token and write it to a file alongside the
     // socket (see `snitchwatch_bridge::auth` for why this is a file, not an
@@ -436,8 +426,10 @@ where
             .await
             .context("failed to bind WebSocket unix socket")?,
     };
-    // Spawned after the last fallible step, so a failed start leaves no
-    // blocklist worker or refresh loop running.
+    // NetworkManager/D-Bus failure leaves manual activation available.
+    let network_watcher = network_watcher::connect_watcher().await;
+    // Attach the audit writer and record startup before any profile task or
+    // GUI can change the restored active profile.
     let audit_clock = snitchwatch_bridge::profiles::audit_writer::system_clock();
     let audit_store = match audit_storage {
         storage::Storage::Persistent(dir) => snitchwatch_bridge::profiles::audit::AuditStore::load(
@@ -452,9 +444,14 @@ where
     #[cfg(test)]
     let (audit_writer, audit_task) =
         snitchwatch_bridge::profiles::audit_writer::spawn_with_gates(audit_store, audit_clock, audit_gates);
+    profiles_mgr.attach_audit(audit_writer.clone()).await;
+    let mut profile_tasks = profiles_mgr
+        .clone()
+        .spawn_enforcer(vec![profile_rules_synced, profile_version_changed]);
+    profile_tasks.push(profiles_mgr.clone().spawn_auto_switch(network_watcher));
     profile_tasks.push(audit_task);
     let profile_audit =
-        snitchwatch_bridge::profiles::audit_router::ProfileAuditRouter::new(audit_writer);
+        snitchwatch_bridge::profiles::audit_router::ProfileAuditRouter::new(audit_writer, profiles_mgr.clone());
     let blocklist_tasks = BlocklistTasks::spawn(
         blocklists_mgr.clone(),
         broadcast_tx.clone(),

@@ -5,17 +5,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::audit::{MAX_AGE_DAYS, MAX_RECORDS};
-use super::audit_writer::{AuditHandle, NetworksAnswer, Pending, Refused};
+use super::audit_writer::{AuditHandle, ClearAnswer, NetworksAnswer, PageReply, Pending, Refused};
+use super::ProfilesManager;
 use crate::ws_messages::{
     ClientMessage, ProfileAuditConsent, ProfileAuditOutcome as Outcome, ServerMessage,
     PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID,
 };
 use crate::Corr;
+use tokio::time::{timeout_at, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct ProfileAuditRouter {
     writer: AuditHandle,
+    profiles: Arc<ProfilesManager>,
     mutating_uids: Arc<Mutex<HashSet<Option<u32>>>>,
 }
 
@@ -36,10 +39,17 @@ enum Command {
     Networks(Option<u32>, bool),
 }
 
+enum Submitted {
+    Read(Pending<PageReply>),
+    Clear(Pending<ClearAnswer>),
+    Networks(Pending<NetworksAnswer>),
+}
+
 impl ProfileAuditRouter {
-    pub fn new(writer: AuditHandle) -> Self {
+    pub fn new(writer: AuditHandle, profiles: Arc<ProfilesManager>) -> Self {
         Self {
             writer,
+            profiles,
             mutating_uids: Arc::default(),
         }
     }
@@ -95,18 +105,31 @@ impl ProfileAuditRouter {
             _ => None,
         };
         let writer = self.writer.clone();
+        let profiles = self.profiles.clone();
         let corr = corr.clone();
+        let deadline = Instant::now() + TIMEOUT;
         tokio::spawn(async move {
-            let work = command.run(&writer);
+            let submitted = command.submit(&writer, &profiles, deadline).await;
+            let queued = submitted.is_ok();
+            let work = async {
+                match submitted {
+                    Ok(submitted) => submitted.answer().await,
+                    Err(Refused::Gone) => Outcome::Unavailable,
+                    Err(Refused::Busy) => Outcome::Busy,
+                }
+            };
             tokio::pin!(work);
-            let (outcome, queued_mutation) =
-                match tokio::time::timeout(TIMEOUT, work.as_mut()).await {
-                    Ok(outcome) => {
-                        drop(mutation);
-                        (outcome, None)
-                    }
-                    Err(_) => (Outcome::Unavailable, mutation),
-                };
+            let (outcome, queued_mutation) = match timeout_at(deadline, work.as_mut()).await {
+                Ok(outcome) => {
+                    drop(mutation);
+                    (outcome, None)
+                }
+                Err(_) if queued => (Outcome::Unavailable, mutation),
+                Err(_) => {
+                    drop(mutation);
+                    (Outcome::Unavailable, None)
+                }
+            };
             tracing::debug!(corr = %corr, conn = corr.conn(), action, "completed profile audit request");
             drop(in_flight);
             permit.send(ServerMessage::ProfileAudit {
@@ -124,57 +147,58 @@ impl ProfileAuditRouter {
 }
 
 impl Command {
-    async fn run(self, writer: &AuditHandle) -> Outcome {
+    async fn submit(
+        self,
+        writer: &AuditHandle,
+        profiles: &ProfilesManager,
+        deadline: Instant,
+    ) -> Result<Submitted, Refused> {
+        // Order Clear and consent changes with the same switch lock as
+        // transition records. It covers submission only, never the writer wait.
+        let _switch = if matches!(self, Self::Read(..)) {
+            None
+        } else {
+            let guard = timeout_at(deadline, profiles.switch_lock.lock())
+                .await
+                .map_err(|_| Refused::Gone)?;
+            if Instant::now() >= deadline {
+                return Err(Refused::Gone);
+            }
+            Some(guard)
+        };
         match self {
-            Self::Read(before_seq, limit) => {
-                answer(writer.read(before_seq, limit), |reply| Outcome::Page {
-                    records: reply.page.records,
-                    next_before_seq: reply.page.next_before_seq,
-                    persistent: reply.persistent,
-                    reason: reply.reason.map(str::to_owned),
-                    dropped_since_load: reply.dropped_since_load,
-                    records_kept: MAX_RECORDS,
-                    max_age_days: MAX_AGE_DAYS,
-                })
-                .await
-            }
-            Self::Clear(uid) => {
-                answer(writer.clear(uid), |reply| Outcome::Cleared {
-                    cleared: reply.cleared,
-                    reason: reply.reason.map(str::to_owned),
-                })
-                .await
-            }
-            Self::Networks(uid, true) => {
-                answer(
-                    writer.enable_networks(uid, PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID),
-                    networks,
-                )
-                .await
-            }
-            Self::Networks(uid, false) => {
-                answer(
-                    writer.disable_networks(uid).map_err(|_| Refused::Gone),
-                    networks,
-                )
-                .await
-            }
+            Self::Read(before_seq, limit) => writer.read(before_seq, limit).map(Submitted::Read),
+            Self::Clear(uid) => writer.clear(uid).map(Submitted::Clear),
+            Self::Networks(uid, true) => writer
+                .enable_networks(uid, PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID)
+                .map(Submitted::Networks),
+            Self::Networks(uid, false) => writer
+                .disable_networks(uid)
+                .map(Submitted::Networks)
+                .map_err(|_| Refused::Gone),
         }
     }
 }
 
-async fn answer<T: Clone>(
-    pending: Result<Pending<T>, Refused>,
-    outcome: impl FnOnce(T) -> Outcome,
-) -> Outcome {
-    match pending {
-        Ok(pending) => pending
-            .wait()
-            .await
-            .map(outcome)
-            .unwrap_or(Outcome::Unavailable),
-        Err(Refused::Gone) => Outcome::Unavailable,
-        Err(Refused::Busy) => Outcome::Busy,
+impl Submitted {
+    async fn answer(self) -> Outcome {
+        match self {
+            Self::Read(pending) => pending.wait().await.map(|reply| Outcome::Page {
+                records: reply.page.records,
+                next_before_seq: reply.page.next_before_seq,
+                persistent: reply.persistent,
+                reason: reply.reason.map(str::to_owned),
+                dropped_since_load: reply.dropped_since_load,
+                records_kept: MAX_RECORDS,
+                max_age_days: MAX_AGE_DAYS,
+            }),
+            Self::Clear(pending) => pending.wait().await.map(|reply| Outcome::Cleared {
+                cleared: reply.cleared,
+                reason: reply.reason.map(str::to_owned),
+            }),
+            Self::Networks(pending) => pending.wait().await.map(networks),
+        }
+        .unwrap_or(Outcome::Unavailable)
     }
 }
 
