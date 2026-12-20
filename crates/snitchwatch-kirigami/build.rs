@@ -44,6 +44,7 @@ fn main() {
                 "qml/ConnectionsPivotBar.qml",
                 "qml/ConnectionsTopBar.qml",
                 "qml/AnalysisExportSheet.qml",
+                "qml/SupportBundleSheet.qml",
                 "qml/StackNav.qml",
                 "qml/HoverTip.qml",
                 "qml/ProgramLabel.qml",
@@ -158,6 +159,7 @@ fn main() {
     .file("src/rules_model.rs")
     .file("src/rules_io_controller.rs")
     .file("src/analysis_export_controller.rs")
+    .file("src/support_bundle_controller.rs")
     // Native factory/inspection wrappers are referenced only by cfg(test)
     // controller tests; no QML or production injection API is registered.
     .file("src/analysis_export_native_test.rs")

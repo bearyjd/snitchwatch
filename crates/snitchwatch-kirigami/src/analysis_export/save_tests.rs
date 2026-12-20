@@ -85,7 +85,7 @@ impl Hooks for Inject {
                 std::ffi::CString::new("fixed.json").unwrap(),
             ))
         } else {
-            random_names()
+            random_names("cache-summary")
         }
     }
     fn after_open(&self) {

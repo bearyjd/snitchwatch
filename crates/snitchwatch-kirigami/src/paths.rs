@@ -23,6 +23,10 @@ pub fn analysis_exports_dir() -> PathBuf {
     data_dir().join("analysis-exports")
 }
 
+pub fn support_bundles_dir() -> PathBuf {
+    data_dir().join("support-bundles")
+}
+
 pub fn config_dir() -> PathBuf {
     config_dir_from(xdg("XDG_CONFIG_HOME").as_deref(), home().as_deref())
 }

@@ -163,7 +163,9 @@ Window {
             const buttons = walk(page, [], new Set()).filter(i => i.visible && probe.interactive.indexOf(i.Accessible.role) >= 0);
             r.buttons = buttons.map(b => ({ name: b.Accessible.name, tabbable: b.activeFocusOnTab && b.focusPolicy !== Qt.NoFocus,
                                             key: b.objectName }));
-            for (const b of buttons) b.clicked();
+            for (const b of buttons) {
+                if (b.objectName !== "openSupportBundle") b.clicked();
+            }
             r.opened = probe.opened;
             r.statusTextShown = walk(page, [], new Set()).some(i => typeof i.text === "string" && i.text.indexOf("SECRET") >= 0);
             console.warn("STATUS_PAGE_RESULT " + JSON.stringify(r));
@@ -419,7 +421,8 @@ fn the_page_says_what_each_signal_is_never_guesses_and_links_by_name() {
         [
             "Open Daemon Health",
             "Open Connection History",
-            "Open Blocklists"
+            "Open Blocklists",
+            "Create support bundle…"
         ],
         "{v}"
     );

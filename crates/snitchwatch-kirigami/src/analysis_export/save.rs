@@ -43,7 +43,12 @@ impl std::error::Error for SaveError {}
 /// Blocking I/O for an explicit Save; the controller must call this off Qt.
 /// Once published, the artifact is never retried or removed by this function.
 pub fn save_artifact(directory: &Path, artifact: &[u8]) -> Result<SavedArtifact, SaveError> {
-    save_with(directory, artifact, &SystemHooks)
+    save_with(directory, artifact, &SystemHooks("cache-summary"))
+}
+
+/// Uses the same private publication path with a support bundle filename.
+pub fn save_support_bundle(directory: &Path, artifact: &[u8]) -> Result<SavedArtifact, SaveError> {
+    save_with(directory, artifact, &SystemHooks("support-bundle"))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -58,15 +63,19 @@ trait Hooks {
         file.write_all(artifact).map_err(|_| SaveError::Write)
     }
     fn names(&self) -> Result<(CString, CString), SaveError> {
-        random_names()
+        random_names("cache-summary")
     }
     fn after_open(&self) {}
     fn before(&self, _stage: Stage) -> Result<(), SaveError> {
         Ok(())
     }
 }
-struct SystemHooks;
-impl Hooks for SystemHooks {}
+struct SystemHooks(&'static str);
+impl Hooks for SystemHooks {
+    fn names(&self) -> Result<(CString, CString), SaveError> {
+        random_names(self.0)
+    }
+}
 
 fn save_with(
     directory: &Path,
@@ -262,7 +271,7 @@ fn effective_uid() -> libc::uid_t {
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
-fn random_names() -> Result<(CString, CString), SaveError> {
+fn random_names(prefix: &str) -> Result<(CString, CString), SaveError> {
     let mut random = [0u8; 16];
     let mut offset = 0;
     while offset < random.len() {
@@ -291,8 +300,8 @@ fn random_names() -> Result<(CString, CString), SaveError> {
         token.push(HEX[(byte & 15) as usize] as char);
     }
     Ok((
-        CString::new(format!(".cache-summary-{token}.tmp")).map_err(|_| SaveError::Random)?,
-        CString::new(format!("cache-summary-{token}.json")).map_err(|_| SaveError::Random)?,
+        CString::new(format!(".{prefix}-{token}.tmp")).map_err(|_| SaveError::Random)?,
+        CString::new(format!("{prefix}-{token}.json")).map_err(|_| SaveError::Random)?,
     ))
 }
 

@@ -1,7 +1,7 @@
 // Status: one read-only overview of the health signals the GUI already holds
 // (bridge transport, opensnitchd, process monitor, history, blocklists), each
 // with an honest Unknown state and a link to the page with the detail. It
-// reads models; it starts, refreshes and sends nothing. Inputs are `var` so
+// reads models. The support sheet only starts a request on Build preview. Inputs are `var` so
 // no Rust type is named here. Text is fixed sentences or a model's own fixed
 // text, never the bridge runtime's error text (`statusText`).
 //
@@ -13,6 +13,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import com.snitchwatch.shell
 
 Kirigami.ScrollablePage {
     id: page
@@ -25,6 +26,9 @@ Kirigami.ScrollablePage {
     property var blocklists: null
     // The GlobalDrawer page key to open (main.qml routes it through the drawer).
     signal openPage(string key)
+
+    SupportBundleController { id: bundleController }
+    SupportBundleSheet { id: bundleSheet; controller: bundleController }
 
     readonly property bool bridgeUp: page.bridge !== null && page.bridge.ok === true
     readonly property string healthySummary: "Daemon reachable; firewall checks passed"
@@ -155,5 +159,11 @@ Kirigami.ScrollablePage {
             linkKey: "blocklists"
             onOpenRequested: key => page.openPage(key)
         }
+        GuardedButton {
+            objectName: "openSupportBundle"
+            text: "Create support bundle…"
+            onClicked: bundleSheet.open()
+        }
+
     }
 }
