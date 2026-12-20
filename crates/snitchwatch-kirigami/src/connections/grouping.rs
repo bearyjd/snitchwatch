@@ -461,6 +461,46 @@ impl GroupTree {
         self.set_process_expanded(&process, true);
         self.set_domain_expanded(&process, &domain, true);
         self.set_host_expanded(&process, &domain, &host, true);
+        // Under a filter the display reads `filter_collapsed`, not the sets
+        // above, so a stale collapse of any ancestor must go too or the
+        // revealed leaf stays hidden.
+        self.filter_collapsed.remove(&fc_process(&process));
+        self.filter_collapsed.remove(&fc_domain(&process, &domain));
+        self.filter_collapsed
+            .remove(&fc_host(&process, &domain, &host));
+    }
+
+    /// The filter-active twin of [`open_host_of_row_under_open_domain`]
+    /// (Self::open_host_of_row_under_open_domain): under a filter the display
+    /// reads `filter_collapsed`, so open the host only when its program and
+    /// domain are not collapsed there (a collapse is the user's call and
+    /// stays). Returns true when the host's state changed.
+    pub fn open_host_of_row_under_open_domain_filtered(&mut self, id: &str) -> bool {
+        let Some(meta) = self.id_meta.get(id) else {
+            return false;
+        };
+        let (process, domain, host) = (
+            meta.process_key.clone(),
+            meta.domain_key.clone(),
+            meta.host_key.clone(),
+        );
+        if self.filter_collapsed.contains(&fc_process(&process))
+            || self
+                .filter_collapsed
+                .contains(&fc_domain(&process, &domain))
+        {
+            return false;
+        }
+        self.filter_collapsed
+            .remove(&fc_host(&process, &domain, &host))
+    }
+
+    /// Forget every collapse made under a filter. Called when the user
+    /// changes the filter, so a new investigation starts with every matching
+    /// group open and a match is never hidden by a collapse made under a
+    /// different filter.
+    pub fn reset_filter_collapsed(&mut self) {
+        self.filter_collapsed.clear();
     }
 
     /// Pending descendants of a program (0), domain (1), or host (2).
@@ -522,8 +562,9 @@ impl GroupTree {
 
     /// Like [`build_projection`](Self::build_projection) but with the host
     /// level: program > domain > host > connection. Under an expanded domain
-    /// each host is a header (rows only appear under an expanded host, or
-    /// when the filter forces the path open).
+    /// each host is a header (rows only appear under an expanded host; under
+    /// an active filter every matching path starts open unless the user
+    /// collapsed it there).
     pub fn build_host_projection(
         &self,
         rows_by_id: &HashMap<&str, &ConnectionRow>,
