@@ -584,21 +584,26 @@ pub(super) fn window_chunk(
     window
 }
 
-/// The full rows of the matched `ids`, newest first. An id that is gone (an
-/// eviction since the window statement) is simply absent. A cut loses the
-/// whole statement: its rows are sorted, so none is delivered early.
+/// The full rows of the matched `keys`, newest first. A key that is gone (an
+/// eviction since the window statement) is simply absent, and so is a row
+/// that now holds one of its ids under another timestamp: event ids are reused
+/// after an eviction (no AUTOINCREMENT), so the id alone is not the row. Only
+/// a row whose whole `(ts_ms, id)` the window stepped is delivered.
 pub(super) fn fetch_events(
     conn: &Connection,
     ctl: &Control,
     cap: usize,
-    ids: &[i64],
+    keys: &[(i64, i64)],
 ) -> Result<Vec<EventView>, Stop> {
-    run(conn, ctl, || {
-        let st = fetch_statement(cap, ids);
+    let ids: Vec<i64> = keys.iter().map(|k| k.1).collect();
+    let mut rows = run(conn, ctl, || {
+        let st = fetch_statement(cap, &ids);
         let mut stmt = conn.prepare(&st.sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(st.params.iter()), event_from_row)?;
-        rows.collect()
-    })
+        rows.collect::<rusqlite::Result<Vec<EventView>>>()
+    })?;
+    rows.retain(|r| keys.contains(&(r.ts_ms, r.id)));
+    Ok(rows)
 }
 
 fn finish_statement<T>(

@@ -615,6 +615,13 @@ impl<'a> Read<'a> {
                 loaded.partial = Some(Partial::Time);
                 loaded.more = true;
             }
+            // A writer held the lock past the ledger's wait: a filtered read
+            // that moved its frontier keeps that progress.
+            Err(Stop::Busy) if loaded.scan_moved(self.request.cursor) => {
+                loaded.ledger_unknown = true;
+                loaded.partial = Some(Partial::Busy);
+                loaded.more = true;
+            }
             Err(stop) => return Err(stopped(stop)),
         }
         self.check()

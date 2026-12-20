@@ -12,8 +12,10 @@
 //! order, with the filter as a per-row select-list expression, and no sorter
 //! sits between the index and the reader (tested). When the page fills on a
 //! match, the frontier is that match instead, so the next page starts right
-//! after it. A cut **fetch** delivers none of its window's matches, so then the
-//! frontier falls back to the last non-matching row before the first of them.
+//! after it. The fetch is made in small chunks, in key order, halving a chunk
+//! the budget cuts, so a cut delivers the matches before it and the frontier
+//! falls back to the row stepped just before the first match not delivered: a
+//! filtered read has no all-or-nothing statement to stall behind.
 //!
 //! This is a child of [`super`], so it sees the private [`Read`] and
 //! [`Collect`]; nothing here writes, sleeps or exists only for a test.
@@ -69,6 +71,8 @@ pub(super) struct Run {
     last_match: Option<(i64, i64)>,
     retried: bool,
     exhausted: bool,
+    /// The newest timestamp any window row had, matching or not.
+    newest: Option<i64>,
 }
 
 /// What a filtered or ranged page says it scanned. Only on such pages; every
@@ -129,13 +133,19 @@ impl Scan {
     }
 }
 
+/// A match of one window, with the row stepped just before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hit {
+    key: (i64, i64),
+    /// `None`: the window's first row. Everything at or after this row was
+    /// examined, so a page that cannot deliver the match ends here.
+    prev: Option<(i64, i64)>,
+}
+
 /// What one window's rows added to the run.
 struct Walk {
-    /// Ids of the window's matches this page keeps (at most up to its limit).
-    ids: Vec<i64>,
-    /// The last row before the window's first match: all behind it is settled
-    /// even if the fetch fails.
-    safe: Option<(i64, i64)>,
+    /// The window's matches this page keeps (at most up to its limit).
+    hits: Vec<Hit>,
     last: Option<(i64, i64)>,
     /// The page's `limit + 1`-th match was seen: the page is full.
     full: bool,
@@ -143,13 +153,13 @@ struct Walk {
 
 fn walk(run: &mut Run, rows: &[Stepped], limit: usize) -> Walk {
     let mut w = Walk {
-        ids: Vec::new(),
-        safe: None,
+        hits: Vec::new(),
         last: None,
         full: false,
     };
     for r in rows {
         let key = (r.ts_ms, r.id);
+        run.newest.get_or_insert(r.ts_ms);
         if r.matched {
             run.counted += 1;
             if run.counted > limit {
@@ -157,13 +167,25 @@ fn walk(run: &mut Run, rows: &[Stepped], limit: usize) -> Walk {
                 break;
             }
             run.last_match = Some(key);
-            w.ids.push(r.id);
-        } else if w.ids.is_empty() {
-            w.safe = Some(key);
+            w.hits.push(Hit { key, prev: w.last });
         }
         w.last = Some(key);
     }
     w
+}
+
+/// The most matches one fetch statement reads at first. A cut halves it, down
+/// to one: the rows are sorted by the statement, so a cut statement delivers
+/// none, and the smaller the statement the likelier it delivers.
+const FETCH_CHUNK: usize = 16;
+
+/// What the fetch of a window's matches delivered.
+struct Fetched {
+    /// The rows of `hits[..delivered]`, in page order.
+    rows: Vec<EventView>,
+    delivered: usize,
+    /// Why the matches from `hits[delivered]` on were not fetched.
+    stop: Option<Stop>,
 }
 
 /// A window the budget cut before it stepped a row, with nothing behind it:
@@ -202,10 +224,13 @@ impl Read<'_> {
         while self.step_filtered(&mut run, &scoped.scope)? {}
         let range = scoped.scope.range();
         let reached = run.scan.exhausted && range.is_some();
+        // A clock that went back leaves events newer than the request's own
+        // clock: an unranged head read's upper edge is never below them.
+        let head = self.ctx.now_ms.max(run.scan.newest.unwrap_or(i64::MIN));
         let to = self
             .request
             .cursor
-            .map_or_else(|| range.map_or(self.ctx.now_ms, |r| r.to_ms), |c| c.ts_ms);
+            .map_or_else(|| range.map_or(head, |r| r.to_ms), |c| c.ts_ms);
         let from = match (reached, range) {
             (true, Some(r)) => r.from_ms,
             _ => run.after.map_or(to, |k| k.0),
@@ -252,31 +277,31 @@ impl Read<'_> {
         if retry_first(&mut run.scan, stepped, win.stop.as_ref(), moved) {
             return Ok(true);
         }
-        let before = (run.scan.counted, run.scan.last_match);
         let w = walk(&mut run.scan, &win.rows, run.limit);
-        match self.fetch_matches(&w.ids) {
-            Ok(rows) => {
-                run.after = if w.full {
-                    run.scan.last_match
-                } else {
-                    w.last.or(run.after)
-                };
-                if !self.take_rows(run, rows)? {
-                    // The byte bound: the frontier is the last row delivered.
-                    run.after = run.rows.last().map(|r| (r.ts_ms, r.id)).or(run.scan.start);
-                    return self.cut_scan(Partial::Bytes, run);
-                }
-            }
-            Err(Stop::Cancelled) => return Err(Outcome::Cancelled),
-            Err(fail @ Stop::Fail { .. }) => return Err(stopped(fail)),
-            Err(stop) => {
-                // Nothing of this window's matches was delivered: forget them
-                // and stop behind the first.
-                (run.scan.counted, run.scan.last_match) = before;
-                run.after = w.safe.or(run.after);
-                return self.on_scan_stop(stop, run);
-            }
+        let got = self.fetch_matches(&w.hits);
+        match got.stop {
+            Some(Stop::Cancelled) => return Err(Outcome::Cancelled),
+            Some(fail @ Stop::Fail { .. }) => return Err(stopped(fail)),
+            _ => {}
         }
+        if !self.take_rows(run, got.rows)? {
+            // The byte bound: the frontier is the last row delivered.
+            run.after = run.rows.last().map(|r| (r.ts_ms, r.id)).or(run.scan.start);
+            return self.cut_scan(Partial::Bytes, run);
+        }
+        if let Some(stop) = got.stop {
+            // The matches from `hits[delivered]` on were not delivered: stop
+            // behind the first of them, so the next page reads it again. The
+            // count keeps what the window found.
+            let behind = w.hits.get(got.delivered).and_then(|h| h.prev);
+            run.after = behind.or(run.after);
+            return self.on_scan_stop(stop, run);
+        }
+        run.after = if w.full {
+            run.scan.last_match
+        } else {
+            w.last.or(run.after)
+        };
         if w.full {
             self.loaded.more = true;
             return Ok(false);
@@ -291,14 +316,34 @@ impl Read<'_> {
         }
     }
 
-    /// The matched ids' rows; a statement that cannot run for want of time is
-    /// a cut like any other.
-    fn fetch_matches(&self, ids: &[i64]) -> Result<Vec<EventView>, Stop> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
+    /// The matches' rows, a chunk per statement, in order. A statement that
+    /// cannot run for want of time is a cut like any other, but a chunk the
+    /// budget cut is first retried at half the size.
+    fn fetch_matches(&self, hits: &[Hit]) -> Fetched {
+        let mut got = Fetched {
+            rows: Vec::new(),
+            delivered: 0,
+            stop: None,
+        };
+        let mut size = FETCH_CHUNK;
+        while got.delivered < hits.len() {
+            let end = (got.delivered + size).min(hits.len());
+            let keys: Vec<(i64, i64)> = hits[got.delivered..end].iter().map(|h| h.key).collect();
+            let fetched = before_statement(&self.control)
+                .and_then(|()| fetch_events(&self.conn, &self.control, DUPLICATE_PROBE_CAP, &keys));
+            match fetched {
+                Ok(rows) => {
+                    got.rows.extend(rows);
+                    got.delivered = end;
+                }
+                Err(Stop::Statement) if size > 1 => size /= 2,
+                Err(stop) => {
+                    got.stop = Some(stop);
+                    break;
+                }
+            }
         }
-        before_statement(&self.control)?;
-        fetch_events(&self.conn, &self.control, DUPLICATE_PROBE_CAP, ids)
+        got
     }
 
     fn on_scan_stop(&mut self, stop: Stop, run: &Collect) -> Result<bool, Outcome> {
@@ -367,11 +412,13 @@ mod tests {
         ];
         let mut run = Run::default();
         let w = walk(&mut run, &rows, 2);
-        assert_eq!(w.ids, [8, 6]);
+        let keys: Vec<_> = w.hits.iter().map(|h| h.key).collect();
+        assert_eq!(keys, [(8, 8), (6, 6)]);
         assert!(w.full);
         assert_eq!(run.counted, 3, "the third is only counted");
         assert_eq!(run.last_match, Some((6, 6)), "the page ends at the second");
-        assert_eq!(w.safe, Some((9, 9)), "behind the first match");
+        let behind: Vec<_> = w.hits.iter().map(|h| h.prev).collect();
+        assert_eq!(behind, [Some((9, 9)), Some((7, 7))], "the row before each");
         assert_eq!(w.last, Some((6, 6)));
     }
 
@@ -381,7 +428,8 @@ mod tests {
         let mut run = Run::default();
         let w = walk(&mut run, &rows, 5);
         assert!(!w.full);
-        assert_eq!((w.ids.len(), run.counted), (1, 1));
+        assert_eq!((w.hits.len(), run.counted), (1, 1));
+        assert_eq!(w.hits[0].prev, None, "the window's first row");
         assert_eq!(w.last, Some((7, 7)));
     }
 }

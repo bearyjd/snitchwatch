@@ -42,7 +42,7 @@ pub(super) fn put(
 }
 
 /// One row per timestamp; the host says whether it matches `hosts: ["hit"]`.
-fn rows(fx: &Fx, stamps: impl IntoIterator<Item = (i64, bool)>) {
+pub(super) fn rows(fx: &Fx, stamps: impl IntoIterator<Item = (i64, bool)>) {
     for (ts, hit) in stamps {
         put(
             fx,
@@ -356,7 +356,7 @@ fn a_filtered_page_serialises_what_it_scanned() {
 
 /// Prompts that make every duplicate lookup walk hundreds of entries, so a
 /// zero statement budget cuts the fetch but not a small window.
-fn dense_prompts(fx: &Fx, ts: i64, n: usize) {
+pub(super) fn dense_prompts(fx: &Fx, ts: i64, n: usize) {
     fx.conn()
         .execute(
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < ?1) \
@@ -368,7 +368,7 @@ fn dense_prompts(fx: &Fx, ts: i64, n: usize) {
 }
 
 #[test]
-fn a_cut_fetch_does_not_move_the_cursor_past_matches_it_did_not_deliver() {
+fn a_match_whose_own_fetch_is_cut_at_the_first_row_moves_nothing_and_is_too_expensive() {
     let mut fx = Fx::new();
     fx.limits.scan_window = 5;
     fx.limits.statement_budget = Duration::ZERO;
@@ -377,9 +377,10 @@ fn a_cut_fetch_does_not_move_the_cursor_past_matches_it_did_not_deliver() {
     dense_prompts(&fx, 1_000, 3);
     rows(&fx, (0..300).map(|_| (999, false)));
     let scope = scope_with(host_filter(&["hit"]), None);
-    // The window is [match, match, match, miss, miss]. Nothing was delivered
-    // and nothing is safely behind the matches: not a page whose cursor jumped
-    // over the three matches the window saw.
+    // The window is [match, match, match, miss, miss]. The fetch is halved
+    // down to the first match alone, which is cut too: nothing was delivered
+    // and nothing is behind it, so not a page whose cursor jumped over the
+    // matches the window saw. (The unfiltered path says the same of one row.)
     match fx.read_scoped(&scope, None, 8) {
         Outcome::Unavailable(u) => assert_eq!(u.kind, UnavailKind::TooExpensive, "{}", u.reason),
         other => panic!("{other:?}"),

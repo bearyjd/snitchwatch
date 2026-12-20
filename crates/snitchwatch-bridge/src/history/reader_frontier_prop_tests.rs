@@ -10,12 +10,19 @@ use super::reader::{End, Page};
 use super::reader_filter::Filter;
 use super::reader_filter_tests::strs;
 use super::reader_fixture::Fx;
-use super::reader_frontier_tests::{put, scope_with};
+use super::reader_frontier_tests::scope_with;
+use rusqlite::params;
 
 const PATHS: [&str; 3] = ["/usr/bin/curl", "/opt/Firefox/firefox", "/bin/ab"];
 const HOSTS: [&str; 3] = ["example.org", "Example.NET", "a.b"];
 const PORTS: [i64; 3] = [80, 443, 22];
 const ACTIONS: [&str; 2] = ["allow", "deny"];
+const IPS: [&str; 3] = ["10.0.0.1", "192.168.1.20", "2001:db8::a"];
+const ANSWERERS: [&str; 2] = ["rule", "gui"];
+const PROTOCOLS: [&str; 2] = ["tcp", "udp"];
+const RULES: [&str; 2] = ["allow-dns", "block_ads"];
+/// Pads a path so a few rows are several KiB: a small page is cut by its bytes.
+const PAD: usize = 3_000;
 
 #[derive(Debug, Clone)]
 struct Row {
@@ -24,23 +31,39 @@ struct Row {
     host: Option<&'static str>,
     port: Option<i64>,
     action: &'static str,
+    ip: Option<&'static str>,
+    answered_by: &'static str,
+    protocol: Option<&'static str>,
+    rule: Option<&'static str>,
+    /// The path carries `PAD` more characters, none of them in any needle.
+    big: bool,
+}
+
+fn opt<T: Clone + std::fmt::Debug + 'static>(all: &[T]) -> impl Strategy<Value = Option<T>> {
+    prop::option::of(prop::sample::select(all.to_vec()))
 }
 
 fn row() -> impl Strategy<Value = Row> {
     (
-        0i64..24,
-        prop::option::of(prop::sample::select(PATHS.to_vec())),
-        prop::option::of(prop::sample::select(HOSTS.to_vec())),
-        prop::option::of(prop::sample::select(PORTS.to_vec())),
-        prop::sample::select(ACTIONS.to_vec()),
+        (0i64..24, opt(&PATHS), opt(&HOSTS), opt(&PORTS)),
+        (prop::sample::select(ACTIONS.to_vec()), opt(&IPS)),
+        (prop::sample::select(ANSWERERS.to_vec()), opt(&PROTOCOLS)),
+        (opt(&RULES), prop::bool::weighted(0.5)),
     )
-        .prop_map(|(ts, path, host, port, action)| Row {
-            ts,
-            path,
-            host,
-            port,
-            action,
-        })
+        .prop_map(
+            |((ts, path, host, port), (action, ip), (answered_by, protocol), (rule, big))| Row {
+                ts,
+                path,
+                host,
+                port,
+                action,
+                ip,
+                answered_by,
+                protocol,
+                rule,
+                big,
+            },
+        )
 }
 
 fn some<T: Clone + std::fmt::Debug + 'static>(
@@ -56,14 +79,23 @@ fn filter() -> impl Strategy<Value = Filter> {
         some(vec!["example", "net", "."]),
         some(PORTS.to_vec()),
         some(ACTIONS.to_vec()),
+        (
+            some(ANSWERERS.to_vec()),
+            some(PROTOCOLS.to_vec()),
+            some(RULES.to_vec()),
+        ),
     )
-        .prop_map(|(apps, hosts, ports, actions)| Filter {
-            apps: apps.and_then(|v| strs(&v)),
-            hosts: hosts.and_then(|v| strs(&v)),
-            ports,
-            actions: actions.and_then(|v| strs(&v)),
-            ..Filter::default()
-        })
+        .prop_map(
+            |(apps, hosts, ports, actions, (by, protocols, rules))| Filter {
+                apps: apps.and_then(|v| strs(&v)),
+                hosts: hosts.and_then(|v| strs(&v)),
+                ports,
+                actions: actions.and_then(|v| strs(&v)),
+                answered_by: by.and_then(|v| strs(&v)),
+                protocols: protocols.and_then(|v| strs(&v)),
+                rules: rules.and_then(|v| strs(&v)),
+            },
+        )
 }
 
 fn contains(value: Option<&str>, needle: &str) -> bool {
@@ -78,11 +110,14 @@ fn matches(f: &Filter, r: &Row) -> bool {
         values.as_ref().is_none_or(|v| v.iter().any(|s| test(s)))
     };
     any(&f.apps, &|v| contains(r.path, v))
-        && any(&f.hosts, &|v| contains(r.host, v))
+        && any(&f.hosts, &|v| contains(r.host, v) || contains(r.ip, v))
         && f.ports
             .as_ref()
             .is_none_or(|p| r.port.is_some_and(|x| p.contains(&x)))
         && any(&f.actions, &|v| r.action == v)
+        && any(&f.answered_by, &|v| r.answered_by == v)
+        && any(&f.protocols, &|v| r.protocol == Some(v))
+        && any(&f.rules, &|v| r.rule == Some(v))
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +128,10 @@ struct Case {
     window: usize,
     page: usize,
     cap: usize,
+    /// A page's byte bound, small enough that the padded rows cut a page.
+    page_bytes: Option<usize>,
+    /// Gap rows (start, length): the ledger beside the events.
+    gaps: Vec<(i64, i64)>,
 }
 
 fn case() -> impl Strategy<Value = Case> {
@@ -103,23 +142,58 @@ fn case() -> impl Strategy<Value = Case> {
         1usize..8,
         1usize..5,
         5usize..41,
+        prop::option::of(8_192usize..12_288),
+        prop::collection::vec((0i64..24, 1i64..6), 0..4),
     )
-        .prop_map(|(rows, filter, range, window, page, cap)| Case {
-            rows,
-            filter,
-            range: range.map(|(from, len)| (from, from + len)),
-            window,
-            page,
-            cap,
-        })
+        .prop_map(
+            |(rows, filter, range, window, page, cap, page_bytes, gaps)| Case {
+                rows,
+                filter,
+                range: range.map(|(from, len)| (from, from + len)),
+                window,
+                page,
+                cap,
+                page_bytes,
+                gaps,
+            },
+        )
 }
 
 fn run(c: &Case) -> Vec<Page> {
     let mut fx = Fx::new();
     fx.limits.scan_window = c.window;
     fx.limits.scan_rows_max = c.cap;
+    if let Some(bytes) = c.page_bytes {
+        fx.limits.page_bytes = bytes;
+    }
     for r in &c.rows {
-        put(&fx, r.ts, r.path, r.host, r.port, r.action);
+        let path = r.path.map(|p| {
+            if r.big {
+                format!("{p}{}", "x".repeat(PAD))
+            } else {
+                p.to_owned()
+            }
+        });
+        fx.conn()
+            .execute(
+                "INSERT INTO events (ts_ms, process_path, dst_host, dst_ip, dst_port, protocol, \
+                 action, answered_by, rule_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    r.ts,
+                    path,
+                    r.host,
+                    r.ip,
+                    r.port,
+                    r.protocol,
+                    r.action,
+                    r.answered_by,
+                    r.rule
+                ],
+            )
+            .unwrap();
+    }
+    for (start, len) in &c.gaps {
+        fx.uncertain_gap(*start, start + len);
     }
     let scope = scope_with(c.filter.clone(), c.range);
     fx.all_pages_scoped(&scope, c.page)

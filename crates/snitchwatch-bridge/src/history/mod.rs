@@ -60,6 +60,8 @@ mod reader_fit_tests;
 #[cfg(test)]
 mod reader_fixture;
 #[cfg(test)]
+mod reader_fetch_tests;
+#[cfg(test)]
 mod reader_frontier_cost_tests;
 #[cfg(test)]
 mod reader_frontier_prop_tests;

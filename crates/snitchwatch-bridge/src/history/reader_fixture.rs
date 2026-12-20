@@ -77,6 +77,11 @@ impl Fx {
         record_gap(self.conn(), &gap, &limits).unwrap();
     }
 
+    /// An uncertain gap, for a test that only needs the ledger to have rows.
+    pub fn uncertain_gap(&self, start: i64, end: i64) {
+        self.gap(start, end, GapCause::Uncertain, 1);
+    }
+
     pub fn session(&self, start: i64) {
         let limits = LedgerLimits::from_budget(self.rig.engine.budget());
         start_session(self.conn(), &limits, start, start).unwrap();
