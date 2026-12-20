@@ -112,16 +112,6 @@ fn a_later_clear_removes_the_earlier_cleared_record() {
 }
 
 #[test]
-fn a_clear_resets_both_drop_counters() {
-    let mut writer = core();
-    writer.shared.dropped_pending.store(7, Ordering::SeqCst);
-    writer.shared.dropped_since_load.store(7, Ordering::SeqCst);
-    writer.apply_clear(1, cleared(1));
-    assert_eq!(writer.shared.dropped_pending.load(Ordering::SeqCst), 0);
-    assert_eq!(writer.shared.dropped_since_load.load(Ordering::SeqCst), 0);
-}
-
-#[test]
 fn recording_off_strips_a_stale_mirrors_network_id() {
     let mut writer = core();
     writer.push_pending(0, with_seq(1, Some("canary-net")));

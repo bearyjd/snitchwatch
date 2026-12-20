@@ -369,9 +369,13 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
      the writer after the enable has an epoch below `on_epoch`, so its id is
      stripped and cannot reappear.
    - Each command resets what it must, writes the file, and only then answers.
-     Clear also resets both drop counters, and writes the `cleared` record and
+     Clear also writes the `cleared` record and
      the kept records with the `networkIds` setting (a replaced bad file starts
-     with it off).
+     with it off). **Clear resets both drop counters in its producer critical
+     section** (step 5.1), not in the writer: every change to the counters is
+     then made under one mutex, so a reset cannot land between a record's read
+     of the count and its subtraction, and a record lost after the Clear
+     stays reported.
 6. **The writer is the authority on `network`.** The producer may read an
    `AtomicBool` mirror of the setting (flipped inside the producer mutex,
    after the command was accepted, step 5)
@@ -380,7 +384,10 @@ touches these sites (the definition at `ws_messages.rs:647` aside):
    and to the file. It applies the rule when it merges the records it has read
    into the ring, after it has drained the priority commands queued at that
    point, so a record built after an enable that the writer happens to read
-   first is not stripped by a command it has not yet seen. A transition racing a disable therefore cannot leave a
+   first is not stripped by a command it has not yet seen. The writer may
+   **over-strip but never under-strips**: a Clear or a disable merges the
+   records it holds at once, so a record built after an enable that is queued
+   behind a Clear can lose its id. A lost id is the safe direction. A transition racing a disable therefore cannot leave a
    name behind, and `erased: true` is sent only after the writer has stripped
    everything it holds and written the file.
 

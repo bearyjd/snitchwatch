@@ -418,6 +418,58 @@ async fn a_clear_under_a_full_record_channel_still_completes_and_leaves_only_cle
 }
 
 #[tokio::test]
+async fn a_clear_resets_the_drop_counters_but_a_later_drop_stays_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = Gate::closed();
+    let (handle, join) = start(&path_in(&dir), gated(&top));
+    for _ in 0..RECORD_CHANNEL {
+        handle.record(rec(Kind::Activated, None)).unwrap();
+    }
+    assert_eq!(
+        handle.record(rec(Kind::Activated, None)),
+        Ok(Offered::Dropped)
+    );
+    assert_eq!(handle.dropped_since_load(), 1);
+    let clear = handle.clear(None).unwrap();
+    assert_eq!(handle.dropped_since_load(), 0, "reset at the Clear");
+    // The channel is still full: this one is lost after the Clear.
+    assert_eq!(
+        handle.record(rec(Kind::Activated, None)),
+        Ok(Offered::Dropped)
+    );
+    top.open();
+    assert!(within(clear.wait()).await.unwrap().cleared);
+    assert_eq!(
+        page(&handle).await.dropped_since_load,
+        1,
+        "not wiped by the writer"
+    );
+
+    assert_eq!(
+        handle.record(rec(Kind::Activated, None)),
+        Ok(Offered::Queued)
+    );
+    let reply = page(&handle).await;
+    assert_eq!(reply.page.records[0].dropped_before, Some(1));
+    stop(handle, join).await;
+}
+
+#[tokio::test]
+async fn a_clear_with_nothing_dropped_leaves_the_next_record_unmarked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, join) = start(&path_in(&dir), Gates::default());
+    assert!(
+        within(handle.clear(None).unwrap().wait())
+            .await
+            .unwrap()
+            .cleared
+    );
+    handle.record(rec(Kind::Activated, None)).unwrap();
+    assert_eq!(page(&handle).await.page.records[0].dropped_before, None);
+    stop(handle, join).await;
+}
+
+#[tokio::test]
 async fn a_full_read_channel_is_busy_and_never_takes_a_priority_slot() {
     let dir = tempfile::tempdir().unwrap();
     let top = Gate::closed();

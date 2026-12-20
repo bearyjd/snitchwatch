@@ -286,6 +286,12 @@ impl AuditHandle {
         let _producer = lock(&shared.producer);
         let permit = self.priority.try_reserve().map_err(refused)?;
         let epoch = shared.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        // Both drop counters reset here, under the producer mutex that every
+        // other change to them holds, so a reset can't land between
+        // `record()`'s read and its subtraction. A drop after this point is
+        // a loss after the Clear and stays reported.
+        shared.dropped_pending.store(0, Ordering::SeqCst);
+        shared.dropped_since_load.store(0, Ordering::SeqCst);
         let record = Record {
             seq: shared.next_seq.fetch_add(1, Ordering::SeqCst),
             at_ms: (self.clock)(),
@@ -493,8 +499,6 @@ impl Writer {
                 self.epochs.insert(seq, epoch);
             }
         }
-        self.shared.dropped_pending.store(0, Ordering::SeqCst);
-        self.shared.dropped_since_load.store(0, Ordering::SeqCst);
     }
 
     /// Network recording off, applied up to `applied`: nothing is deleted
