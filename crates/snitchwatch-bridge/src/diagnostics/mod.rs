@@ -108,6 +108,14 @@ impl DiagnosticsCtx {
             .send(crate::ws_messages::ServerMessage::DiagnosticsReport {
                 checks: self.report(),
                 process_monitor: self.process_monitor(),
+                list_failures: if self
+                    .liveness
+                    .is_down(Instant::now(), crate::daemon_watchdog::DAEMON_DOWN_TIMEOUT)
+                {
+                    None
+                } else {
+                    self.alert_store.list_failures()
+                },
             })
             .map_err(|e| e.to_string())
     }

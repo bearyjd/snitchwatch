@@ -7,6 +7,7 @@ use super::{
 };
 use crate::accounts::{look_up_blocking, user_name_uids, AccountLookup};
 use crate::cache::rule_hits_handle::RuleHitsHandle;
+use crate::daemon_alerts::Instance;
 use crate::daemon_commands::{BecameCurrent, CommandError, ConnKey, PendingReply, StreamId};
 use crate::ws_messages::ServerMessage;
 use snitchwatch_proto::protocol::{Action, Notification, Rule};
@@ -72,12 +73,15 @@ impl Drop for BatchGuard {
     }
 }
 
-/// Per-connection `ClientConfig.rules` awaiting that connection's HELLO.
+type SnapshotKey = (ConnKey, Option<Instance>);
+
+/// Per-peer `ClientConfig.rules` awaiting that connection's HELLO.
 /// A snapshot stays staged after a stream adopts it, until the next one for
 /// its key or [`PENDING_SNAPSHOT_TTL`]: another stream of the same key may
 /// still say HELLO (PR #106 review OQ1). On the trusted system
-/// Unix socket every stream's key is `None` (#391; kept on purpose: the
-/// redial case below needs it), so they share one key, so a redialled daemon's old and new streams may both say
+/// Unix socket every stream's connection key is `None` (#391). Tagged
+/// streams share staged snapshots only with the same daemon instance.
+/// A redialled daemon's old and new streams may both say
 /// HELLO after the new one subscribed, in either order. Each adopts the new
 /// stream's snapshot once, and when the stream holding the list closes, the
 /// stream that falls back to current holds it if it adopted the same
@@ -98,14 +102,24 @@ impl Drop for BatchGuard {
 pub struct PendingSnapshots {
     pub(super) entries: VecDeque<Staged>,
     staged: u64,
+    // Keep the recent per-peer refresh floors even after retiring a snapshot.
+    // A delayed normal Subscribe must not resurrect an older list.
+    refreshed: VecDeque<(SnapshotKey, u64)>,
 }
 
 #[derive(Debug)]
 pub(super) struct Staged {
     pub(super) key: ConnKey,
+    instance: Option<Instance>,
     at: Instant,
     pub(super) snapshot: Snapshot,
     adopted_by: Vec<StreamId>,
+}
+
+impl Staged {
+    fn peer(&self) -> SnapshotKey {
+        (self.key, self.instance)
+    }
 }
 
 impl PendingSnapshots {
@@ -127,6 +141,7 @@ impl PendingSnapshots {
     /// oldest key past the cap. Latest by arrival: a `Subscribe` that waited
     /// (on account names) while a newer one of its key staged is dropped
     /// (#115: Unix streams without connection info share the `None` key).
+    #[cfg(test)]
     pub(crate) fn stage_received(
         &mut self,
         key: ConnKey,
@@ -134,21 +149,36 @@ impl PendingSnapshots {
         now: Instant,
         received: u64,
     ) {
+        self.stage_received_from((key, None), rules, now, received);
+    }
+
+    fn stage_received_from(
+        &mut self,
+        peer: SnapshotKey,
+        rules: impl Into<Snapshot>,
+        now: Instant,
+        received: u64,
+    ) {
         self.entries
             .retain(|staged| now.saturating_duration_since(staged.at) <= PENDING_SNAPSHOT_TTL);
         let newer = self
-            .entries
+            .refreshed
             .iter()
-            .any(|staged| staged.key == key && staged.snapshot.sequence > received);
+            .any(|&(key, sequence)| key == peer && sequence >= received)
+            || self
+                .entries
+                .iter()
+                .any(|staged| staged.peer() == peer && staged.snapshot.sequence > received);
         if newer {
             info!("a newer Subscribe's snapshot is staged already; dropped an older one");
             return;
         }
-        self.entries.retain(|staged| staged.key != key);
+        self.entries.retain(|staged| staged.peer() != peer);
         let mut snapshot = rules.into();
         snapshot.sequence = received;
         self.entries.push_back(Staged {
-            key,
+            key: peer.0,
+            instance: peer.1,
             at: now,
             snapshot,
             adopted_by: Vec::new(),
@@ -180,28 +210,51 @@ impl PendingSnapshots {
 
     /// `key`'s fresh snapshot if `stream` has adopted it already: what a
     /// stream that becomes current again holds (PR #106 review N1).
+    #[cfg(test)]
     pub(crate) fn adopted_fresh(
         &self,
         key: &ConnKey,
         stream: StreamId,
         now: Instant,
     ) -> Option<Snapshot> {
+        self.adopted_fresh_from((*key, None), stream, now)
+    }
+
+    fn adopted_fresh_from(
+        &self,
+        peer: SnapshotKey,
+        stream: StreamId,
+        now: Instant,
+    ) -> Option<Snapshot> {
         self.entries
             .iter()
-            .find(|staged| staged.key == *key && staged.adopted_by.contains(&stream))
+            .find(|staged| staged.peer() == peer && staged.adopted_by.contains(&stream))
             .filter(|staged| now.saturating_duration_since(staged.at) <= PENDING_SNAPSHOT_TTL)
             .map(|staged| staged.snapshot.clone())
     }
 
     /// `key`'s snapshot for `stream`: `Some` only when it is fresh and this
     /// stream hasn't adopted it yet. A stale one is removed.
+    #[cfg(test)]
     pub(crate) fn adopt_fresh(
         &mut self,
         key: &ConnKey,
         stream: StreamId,
         now: Instant,
     ) -> Option<Snapshot> {
-        let index = self.entries.iter().position(|staged| staged.key == *key)?;
+        self.adopt_fresh_from((*key, None), stream, now)
+    }
+
+    fn adopt_fresh_from(
+        &mut self,
+        peer: SnapshotKey,
+        stream: StreamId,
+        now: Instant,
+    ) -> Option<Snapshot> {
+        let index = self
+            .entries
+            .iter()
+            .position(|staged| staged.peer() == peer)?;
         if now.saturating_duration_since(self.entries[index].at) > PENDING_SNAPSHOT_TTL {
             self.entries.remove(index);
             return None;
@@ -436,9 +489,19 @@ impl RulesSync {
     /// Stage as of `receipt`, even if account lookup or other work let newer
     /// refusals, or a newer Subscribe, arrive before staging.
     pub(crate) fn stage_received(&self, key: ConnKey, rules: Vec<Rule>, receipt: Receipt) {
+        self.stage_received_from(key, rules, receipt, None);
+    }
+
+    pub(crate) fn stage_received_from(
+        &self,
+        key: ConnKey,
+        rules: Vec<Rule>,
+        receipt: Receipt,
+        instance: Option<Instance>,
+    ) {
         let mut snapshot = bounded_snapshot(rules);
         snapshot.observed_revision = receipt.revision;
-        lock(&self.pending).stage_received(key, snapshot, now(), receipt.sequence);
+        lock(&self.pending).stage_received_from((key, instance), snapshot, now(), receipt.sequence);
     }
 
     /// Note a change to the list in the journal of the snapshot it holds
@@ -456,7 +519,8 @@ impl RulesSync {
     /// count, until its stream closes or stops being current
     /// ([`Self::withdraw`], PR #106 review L1).
     pub(crate) fn commit(&self, current: &BecameCurrent<'_>) -> Adopted {
-        let staged = lock(&self.pending).adopt_fresh(&current.conn(), current.stream(), now());
+        let peer = (current.conn(), current.instance());
+        let staged = lock(&self.pending).adopt_fresh_from(peer, current.stream(), now());
         match staged {
             Some(snapshot) => self.adopt(current, snapshot),
             None => Adopted::Nothing,
@@ -469,7 +533,8 @@ impl RulesSync {
     /// order on the Unix socket's one key). [`Adopted::Nothing`] otherwise,
     /// and the caller withdraws.
     pub(crate) fn readopt(&self, current: &BecameCurrent<'_>) -> Adopted {
-        let staged = lock(&self.pending).adopted_fresh(&current.conn(), current.stream(), now());
+        let peer = (current.conn(), current.instance());
+        let staged = lock(&self.pending).adopted_fresh_from(peer, current.stream(), now());
         match staged {
             Some(snapshot) if snapshot.journal.overflowed => {
                 warn!("too many changes since the snapshot to adopt it again");
@@ -485,14 +550,74 @@ impl RulesSync {
         !lock(&self.cache).is_unknown()
     }
 
+    /// Accept a snapshot while its observations are still current. If a
+    /// rule reply arrived during processing, the daemon can retry with a
+    /// fresh list instead of overwriting the confirmed change.
+    pub(crate) fn refresh(
+        &self,
+        current: &BecameCurrent<'_>,
+        rules: Vec<Rule>,
+        receipt: Receipt,
+    ) -> bool {
+        let mut snapshot = bounded_snapshot(rules);
+        let mut cache = lock(&self.cache);
+        if cache.revision() != receipt.revision || cache.snapshot_sequence() >= receipt.sequence {
+            return false;
+        }
+
+        // Leave a reconnect's snapshot for its HELLO. Retire the previous
+        // snapshot so an overlapping stream cannot readopt stale rules.
+        let mut pending = lock(&self.pending);
+        let peer = (current.conn(), current.instance());
+        let now = now();
+        if pending.entries.iter().any(|staged| {
+            staged.peer() == peer
+                && staged.snapshot.sequence > cache.snapshot_sequence()
+                && now.saturating_duration_since(staged.at) <= PENDING_SNAPSHOT_TTL
+        }) {
+            return false;
+        }
+        pending.entries.retain(|staged| staged.peer() != peer);
+        pending.refreshed.retain(|&(key, _)| key != peer);
+        pending.refreshed.push_back((peer, receipt.sequence));
+        if pending.refreshed.len() > PENDING_SNAPSHOT_CAP {
+            pending.refreshed.pop_front();
+        }
+        drop(pending);
+
+        snapshot.observed_revision = receipt.revision;
+        snapshot.sequence = receipt.sequence;
+        let adopted = self.adopt_locked(current, snapshot, &mut cache);
+        drop(cache);
+        if adopted == Adopted::List {
+            self.publish();
+        }
+        // Leave the initial-sync generation unchanged so reconciliation
+        // doesn't perform writes that would generate another refresh.
+        true
+    }
+
     fn adopt(&self, current: &BecameCurrent<'_>, snapshot: Snapshot) -> Adopted {
-        lock(&self.cache).set_snapshot_sequence(snapshot.sequence);
+        let adopted = self.adopt_locked(current, snapshot, &mut lock(&self.cache));
+        if adopted == Adopted::List {
+            self.publish();
+            self.synced.send_modify(|generation| *generation += 1);
+        }
+        adopted
+    }
+
+    fn adopt_locked(
+        &self,
+        current: &BecameCurrent<'_>,
+        snapshot: Snapshot,
+        cache: &mut RulesCache,
+    ) -> Adopted {
+        cache.set_snapshot_sequence(snapshot.sequence);
         if let Some(total) = snapshot.over_limit {
             warn!(
                 stream = current.stream(),
                 total, "the daemon's rule snapshot is over the limit"
             );
-            let mut cache = lock(&self.cache);
             if !cache.is_unknown() {
                 cache.set_unknown();
                 let _ = self
@@ -508,21 +633,16 @@ impl RulesSync {
             rules = snapshot.rules.len(),
             "adopted the daemon's rule snapshot"
         );
-        {
-            let mut cache = lock(&self.cache);
-            cache.replace_all_at_revision(snapshot.rules, snapshot.observed_revision);
-            cache.set_left_out_at_revision(snapshot.left_out, snapshot.observed_revision);
-            cache.note_left_out_temporary(snapshot.left_out_temporary);
-            // Adopted again: what changed since the first adoption (#115).
-            if snapshot.journal.overflowed {
-                warn!("too many changes since the snapshot; adopted it without them");
-            } else {
-                snapshot.journal.replay(&mut cache);
-            }
-            self.hits.adopt_snapshot(&cache);
+        cache.replace_all_at_revision(snapshot.rules, snapshot.observed_revision);
+        cache.set_left_out_at_revision(snapshot.left_out, snapshot.observed_revision);
+        cache.note_left_out_temporary(snapshot.left_out_temporary);
+        // Adopted again: what changed since the first adoption (#115).
+        if snapshot.journal.overflowed {
+            warn!("too many changes since the snapshot; adopted it without them");
+        } else {
+            snapshot.journal.replay(cache);
         }
-        self.publish();
-        self.synced.send_modify(|generation| *generation += 1);
+        self.hits.adopt_snapshot(cache);
         Adopted::List
     }
 

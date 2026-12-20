@@ -354,6 +354,7 @@ impl UiService {
 impl Ui for UiService {
     async fn ping(&self, request: Request<PingRequest>) -> Result<Response<PingReply>, Status> {
         let peer = crate::daemon_peer::conn_key(&request);
+        let refresh_supported = self.observe_evidence(&request);
         let req = request.into_inner();
         let id = req.id;
 
@@ -362,11 +363,16 @@ impl Ui for UiService {
         // is only one of several signals the bridge treats as a heartbeat.
         self.liveness.touch();
 
-        let version = req.stats.as_ref().and_then(|stats| {
-            crate::daemon_config::DaemonVersion::parse(&stats.daemon_version)
-        });
-        if self.commands.observe_ping(peer, version, req.stats.as_ref().map(Into::into), true) {
-            self.daemon_version_changed.send_modify(|generation| *generation += 1);
+        let version = req
+            .stats
+            .as_ref()
+            .and_then(|stats| crate::daemon_config::DaemonVersion::parse(&stats.daemon_version));
+        if self
+            .commands
+            .observe_ping(peer, version, req.stats.as_ref().map(Into::into), true)
+        {
+            self.daemon_version_changed
+                .send_modify(|generation| *generation += 1);
         }
 
         // The daemon's periodic Ping carries `Statistics.events`: recent
@@ -500,7 +506,11 @@ impl Ui for UiService {
             }
         }
 
-        Ok(Response::new(PingReply { id }))
+        let mut reply = Response::new(PingReply { id });
+        if refresh_supported {
+            self.offer_refresh(&mut reply);
+        }
+        Ok(reply)
     }
 
     async fn ask_rule(&self, request: Request<Connection>) -> Result<Response<Rule>, Status> {
@@ -716,7 +726,26 @@ impl Ui for UiService {
         let receipt = self.rules.receive();
         self.liveness.touch();
         let conn = crate::daemon_peer::conn_key(&request);
+        let instance = self.instance(&request);
+        let refresh = self
+            .refresh_id(&request)
+            .map_err(Status::failed_precondition)?;
         let cfg = request.into_inner();
+        if let Some(id) = refresh {
+            if !self.commands.refresh_rules(conn, cfg.rules, receipt, id) {
+                return Err(Status::failed_precondition(
+                    "no matching current rule stream",
+                ));
+            }
+            let mut response = Response::new(ClientConfig::default());
+            evidence::acknowledge(&mut response);
+            return Ok(response);
+        }
+        // Only legacy peers rely on the age heuristic at Subscribe. Tagged
+        // snapshots wait for the matching stream to become current.
+        if instance.is_none() {
+            self.sync_evidence(true);
+        }
         // `cfg.version` is the daemon host's kernel release
         // (`core.GetKernelVersion()`, `daemon/ui/notifications.go`), not
         // opensnitchd's: logged only, never stored as the daemon version.
@@ -728,7 +757,8 @@ impl Ui for UiService {
             self.rules.learn_account_names(lookup, &cfg.rules).await;
         }
         // Staged until this connection's stream says HELLO (see `cache::rules`).
-        self.rules.stage_received(conn, cfg.rules.clone(), receipt);
+        self.rules
+            .stage_received_from(conn, cfg.rules.clone(), receipt, instance);
         {
             let mut guard = self
                 .firewall_status
@@ -736,28 +766,12 @@ impl Ui for UiService {
                 .unwrap_or_else(|e| e.into_inner());
             *guard = Some(cfg.is_firewall_running);
         }
-        // Deliberately does NOT clear `alert_store` — see that field's doc
-        // comment and `daemon_alerts`'s module doc for why a fresh
-        // `subscribe()` is the wrong trigger for that. The one exception is
-        // the eBPF-to-/proc fallback (E3): it describes a daemon session, so
-        // an old one goes, short of the startup race grace.
-        if self
-            .alert_store
-            .on_daemon_subscribe(std::time::Instant::now())
-        {
-            // No watchdog transition reports a fast daemon restart: push the
-            // report without the old fallback, as `post_alert` does.
-            if let Some(ctx) = self.diagnostics_ctx.get() {
-                if let Err(e) = ctx.publish(&self.broadcast) {
-                    debug!(error = %e, "subscribe: no GUI to receive the diagnostics report");
-                }
-            }
-        }
         Ok(Response::new(cfg))
     }
 
     async fn post_alert(&self, request: Request<Alert>) -> Result<Response<MsgResponse>, Status> {
         self.liveness.touch();
+        let instance = self.instance(&request);
         let alert = request.into_inner();
         info!(id = alert.id, type_ = alert.r#type, "alert received");
 
@@ -783,7 +797,8 @@ impl Ui for UiService {
             None => None,
         };
         if let Some(text) = text {
-            self.alert_store.record(what, alert.r#type, text);
+            self.alert_store
+                .record_from(instance, what, alert.r#type, text);
             // Push a fresh report immediately so the GUI's diagnostics
             // banner reacts without waiting for a manual recheck. Recording
             // above already happened even if no `DiagnosticsCtx` is wired up
@@ -822,9 +837,10 @@ impl Ui for UiService {
         // forever — see `StreamGuard`'s doc comment.
         let guard = StreamGuard::open(self.liveness.clone());
         // Registered before the reply loop, so HELLO can't race it; dropped on loop end/unwind.
-        let (registration, mut rx) = self
-            .commands
-            .open_stream(crate::daemon_peer::conn_key(&request));
+        let (registration, mut rx) = self.commands.open_stream_with_instance(
+            crate::daemon_peer::conn_key(&request),
+            self.instance(&request),
+        );
         let service = self.clone();
         let mut inbound = request.into_inner();
         tokio::spawn(async move {
@@ -836,8 +852,12 @@ impl Ui for UiService {
                     code = reply.code,
                     "notification reply from daemon"
                 );
-                service.commands.on_reply(registration.id(), &reply);
+                if service.commands.on_reply(registration.id(), &reply) {
+                    service.sync_evidence(false);
+                }
             }
+            drop(registration);
+            service.sync_evidence(false);
             warn!("notification reply stream ended");
             // `_guard` drops here (or during an unwind, if the loop above
             // ever panics), closing the stream.
@@ -893,6 +913,7 @@ pub(crate) fn display_summary(process: &str, dst_host: &str) -> String {
 
 #[path = "grpc_server/answer_wait.rs"]
 mod answer_wait;
+mod evidence;
 
 #[path = "grpc_server/pending_cleanup.rs"]
 mod pending_cleanup;

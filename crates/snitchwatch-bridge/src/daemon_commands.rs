@@ -71,11 +71,12 @@
 //! The number of open streams is deliberately not capped: on TCP a cap would
 //! let a local process fill it and lock the real daemon's stream out.
 
-use crate::cache::rules::{Adopted, RulesSync};
+use crate::cache::rules::{Adopted, Receipt, RulesSync};
 use crate::corr::Corr;
+use crate::daemon_alerts::Instance;
 use crate::log_ring::RingStr;
 use crate::support_bundle::{command_window::{Command, CommandWindow}, section::{CommandCounts, Statistics}};
-use snitchwatch_proto::protocol::{Action, Notification, NotificationReply, NotificationReplyCode};
+use snitchwatch_proto::protocol::{Action, Notification, NotificationReply, NotificationReplyCode, Rule};
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
@@ -221,14 +222,17 @@ pub enum CommandError {
 pub struct BecameCurrent<'locked> {
     stream: StreamId,
     conn: ConnKey,
+    instance: Option<Instance>,
     _locked: PhantomData<&'locked Inner>,
 }
 
 impl<'locked> BecameCurrent<'locked> {
-    fn new(_locked: &'locked Inner, stream: StreamId, conn: ConnKey) -> Self {
+    fn new(locked: &'locked Inner, stream: StreamId) -> Self {
+        let open = &locked.streams[&stream];
         Self {
             stream,
-            conn,
+            conn: open.conn,
+            instance: open.instance,
             _locked: PhantomData,
         }
     }
@@ -240,12 +244,17 @@ impl<'locked> BecameCurrent<'locked> {
     pub fn conn(&self) -> ConnKey {
         self.conn
     }
+
+    pub(crate) fn instance(&self) -> Option<Instance> {
+        self.instance
+    }
 }
 
 type Outcome = Result<(), CommandError>;
 
 struct OpenStream {
     conn: ConnKey,
+    instance: Option<Instance>,
     hello: Option<u64>,
     tx: mpsc::Sender<Notification>,
 }
@@ -467,6 +476,14 @@ impl DaemonCommands {
     /// Register a newly opened `Notifications` stream. The receiver yields
     /// the commands addressed to it and ends when the stream is closed.
     pub fn open_stream(&self, conn: ConnKey) -> (StreamRegistration, mpsc::Receiver<Notification>) {
+        self.open_stream_with_instance(conn, None)
+    }
+
+    pub(crate) fn open_stream_with_instance(
+        &self,
+        conn: ConnKey,
+        instance: Option<Instance>,
+    ) -> (StreamRegistration, mpsc::Receiver<Notification>) {
         let (tx, rx) = mpsc::channel(STREAM_QUEUE_CAPACITY);
         let mut inner = lock(&self.inner);
         let id = inner.next_stream;
@@ -475,6 +492,7 @@ impl DaemonCommands {
             id,
             OpenStream {
                 conn,
+                instance,
                 hello: None,
                 tx,
             },
@@ -484,6 +502,38 @@ impl DaemonCommands {
             commands: self.clone(),
         };
         (registration, rx)
+    }
+
+    /// Run a short operation while the current daemon instance cannot change.
+    pub(crate) fn with_current_instance(&self, f: impl FnOnce(Option<Instance>) -> bool) -> bool {
+        let inner = lock(&self.inner);
+        f(inner
+            .current
+            .and_then(|stream| inner.streams[&stream].instance))
+    }
+
+    /// Apply a tagged refresh to the currently committed daemon stream.
+    pub(crate) fn refresh_rules(
+        &self,
+        peer: ConnKey,
+        rules: Vec<Rule>,
+        receipt: Receipt,
+        instance: Instance,
+    ) -> bool {
+        let inner = lock(&self.inner);
+        let Some(stream) = inner.current else {
+            return false;
+        };
+        let open = &inner.streams[&stream];
+        if !inner.transport.peer_is_trusted_daemon()
+            || inner.committed_by != Some(stream)
+            || open.conn != peer
+            || open.instance != Some(instance)
+        {
+            return false;
+        }
+        self.rules
+            .refresh(&BecameCurrent::new(&inner, stream), rules, receipt)
     }
 
     /// Handle one inbound reply on `stream`. Returns whether it was a HELLO
@@ -568,13 +618,12 @@ impl DaemonCommands {
             return false;
         };
         open.hello = Some(sequence);
-        let conn = open.conn;
         inner.next_hello += 1;
         if inner.current != Some(stream) {
             inner.support_ping = None;
         }
         inner.current = Some(stream);
-        let committed = self.rules.commit(&BecameCurrent::new(inner, stream, conn));
+        let committed = self.rules.commit(&BecameCurrent::new(inner, stream));
         if committed != Adopted::Nothing {
             inner.committed_by = Some(stream);
         } else if inner.committed_by.is_some_and(|by| by != stream) {
@@ -744,9 +793,9 @@ impl DaemonCommands {
         })
     }
 
-    /// On the Unix socket, the stream that is current now holds the list if
-    /// it adopted the same snapshot as the one that closed
-    /// (`RulesSync::readopt`, PR #106 N1). Never on TCP, where the stream a
+    /// On the Unix socket, the stream that is current now can restore its
+    /// own previously adopted snapshot (`RulesSync::readopt`, PR #106 N1).
+    /// Never on TCP, where the stream a
     /// list falls back to may be another local process's: its list is
     /// withdrawn as before.
     fn readopt_for_current(&self, inner: &Inner) -> Option<StreamId> {
@@ -754,8 +803,7 @@ impl DaemonCommands {
             return None;
         }
         let next = inner.current?;
-        let conn = inner.streams.get(&next)?.conn;
-        let adopted = self.rules.readopt(&BecameCurrent::new(inner, next, conn));
+        let adopted = self.rules.readopt(&BecameCurrent::new(inner, next));
         (adopted != Adopted::Nothing).then_some(next)
     }
 

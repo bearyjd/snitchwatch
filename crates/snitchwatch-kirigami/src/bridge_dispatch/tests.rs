@@ -243,6 +243,7 @@ fn legacy_uplot_traffic_blobs_are_not_routed_to_traffic() {
 #[test]
 fn diagnostics_route_only_to_diagnostics_report() {
     let diagnostics_msg = ServerMessage::DiagnosticsReport {
+        list_failures: None,
         checks: vec![],
         process_monitor: None,
     };

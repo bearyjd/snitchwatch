@@ -96,12 +96,17 @@ pub struct StoredAlert {
     pub recorded_at: Instant,
 }
 
+mod evidence;
+pub(crate) use evidence::{Instance, ListSample};
+
 /// Map keyed by `Alert.What`, holding the most recent ERROR/WARNING alert
 /// per category. A new alert for the same `What` overwrites the previous
 /// one — only the daemon's latest word matters for the overlay. See this
 /// module's doc comment for when (and why) entries are cleared.
 #[derive(Default)]
 pub struct DaemonAlertStore {
+    // Acquire before generic_by_topic when both are needed.
+    evidence: StdMutex<evidence::Evidence>,
     by_what: StdMutex<HashMap<alert::What, StoredAlert>>,
     /// `GENERIC` alerts again, one per [`GenericTopic`], so a later alert
     /// about something else (the `EBPF-DNS` one usually follows the
@@ -175,6 +180,16 @@ impl DaemonAlertStore {
     /// doesn't decode to a known severity) — only ERROR/WARNING are stored.
     /// `text` is truncated to [`MAX_ALERT_TEXT_BYTES`] if longer.
     pub fn record(&self, what: alert::What, raw_type: i32, text: String) {
+        self.record_from(None, what, raw_type, text);
+    }
+
+    pub(crate) fn record_from(
+        &self,
+        source: Option<Instance>,
+        what: alert::What,
+        raw_type: i32,
+        text: String,
+    ) {
         let Some(severity) = AlertSeverity::from_proto(raw_type) else {
             return;
         };
@@ -185,10 +200,15 @@ impl DaemonAlertStore {
             recorded_at: Instant::now(),
         };
         if what == alert::What::Generic {
+            let topic = GenericTopic::classify(&stored.text);
+            let mut evidence = self.evidence.lock().unwrap_or_else(|e| e.into_inner());
+            if topic == GenericTopic::MonitorFallback && !evidence.accept(source, &stored) {
+                return;
+            }
             self.generic_by_topic
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(GenericTopic::classify(&stored.text), stored.clone());
+                .insert(topic, stored.clone());
         }
         self.by_what
             .lock()
@@ -214,51 +234,29 @@ impl DaemonAlertStore {
             .cloned()
     }
 
-    /// A new daemon session (Subscribe): drops the monitor-fallback alert
-    /// unless it arrived within [`FALLBACK_SUBSCRIBE_GRACE`] of `now`. Other
-    /// alerts are kept (module doc: a reconnect fixes nothing for them).
-    /// True if it dropped one.
-    ///
-    /// Known limitation (E3 review round 4): alert age is only a proxy for
-    /// daemon-session identity. opensnitchd's `ClientConfig.id` is
-    /// `ts.UnixNano()` per Subscribe, not per process
-    /// (`daemon/ui/notifications.go:52`), and nothing else in Subscribe
-    /// identifies a process, so a transport reconnect of the same daemon and
-    /// a replacement daemon look identical here. The grace window is kept
-    /// as is; a stable session id would have to come from an upstream field.
+    /// Legacy peers have no process identity, so retain the startup race grace.
     pub fn on_daemon_subscribe(&self, now: Instant) -> bool {
-        let mut guard = self
-            .generic_by_topic
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let stale = guard.get(&GenericTopic::MonitorFallback).is_some_and(|a| {
-            now.saturating_duration_since(a.recorded_at) > FALLBACK_SUBSCRIBE_GRACE
-        });
-        if stale {
-            guard.remove(&GenericTopic::MonitorFallback);
-        }
-        stale
+        self.subscribed(None, now)
     }
 
     /// Drops the monitor-fallback alert only if it was recorded at or before
     /// `sampled_at`, so one recorded after that instant (a replacement
     /// daemon's) survives. True if it dropped one.
     pub fn clear_monitor_fallback_recorded_before(&self, sampled_at: Instant) -> bool {
+        let mut evidence = self.evidence.lock().unwrap_or_else(|e| e.into_inner());
         let mut guard = self
             .generic_by_topic
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let older = guard
-            .get(&GenericTopic::MonitorFallback)
-            .is_some_and(|a| a.recorded_at <= sampled_at);
-        if older {
-            guard.remove(&GenericTopic::MonitorFallback);
-        }
-        older
+        evidence.outage(sampled_at, &mut guard)
     }
 
     /// Drops the stored `GENERIC` alert about `topic` only.
     pub fn clear_generic(&self, topic: GenericTopic) {
+        let mut evidence = self.evidence.lock().unwrap_or_else(|e| e.into_inner());
+        if topic == GenericTopic::MonitorFallback {
+            evidence.clear_pending();
+        }
         self.generic_by_topic
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -269,6 +267,8 @@ impl DaemonAlertStore {
     /// (via `DiagnosticsCtx::clear_alerts`) — see this module's doc comment
     /// for why `subscribe()` deliberately does NOT call this.
     pub fn clear(&self) {
+        let mut evidence = self.evidence.lock().unwrap_or_else(|e| e.into_inner());
+        evidence.clear_pending();
         self.by_what
             .lock()
             .unwrap_or_else(|e| e.into_inner())

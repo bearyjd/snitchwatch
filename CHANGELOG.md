@@ -266,11 +266,13 @@ analysis export. The bridge offers it only with a persistent state folder.
   [SQLite #352](https://github.com/bearyjd/snitchwatch/pull/352) ·
   [Toolchain #394](https://github.com/bearyjd/snitchwatch/pull/394)
 
-### Known dependencies
+### System daemon integration
 
-Live rule-file reloads, daemon feedback when a blocklist exceeds its budget, and captures for additional
-recommended rules still depend on OpenSnitch or Tower work. Daemon reconnects can also leave process-monitor
-fallback evidence ambiguous.
+With a matching Tower daemon, the Rules page follows file reloads even when the rule count
+stays the same. Daemon Health reports blocklist load failures and distinguishes a process
+restart from a reconnect when attributing monitor fallback alerts. Older daemons retain the
+rule-count hint and three-second fallback grace. These features need the matching system
+image. Additional recommended rules still require real host observations.
 [External dependencies #178](https://github.com/bearyjd/snitchwatch/issues/178) ·
 [Fallback identity #356](https://github.com/bearyjd/snitchwatch/issues/356)
 

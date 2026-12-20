@@ -18,6 +18,7 @@ pub const TOKEN: &str = "tray-lifecycle-token";
 
 pub fn report(firewall: CheckStatus) -> String {
     serde_json::to_string(&ServerMessage::DiagnosticsReport {
+        list_failures: None,
         checks: vec![
             DiagnosticCheck {
                 kind: CheckKind::DaemonReachable,

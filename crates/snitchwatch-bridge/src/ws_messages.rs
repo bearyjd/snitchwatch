@@ -34,7 +34,7 @@ pub use curated_wire::{
 };
 
 pub use diagnostic_wire::{
-    CheckKind, CheckStatus, DiagnosticCheck, MonitorFallback, ProcessMonitorReport,
+    CheckKind, CheckStatus, DiagnosticCheck, ListFailures, MonitorFallback, ProcessMonitorReport,
 };
 pub use history_control_wire::{HistoryControlOutcome, HistoryControlToken};
 pub use history_wire::{
@@ -291,6 +291,8 @@ pub enum ServerMessage {
         /// to `/proc` (E3). Left out otherwise, and by an older bridge.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         process_monitor: Option<ProcessMonitorReport>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        list_failures: Option<ListFailures>,
     },
     SetUndoStack {
         stack: Vec<serde_json::Value>,

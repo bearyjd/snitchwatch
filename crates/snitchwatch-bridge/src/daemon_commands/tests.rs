@@ -104,6 +104,239 @@ fn next_set_rules(rx: &mut broadcast::Receiver<ServerMessage>) -> Option<Vec<Str
     }
 }
 
+const REFRESH_INSTANCE: Instance = Instance([1; 32]);
+
+fn stage_from(fixture: &Fixture, name: &str, instance: Instance) {
+    fixture.rules.stage_received_from(
+        None,
+        vec![rule(name, true)],
+        fixture.rules.receive(),
+        Some(instance),
+    );
+}
+
+fn refresh(fixture: &Fixture, rules: Vec<Rule>) -> bool {
+    fixture
+        .commands
+        .refresh_rules(None, rules, fixture.rules.receive(), REFRESH_INSTANCE)
+}
+
+#[test]
+fn refresh_updates_rule_edits_and_membership_without_starting_reconciliation() {
+    let mut fixture = fixture(DaemonTransport::Unix);
+    stage_from(&fixture, "899-firefox", REFRESH_INSTANCE);
+    let (stream, _) = fixture
+        .commands
+        .open_stream_with_instance(None, Some(REFRESH_INSTANCE));
+    assert!(fixture.commands.on_reply(stream.id(), &hello()));
+    let synced = fixture.rules.synced();
+    let generation = *synced.borrow();
+    assert_eq!(
+        next_set_rules(&mut fixture.broadcasts),
+        Some(vec!["899-firefox".into()])
+    );
+
+    assert!(refresh(&fixture, vec![rule("899-firefox", false)]));
+    let updated = fixture.rules.cache();
+    assert!(!updated.lock().unwrap().rules().unwrap()["899-firefox"].enabled);
+    assert_eq!(
+        next_set_rules(&mut fixture.broadcasts),
+        Some(vec!["899-firefox".into()])
+    );
+
+    assert!(refresh(
+        &fixture,
+        vec![rule("899-firefox", false), rule("900-curl", true)]
+    ));
+    assert_eq!(
+        next_set_rules(&mut fixture.broadcasts),
+        Some(vec!["899-firefox".into(), "900-curl".into()])
+    );
+    assert!(refresh(&fixture, vec![rule("900-curl", true)]));
+    assert_eq!(
+        next_set_rules(&mut fixture.broadcasts),
+        Some(vec!["900-curl".into()])
+    );
+    assert_eq!(*synced.borrow(), generation);
+}
+
+#[test]
+fn refresh_requires_a_committed_trusted_stream_and_matching_identity() {
+    let mut fixture = fixture(DaemonTransport::Unix);
+    stage_from(&fixture, "899-firefox", REFRESH_INSTANCE);
+    let (stream, _) = fixture
+        .commands
+        .open_stream_with_instance(None, Some(REFRESH_INSTANCE));
+    assert!(!refresh(&fixture, Vec::new()));
+    assert!(fixture.commands.on_reply(stream.id(), &hello()));
+    assert_eq!(
+        next_set_rules(&mut fixture.broadcasts),
+        Some(vec!["899-firefox".into()])
+    );
+    assert!(!fixture.commands.refresh_rules(
+        addr(1),
+        Vec::new(),
+        fixture.rules.receive(),
+        REFRESH_INSTANCE,
+    ));
+    assert!(!fixture.commands.refresh_rules(
+        None,
+        Vec::new(),
+        fixture.rules.receive(),
+        Instance([2; 32]),
+    ));
+    assert_eq!(next_set_rules(&mut fixture.broadcasts), None);
+    drop(stream);
+    assert!(!refresh(&fixture, Vec::new()));
+
+    let user_fixture = self::fixture(DaemonTransport::UnixUser);
+    stage_from(&user_fixture, "899-firefox", REFRESH_INSTANCE);
+    let (stream, _) = user_fixture
+        .commands
+        .open_stream_with_instance(None, Some(REFRESH_INSTANCE));
+    assert!(user_fixture.commands.on_reply(stream.id(), &hello()));
+    assert!(!refresh(&user_fixture, Vec::new()));
+}
+
+#[test]
+fn refresh_rejects_stale_receipts_and_preserves_pending_reconnects() {
+    let fixture = fixture(DaemonTransport::Unix);
+    stage_from(&fixture, "old", REFRESH_INSTANCE);
+    let (stream, _) = fixture
+        .commands
+        .open_stream_with_instance(None, Some(REFRESH_INSTANCE));
+    assert!(fixture.commands.on_reply(stream.id(), &hello()));
+    let stale = fixture.rules.receive();
+    assert!(refresh(&fixture, vec![rule("new", true)]));
+    assert!(!fixture
+        .commands
+        .refresh_rules(None, Vec::new(), stale, REFRESH_INSTANCE));
+    assert_eq!(cached_names(&fixture.rules), Some(vec!["new".into()]));
+    fixture.rules.stage_received_from(
+        None,
+        vec![rule("late", true)],
+        stale,
+        Some(REFRESH_INSTANCE),
+    );
+    assert!(fixture.commands.on_reply(stream.id(), &hello()));
+    assert_eq!(cached_names(&fixture.rules), Some(vec!["new".into()]));
+
+    stage_from(&fixture, "reconnect", REFRESH_INSTANCE);
+    assert!(!refresh(&fixture, Vec::new()));
+    let (replacement, _) = fixture
+        .commands
+        .open_stream_with_instance(None, Some(REFRESH_INSTANCE));
+    assert!(fixture.commands.on_reply(replacement.id(), &hello()));
+    assert_eq!(cached_names(&fixture.rules), Some(vec!["reconnect".into()]));
+}
+
+#[test]
+fn refresh_and_confirmed_replies_update_the_cache_in_order() {
+    let mut fixture = fixture(DaemonTransport::Unix);
+    stage_from(&fixture, "899-firefox", REFRESH_INSTANCE);
+    let (stream, _commands) = fixture
+        .commands
+        .open_stream_with_instance(None, Some(REFRESH_INSTANCE));
+    assert!(fixture.commands.on_reply(stream.id(), &hello()));
+    let _ = next_set_rules(&mut fixture.broadcasts);
+    let early = fixture.rules.receive();
+    let request = fixture
+        .commands
+        .send(command(), &Corr::internal("test"))
+        .unwrap();
+    fixture.commands.on_reply(stream.id(), &ok(request.id()));
+    assert_eq!(next_set_rules(&mut fixture.broadcasts), Some(Vec::new()));
+    assert!(!fixture.commands.refresh_rules(
+        None,
+        vec![rule("899-firefox", true)],
+        early,
+        REFRESH_INSTANCE,
+    ));
+    assert_eq!(next_set_rules(&mut fixture.broadcasts), None);
+
+    assert!(refresh(&fixture, vec![rule("899-firefox", true)]));
+    let request = fixture
+        .commands
+        .send(command(), &Corr::internal("test"))
+        .unwrap();
+    fixture.commands.on_reply(stream.id(), &ok(request.id()));
+    assert_eq!(
+        next_set_rules(&mut fixture.broadcasts),
+        Some(vec!["899-firefox".into()])
+    );
+    assert_eq!(next_set_rules(&mut fixture.broadcasts), Some(Vec::new()));
+}
+
+#[test]
+fn staged_rules_and_refreshes_follow_the_daemon_instance_on_system_unix() {
+    let fixture = fixture(DaemonTransport::Unix);
+    let replacement_instance = Instance([2; 32]);
+    stage_from(&fixture, "old-daemon", REFRESH_INSTANCE);
+    stage_from(&fixture, "replacement", replacement_instance);
+    let (old, _) = fixture
+        .commands
+        .open_stream_with_instance(None, Some(REFRESH_INSTANCE));
+    let (replacement, _) = fixture
+        .commands
+        .open_stream_with_instance(None, Some(replacement_instance));
+    assert!(fixture.commands.on_reply(old.id(), &hello()));
+    assert_eq!(
+        cached_names(&fixture.rules),
+        Some(vec!["old-daemon".into()])
+    );
+    assert!(fixture
+        .commands
+        .with_current_instance(|id| id == Some(REFRESH_INSTANCE)));
+
+    assert!(refresh(&fixture, vec![rule("old-refreshed", true)]));
+    assert_eq!(
+        cached_names(&fixture.rules),
+        Some(vec!["old-refreshed".into()])
+    );
+    assert!(fixture.commands.on_reply(replacement.id(), &hello()));
+    assert_eq!(
+        cached_names(&fixture.rules),
+        Some(vec!["replacement".into()])
+    );
+
+    stage_from(&fixture, "late-old", REFRESH_INSTANCE);
+    assert!(fixture.commands.refresh_rules(
+        None,
+        vec![rule("replacement-refreshed", true)],
+        fixture.rules.receive(),
+        replacement_instance,
+    ));
+    assert_eq!(
+        cached_names(&fixture.rules),
+        Some(vec!["replacement-refreshed".into()])
+    );
+    assert!(fixture
+        .commands
+        .with_current_instance(|id| id == Some(replacement_instance)));
+    drop(replacement);
+    assert!(fixture
+        .commands
+        .with_current_instance(|id| id == Some(REFRESH_INSTANCE)));
+    // The remaining stream never adopted its late Subscribe and cannot
+    // inherit the replacement's refreshed list.
+    assert_eq!(cached_names(&fixture.rules), None);
+}
+
+#[test]
+fn untagged_stream_cannot_commit_a_tagged_snapshot() {
+    let fixture = fixture(DaemonTransport::Unix);
+    stage_from(&fixture, "tagged", REFRESH_INSTANCE);
+    let (legacy, _) = fixture.commands.open_stream(None);
+    assert!(fixture.commands.on_reply(legacy.id(), &hello()));
+    assert_eq!(cached_names(&fixture.rules), None);
+    assert!(fixture.commands.with_current_instance(|id| id.is_none()));
+    let (tagged, _) = fixture
+        .commands
+        .open_stream_with_instance(None, Some(REFRESH_INSTANCE));
+    assert!(fixture.commands.on_reply(tagged.id(), &hello()));
+    assert_eq!(cached_names(&fixture.rules), Some(vec!["tagged".into()]));
+}
+
 #[tokio::test]
 async fn ids_start_at_one_and_increase() {
     let commands = commands(DaemonTransport::Tcp);

@@ -69,6 +69,24 @@ fn status_summary(checks: &[DiagnosticCheck]) -> String {
     }
 }
 
+fn report_status(
+    checks: &[DiagnosticCheck],
+    failures: Option<snitchwatch_bridge::ws_messages::ListFailures>,
+) -> (bool, String, String) {
+    let mut detail = troubleshooting_text(checks);
+    if let Some(f) = failures.filter(|f| f.budget != 0 || f.other != 0) {
+        if !detail.is_empty() {
+            detail.push_str("\n\n");
+        }
+        detail.push_str(&format!(
+            "Blocklist files the daemon could not load — memory budget exceeded: {}, other load failures: {}. Previous entries may still be active. Check the daemon log for affected lists.",
+            f.budget, f.other
+        ));
+        return (true, SUMMARY_PROBLEM.to_string(), detail);
+    }
+    (has_problem(checks), status_summary(checks), detail)
+}
+
 /// Milliseconds since the first health report was handled: a monotonic stamp
 /// for the `snitchwatch_kirigami::health` log lines, so an owner can send log
 /// lines instead of catching a few-ms flash by eye.
@@ -167,16 +185,14 @@ impl qobject::DaemonHealthModel {
         let Ok(ServerMessage::DiagnosticsReport {
             checks,
             process_monitor,
+            list_failures,
         }) = serde_json::from_str::<ServerMessage>(&text)
         else {
             return;
         };
         let mut this = self;
-        let (problem, down, summary) = (
-            has_problem(&checks),
-            daemon_down(&checks),
-            status_summary(&checks),
-        );
+        let (problem, summary, detail) = report_status(&checks, list_failures);
+        let down = daemon_down(&checks);
         // Summary strings are fixed sentences (never check detail), so this
         // is safe to log.
         if *this.has_problem() != problem
@@ -196,7 +212,7 @@ impl qobject::DaemonHealthModel {
         this.as_mut().set_daemon_down(down);
         this.as_mut().set_status_summary(QString::from(&summary));
         this.as_mut()
-            .set_troubleshooting_text(QString::from(&troubleshooting_text(&checks)));
+            .set_troubleshooting_text(QString::from(&detail));
         let monitor = crate::tray_health::monitor_line(
             process_monitor.as_ref(),
             crate::tray_controller::local_hh_mm_secs_ago,
@@ -278,6 +294,24 @@ impl qobject::DaemonHealthModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_load_failures_raise_health_warning_without_claiming_daemon_loss() {
+        let failures = snitchwatch_bridge::ws_messages::ListFailures {
+            budget: 2,
+            other: 1,
+        };
+        let (problem, summary, detail) = report_status(&[], Some(failures));
+        assert!(problem);
+        assert_eq!(summary, SUMMARY_PROBLEM);
+        assert!(detail.contains("budget exceeded: 2"));
+        assert!(detail.contains("other load failures: 1"));
+        assert!(!daemon_down(&[]));
+        assert_eq!(
+            report_status(&[], None),
+            (false, SUMMARY_PENDING.to_string(), String::new())
+        );
+    }
 
     #[test]
     fn a_monitor_line_from_a_past_session_is_stale() {
