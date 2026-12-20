@@ -182,7 +182,8 @@ Window {
                     const expected = ["Scope: This host only", "Duration: Forever", "Actions for this group",
                         "Grouped", "Pending only", "Denied only", "From now", "Full list", "Show all",
                         "Expand", "Dismiss", "Allow all (1)", "Deny all (1)", "Copy host",
-                        "Expand / collapse group", "Group connections by app"];
+                        "Expand / collapse group", "Group connections by app",
+                        "Research unavailable: the connection session is no longer current."];
                     const absent = expected.filter(n => !probe.names[n]);
                     probe.expect(absent.length === 0, "expected names not found: " + JSON.stringify(absent));
                     probe.expect(Object.keys(probe.names).some(n => n.indexOf("Search connections.") === 0),

@@ -12,6 +12,7 @@ work together, and the Bazzite scanner is a separate workspace component.
 | Outbound app activity, prompts, and rules | Available in the published desktop Flatpak with a compatible OpenSnitch daemon and Snitchwatch system bridge. |
 | Host Firewall | Merged into the desktop source. See firewalld zones and bindings, compare Live and Saved configuration, and preview service or port edits. The published r16.2 Flatpak predates this page. |
 | Persistent connection history | The r17 source adds a desktop opt-in, paged history, app and destination filters, and recorded rule evidence. It needs a compatible host bridge that advertises `historyV1`. |
+| IP research | Source builds add a Research… action for concrete public IPv4 connections, with a provider chooser and mandatory browser preview. All providers start off. |
 
 The latest published GUI bundle is [r16.2](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2),
 built from `552eb6f8`. It predates the Host Firewall page added to main.
@@ -171,13 +172,33 @@ Panics are written to `$XDG_STATE_HOME/snitchwatch/crash.log` (default
 
 ### Privacy
 
+**Research…** on a concrete connection opens a local provider chooser, then a
+preview of the IP, provider, initial recipient host, and exact URL. Hurricane
+Electric, AbuseIPDB, and rdap.org (an intermediary) are **off by default**.
+Manage them separately under **Settings & Diagnostics → IP research providers**,
+including a minimal custom-provider add/remove form. Enabling a provider sends nothing. This
+feature sends nothing without an explicit **Open in browser** click after the
+preview; opening a menu, selecting a provider, and cancelling send nothing.
+Only the selected IP goes in the URL, not the hostname, app, or connection
+history. Your browser may identify you, and the website may contact other
+services. Copy IP, hostname, and preview URL use the local clipboard.
+
+Research accepts only canonical public unicast IPs. Private and special-use
+addresses are refused; hostnames are copy-only and group headers require a
+concrete connection. IPv6 browser routes are unverified and unavailable in
+this MVP. Browser handoff adds no GUI HTTP client, API keys, or Flatpak
+permissions (`--share=network` is not added). A failed handoff retains the
+preview for copying or an explicit retry; it never retries automatically.
+The browser research settings are independent of the existing pending-dialog
+RDAP option below.
+
 The pending-decision dialog's insight panel can show reverse-DNS and RDAP
 (online registration) info for a connection's remote IP. Reverse DNS always
 uses the system resolver. RDAP queries a third-party service (`rdap.org`)
 with the remote IP, so it is **opt-in and off by default** — enable it from
 **Settings → Diagnostics → Online research (RDAP) in decision dialog**. A
 Flatpak-sandboxed install has no network access for the GUI at all (see
-"Install on Bazzite" below), so online research there requires a
+"Install on Bazzite" below), so that in-process RDAP lookup requires a
 non-sandboxed install or an explicit network permission grant.
 
 ## Try the Kirigami shell

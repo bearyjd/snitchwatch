@@ -13,6 +13,19 @@ separately built Flatpak to ship to users.
 [Changes since r16.2](https://github.com/bearyjd/snitchwatch/compare/r16.2...b69e0429) ·
 [Tower pin](https://github.com/bearyjd/bazzite-tower/pull/318)
 
+### IP research
+
+- Concrete public IPv4 connections gain **Research…**, a provider chooser, and
+  a mandatory preview of the IP, initial recipient host, and exact URL before
+  **Open in browser**. Hurricane Electric, AbuseIPDB, and rdap.org (an
+  intermediary) default off. Provider enablement and passive interaction send
+  nothing; each browser launch requires an explicit click.
+- Settings offer separate provider switches and minimal custom-provider
+  add/remove with validation errors. Existing pending-dialog RDAP settings keep
+  their meaning and default. Hostnames remain copy-only, special-use IPs are
+  refused, and unverified IPv6 browser routes remain unavailable. The feature
+  adds no HTTP client, API keys, dependencies, or Flatpak permissions.
+
 ### Host Firewall
 
 - The r17 comparison highlights service and port differences between Live and

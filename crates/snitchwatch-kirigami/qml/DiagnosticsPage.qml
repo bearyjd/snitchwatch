@@ -84,6 +84,12 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
         }
 
+        IpResearchSettings {
+            Layout.fillWidth: true
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true }
+
         // LS redesign phase 1: what an Allow remembers and what happens to a
         // new connection when nobody is asked. Options come from the shared
         // `Durations` / `SilentModes` lists.

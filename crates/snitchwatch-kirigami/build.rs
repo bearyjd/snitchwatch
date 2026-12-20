@@ -32,6 +32,8 @@ fn main() {
                 "qml/PendingAgeTicker.qml",
                 "qml/ShownTicker.qml",
                 "qml/ConnectionActions.qml",
+                "qml/IpResearchDialog.qml",
+                "qml/IpResearchSettings.qml",
                 "qml/ClipboardCopy.qml",
                 "qml/ConnectionDetailsCopy.qml",
                 "qml/ConnectionExplanation.qml",
