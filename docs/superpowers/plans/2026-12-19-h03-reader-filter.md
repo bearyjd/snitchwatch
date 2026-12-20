@@ -22,7 +22,8 @@ SQL text and bound parameters of the window and fetch statements.
 - new `crates/snitchwatch-bridge/src/history/reader_filter.rs`: `Filter`,
   `Range`, `Scope` (validated and sorted; the only way to a digest or SQL),
   `FilterError`, `Param`/`Statement`, the digest and the predicate builder.
-- new `reader_filter_tests.rs`.
+- new `reader_filter_tests.rs` (bounds, range, digest) and
+  `reader_filter_sql_tests.rs` (SQL text, real SQLite), split to stay under 800 lines.
 - `reader_sql.rs`: the seek `WHERE` and `LIMIT` text moves into two helpers;
   `events_sql` is unchanged (same bytes); new `events_sql_ranged`,
   `seek_params`, `window_statement`, `fetch_statement`. Not called by the
@@ -71,8 +72,11 @@ escaping, max 4 values of 128 chars for `apps`/`hosts`. OD3 no index. OD5
 
 ## Risks
 
-- A LIKE on a NUL-containing value truncates in SQLite; the test pins what
-  happens and the PR body says so (the spec accepts NUL).
+- SQLite's `LIKE` reads a bound pattern as a C string, so a value with a NUL
+  matches as if it ended there (found by test: `curl\0nope` matches `curl`).
+  Harmless to safety (the value is still only a bound parameter) and looser
+  than asked; the spec accepts NUL, so it is pinned by a test and flagged for
+  H03-2 to decide whether the wire refuses control characters.
 - A NULL column makes the select-list predicate NULL, not 0: `m` is read as
   "not a match" unless it is 1 (documented; 1b reads it as `Option<i64>`).
 
