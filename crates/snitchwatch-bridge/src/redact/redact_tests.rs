@@ -152,9 +152,14 @@ fn header_values_run_to_the_end_of_the_line() {
         ("Cookie: a=b; c=d", "Cookie: [redacted]"),
         ("Set-Cookie: sid=1; Path=/", "Set-Cookie: [redacted]"),
         ("X-Api-Key: k1 and more", "X-Api-Key: [redacted]"),
+        // The value runs to the end of the line, closing quote and all.
         (
             "-H 'Authorization: Bearer abc.def' --next",
-            "-H 'Authorization: [redacted]' --next",
+            "-H 'Authorization: [redacted]",
+        ),
+        (
+            "send \"Cookie: a=\"b\"; sid=S3cret\" tail",
+            "send \"Cookie: [redacted]",
         ),
         (
             "x\nProxy-Authorization: Digest z\ny",
@@ -656,8 +661,52 @@ fn the_redaction_count_ignores_home_rewrites() {
     assert_eq!(r.redactions, 2);
 }
 
+const SOUP: &[&str] = &[
+    "token=",
+    "--password ",
+    "\u{200b}",
+    "\u{202e}",
+    "\u{feff}",
+    "\0",
+    "é",
+    "😀",
+    "Authorization: ",
+    "{\"password\":",
+    "'",
+    "\"",
+    "https://u:p@h/",
+    "/home/x/",
+    "ghp_abcdefgh1234",
+    "eyJ.eyJ.x",
+    " ",
+    "\n",
+    "\t",
+    "\\",
+    "&",
+    "=",
+    ":",
+    "?",
+    "a1B2c3D4e5F6g7H8i9J0k1L2m3N4",
+    "-o ",
+    "pass:",
+    "\u{1b}[0m",
+];
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn arbitrary_bytes_never_fail_or_exceed_a_cap(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
+        assert_bounded(&String::from_utf8_lossy(&bytes));
+    }
+
+    #[test]
+    fn secret_shapes_mixed_with_hazards_never_fail(parts in prop::collection::vec(prop::sample::select(SOUP), 0..80)) {
+        let line: String = parts.concat();
+        assert_bounded(&line);
+        let out = redact_text(&line, HOME);
+        prop_assert!(!out.chars().any(|c| c.is_control()), "control character in {out:?}");
+    }
 
     #[test]
     fn never_panics_and_respects_every_cap(s in "\\PC{0,400}") {

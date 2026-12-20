@@ -14,8 +14,9 @@ pub(super) fn is_name_byte(b: u8) -> bool {
 
 /// Header rule: a sensitive name directly before `:` hides everything after the
 /// colon to the end of the line (scheme word and spaces included), so
-/// `Authorization: Basic dXNlcjpTM2NyZXQ=` is hidden whole. The value of a
-/// header that started inside a quote stops before that quote's closer. The
+/// `Authorization: Basic dXNlcjpTM2NyZXQ=` is hidden whole. The value is never
+/// cut at a quote: a quote inside it (`Cookie: a="b"; sid=x`) must not end the
+/// hiding early, so a closing quote that ends the line goes too. The
 /// sensitive-name rules already cover `Authorization`, `Proxy-Authorization`,
 /// `Cookie`, `Set-Cookie` and `X-Api-Key`.
 pub(super) fn header_rule(s: &mut Scan) -> Result<(), RedactError> {
@@ -40,12 +41,8 @@ pub(super) fn header_rule(s: &mut Scan) -> Result<(), RedactError> {
         while value < n && matches!(s.bytes[value], b' ' | b'\t') {
             value += 1;
         }
-        let quote = start
-            .checked_sub(1)
-            .map(|q| s.bytes[q])
-            .filter(|b| matches!(b, b'\'' | b'"'));
         let mut end = value;
-        while end < n && !matches!(s.bytes[end], b'\n' | b'\r') && Some(s.bytes[end]) != quote {
+        while end < n && !matches!(s.bytes[end], b'\n' | b'\r') {
             end += 1;
         }
         s.tick(end - value)?;

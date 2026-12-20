@@ -275,7 +275,7 @@ same code. Each stage is a pure function, and stages run in order.
      stray apostrophe (`couldn't auth token=S3cret`) or a pair of them
      (`couldn't ... don't`) can also hide words inside a "balanced" quoted
      span, `redact_text` and the shell-string splitter do not trust the
-     quote-aware split alone. Whenever the text holds a quote character they
+     quote-aware split alone. Whenever the text holds a quote or a backslash character they
      run the stages (4, 5, 7, 8-rest, 9, 10 for `redact_text`; those plus 6 for
      a shell string) over **both** the quote-aware words and a **plain split**
      on space and control whitespace that ignores quotes. A value is hidden if
@@ -356,6 +356,9 @@ same code. Each stage is a pure function, and stages run in order.
      processed as above **and** the whole string is also split plainly and
      scanned as free text with **stages 4, 5, 6 (every row, to every word), 7,
      8 and 9**; the union of both results is hidden (the M2 rule of stage 2).
+     The plain split and the union are used not only when the splitter fails
+     but **whenever the string holds a quote or a backslash** (the M2 rule:
+     two stray apostrophes pair up without any failure).
 4. **URL credentials.** Replace the userinfo in `scheme://user[:pass]@host`
    with `[redacted]@`. Replace the values of query parameters whose names are
    sensitive (rules below) with `[redacted]`.
@@ -409,7 +412,15 @@ same code. Each stage is a pure function, and stages run in order.
    character, so the entropy rule below tends to miss it. Owner decision OD4
    covers an optional high-entropy rule: any run of 24 or more
    `[A-Za-z0-9+/_=-]` characters with at least 4.0 bits/char Shannon entropy
-   becomes `[redacted: looks like a secret]`.
+   becomes `[redacted: looks like a secret]`. The rules work on maximal runs
+   (no sliding windows) and a token must start at a boundary (not right after a
+   letter or digit; a JWT also not after `-`, `_` or `.`). **Minimum lengths
+   (made explicit in C06-1a):** a prefix token needs at least 8 characters of
+   `[A-Za-z0-9_-]` after its prefix (`sk-short` and `task-…` are left alone),
+   `AKIA` needs 16 more uppercase letters or digits, and a JWT needs three
+   dot-separated parts whose first two are non-empty. A hex or entropy run
+   inside one of these words hides the whole run, so `tok=ghp_…` becomes
+   `[redacted]` as a whole word (accepted over-redaction).
 10. **Home paths.** In the cwd, the tree paths and the arguments:
     - The caller passes `owner_home: Option<&str>`: the home directory of the
       uid that owns the process (`Connection.user_id`), taken from the
@@ -505,7 +516,9 @@ on `_`, `-`, `.` and camelCase boundaries (`awsSecretAccessKey` gives `aws`,
   filesystem. A URL with
   credentials in a log line is therefore redacted by stage 4, a `token=…` by
   stage 7, and a hex or JWT token by stage 9. It does **not** hide hosts, IP
-  addresses or non-home paths, and O04 says so.
+  addresses or non-home paths, **except** a long path (or any run) that the
+  OD4 entropy rule flags: `/run/user/1000/snitchwatch-grpc/bridge` is 38
+  characters at 4.06 bits per character and is hidden. O04 says so.
 
 **Output.** Each argument becomes a string with `[redacted]` markers.
 `redactions` counts the replacements, and `rulesVersion` names the rule set
