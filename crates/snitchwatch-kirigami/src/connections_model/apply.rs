@@ -410,7 +410,9 @@ impl qobject::ConnectionsModel {
         // A user-driven filter change starts a new investigation: forget
         // collapses made under the previous one (the attention-facts refresh
         // does not come through here, so a rules update keeps them).
-        self.as_mut().rust_mut().grouping.reset_filter_collapsed();
+        if &filter != self.store.filter() {
+            self.as_mut().rust_mut().grouping.reset_filter_collapsed();
+        }
         if self.grouped {
             self.as_mut().rust_mut().store.set_filter(filter);
             let projection = self.compute_grouped_projection();
@@ -487,8 +489,15 @@ impl qobject::ConnectionsModel {
         // so when its program and domain are open (issue #20: never force open
         // what the user collapsed) open just the host, with ranged signals, so
         // the row is in the projection to select.
-        let filtered = self.store.filter().is_active();
+        let filter = self.store.filter();
+        let filtered = filter.is_active();
+        let matches_filter = !filtered
+            || self
+                .store
+                .row_by_id(&target)
+                .is_some_and(|row| filter.matches(row));
         if self.grouped
+            && matches_filter
             && if filtered {
                 self.as_mut()
                     .rust_mut()
