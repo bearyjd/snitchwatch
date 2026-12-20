@@ -1,9 +1,7 @@
 // Snitchwatch — Kirigami shell entry point.
 //
-// Task 5 scaffold: a Kirigami.ApplicationWindow with a placeholder page.
-// Phase 3b fills the pageStack with the Connections / Rules / Blocklists /
-// Traffic pages task-by-task. App identity is bound from the Rust `AppInfo`
-// QObject (no hardcoded strings in QML).
+// The application window and page stack. App identity is bound from the Rust
+// `AppInfo` QObject (no hardcoded strings in QML).
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
