@@ -77,16 +77,33 @@ pub struct Redacted {
 /// 3 and 6 are not run: a log line is not a command. Hosts, IP addresses and
 /// non-home paths survive. Never panics; a stage error hides the whole line.
 pub fn redact_text(line: &str, owner_home: Option<&str>) -> String {
-    try_redact_text(line, owner_home)
+    fail_closed(try_redact_text(line, owner_home))
+}
+
+/// The text of a result, or the fixed marker when a stage failed.
+fn fail_closed(result: Result<RedactedText, RedactError>) -> String {
+    result
         .map(|r| r.text)
         .unwrap_or_else(|_| FAILED_MARKER.to_string())
 }
 
 /// [`redact_text`] with the error and the counters visible.
 pub fn try_redact_text(line: &str, owner_home: Option<&str>) -> Result<RedactedText, RedactError> {
+    redact_with_limit(line, owner_home, None)
+}
+
+/// `limit` replaces the work budget (tests use it to force the error path).
+fn redact_with_limit(
+    line: &str,
+    owner_home: Option<&str>,
+    limit: Option<usize>,
+) -> Result<RedactedText, RedactError> {
     let bounded = bound_input(line);
     let canonical = hazards::strip_hazards_keep_whitespace(bounded.examined);
-    let mut scan = Scan::new(&canonical);
+    let mut scan = match limit {
+        Some(limit) => Scan::with_limit(&canonical, limit),
+        None => Scan::new(&canonical),
+    };
     scan.tick(canonical.len())?;
 
     if bounded.touches_cut {

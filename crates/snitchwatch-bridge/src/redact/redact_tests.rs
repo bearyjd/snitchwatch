@@ -3,7 +3,7 @@
 use super::bounds::{
     MAX_INPUT_BYTES_PER_ARG, MAX_TOTAL_CHARS, STEP_LIMIT_BASE, STEP_LIMIT_PER_BYTE,
 };
-use super::{redact_text, try_redact_text, FAILED_MARKER};
+use super::{redact_text, try_redact_text, RedactError, FAILED_MARKER};
 use proptest::prelude::*;
 
 const HOME: Option<&str> = Some("/home/me");
@@ -619,10 +619,28 @@ fn two_mib_argument_and_100k_words() {
 }
 
 #[test]
-fn an_exceeded_step_budget_hides_the_whole_line() {
-    // `FAILED_MARKER` is what `redact_text` returns when `try_redact_text`
-    // errors; the error path is exercised through the public constant only.
+fn an_exceeded_step_budget_fails_closed() {
+    let line = "token=S3cret ".repeat(20);
+    let r = super::redact_with_limit(&line, HOME, Some(10));
+    assert_eq!(r, Err(RedactError::StepBudget));
+    // `redact_text` turns any error into the fixed marker: nothing leaks.
+    assert_eq!(super::fail_closed(r), FAILED_MARKER);
     assert_eq!(FAILED_MARKER, "[redacted: redaction failed]");
+    // The same line with the real budget succeeds.
+    assert!(super::redact_with_limit(&line, HOME, None).is_ok());
+}
+
+#[test]
+fn the_redaction_count_ignores_home_rewrites() {
+    let r = try_redact_text("cd /home/other/x /home/me/y", HOME).unwrap();
+    assert_eq!(
+        (r.redactions, r.text.as_str()),
+        (0, "cd /home/[user]/x ~/y")
+    );
+    let r = try_redact_text("--token=a --password b host=h /home/other", HOME).unwrap();
+    assert_eq!(r.redactions, 2);
+    let r = try_redact_text("Authorization: x\nCookie: y", HOME).unwrap();
+    assert_eq!(r.redactions, 2);
 }
 
 proptest! {

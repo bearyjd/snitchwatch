@@ -50,12 +50,16 @@ pub(super) struct Scan<'a> {
 
 impl<'a> Scan<'a> {
     pub fn new(text: &'a str) -> Self {
+        Self::with_limit(text, STEP_LIMIT_BASE + STEP_LIMIT_PER_BYTE * text.len())
+    }
+
+    pub fn with_limit(text: &'a str, limit: usize) -> Self {
         Self {
             text,
             bytes: text.as_bytes(),
             spans: Vec::new(),
             steps: 0,
-            limit: STEP_LIMIT_BASE + STEP_LIMIT_PER_BYTE * text.len(),
+            limit,
         }
     }
 
