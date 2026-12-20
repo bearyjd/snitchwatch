@@ -96,6 +96,7 @@ Item {
         // Pilot pages of the rounded style pass.
         { name: "about", page: "about" },
         { name: "silent-mode", page: "silentMode" },
+        { name: "profile-recent-changes", page: "profiles", profileAuditDemo: true, size: [900, 1050] },
         // History with a server-side search: the controller is seeded with
         // state (no bridge in demo mode), as a bridge with historyFilterV1
         // would leave it after partial and exhausted searches.
@@ -214,6 +215,12 @@ Item {
             if (shot.historyDemo) {
                 // The page was just created (or is current): seed it on the next frame.
                 Qt.callLater(function () { runner.seedHistory(shot.historyDemo === "custom"); });
+            }
+            if (shot.profileAuditDemo) {
+                Qt.callLater(function () {
+                    const panel = runner.findItem(runner.window.pageStack.currentItem, "profileAuditSection");
+                    if (panel) panel.expanded = true;
+                });
             }
             if (shot.expandGroups) {
                 // The page was just created; its groups appear on the next frame.

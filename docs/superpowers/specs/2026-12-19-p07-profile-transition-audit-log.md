@@ -504,8 +504,14 @@ Reply:
 ```json
 {"action":"profileAudit","requestId":"pa-1","outcome":"page",
  "records":[ … newest first … ],"nextBeforeSeq":992,
- "persistent":true,"reason":null,"droppedSinceLoad":0,"recordsKept":200,"maxAgeDays":90}
+ "persistent":true,"reason":null,"droppedSinceLoad":0,"recordsKept":200,"maxAgeDays":90,
+ "networkSettings":{"enabled":false,"consent":null}}
 ```
+
+The optional `networkSettings` snapshot describes the writer state used for the
+page. It carries the current consent, including `acceptedByUid`, when present.
+A GUI that receives an older page without it can show history and keeps the
+network recording controls unavailable until it learns the setting.
 
 Other outcomes are:
 

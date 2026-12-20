@@ -69,6 +69,7 @@ async fn profile_audit_replies_are_private_and_writer_backed() {
     assert_eq!(page["persistent"], true);
     assert_eq!(page["recordsKept"], 200);
     assert_eq!(page["maxAgeDays"], 90);
+    assert_eq!(page["networkSettings"]["enabled"], false);
     let records = page["records"].as_array().unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["kind"], "cleared");
@@ -107,6 +108,10 @@ async fn profile_audit_replies_are_private_and_writer_backed() {
     );
     assert_eq!(enabled["consent"]["acceptedByUid"], owner_uid);
     assert!(enabled["erased"].is_null());
+    let informed = request(&mut second, json!({"action": "profileAudit", "requestId": "consent"})).await;
+    assert_eq!(informed["networkSettings"]["enabled"], true);
+    assert_eq!(informed["networkSettings"]["consent"]["acceptedByUid"], owner_uid);
+
     let disabled = request(
         &mut first,
         json!({

@@ -42,7 +42,10 @@ pub use history_wire::{
     HistoryStatus, QueryCursor,
 };
 pub use process_details_wire::ProcessDetailsOutcome;
-pub use profile_audit_wire::{PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID, ProfileAuditConsent, ProfileAuditOutcome};
+pub use profile_audit_wire::{
+    PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID, ProfileAuditConsent, ProfileAuditNetworkSettings,
+    ProfileAuditOutcome,
+};
 pub use profile_wire::{ProfileRuleWire, ProfileSummary};
 pub use reply_to::ReplyTo;
 pub use rule_wire::{RuleCommandOutcome, RuleHitWire};

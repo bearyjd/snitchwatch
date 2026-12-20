@@ -101,6 +101,8 @@ pub fn interests_profiles(msg: &ServerMessage) -> bool {
         msg,
         ServerMessage::SetProfiles { .. }
             | ServerMessage::ProfileChanged { .. }
+            | ServerMessage::Authenticated { .. }
+            | ServerMessage::ProfileAudit { .. }
             | ServerMessage::RuleCommandResult { .. }
     )
 }

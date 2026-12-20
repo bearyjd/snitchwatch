@@ -167,11 +167,16 @@ Kirigami.ScrollablePage {
         currentIndex: -1
         reuseItems: true
 
+        footer: ProfileAuditSection {
+            width: list.width
+            model: page.model
+        }
+
         Kirigami.PlaceholderMessage {
             parent: list
             anchors.centerIn: parent
             width: list.width - (Kirigami.Units.largeSpacing * 4)
-            visible: !page.model || page.model.count === 0
+            visible: (!page.model || page.model.count === 0) && !(list.footerItem && list.footerItem.expanded)
             icon.name: "preferences-system-network"
             text: "No profiles yet"
             explanation: "Create a profile above, e.g. \"At Home\" or \"Public Wi-Fi\", then set its network matchers to auto-activate it."

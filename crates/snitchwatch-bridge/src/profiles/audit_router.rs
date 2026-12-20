@@ -4,12 +4,12 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::audit::{MAX_AGE_DAYS, MAX_RECORDS};
+use super::audit::{NetworkIds, MAX_AGE_DAYS, MAX_RECORDS};
 use super::audit_writer::{AuditHandle, ClearAnswer, NetworksAnswer, PageReply, Pending, Refused};
 use super::ProfilesManager;
 use crate::ws_messages::{
-    ClientMessage, ProfileAuditConsent, ProfileAuditOutcome as Outcome, ServerMessage,
-    PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID,
+    ClientMessage, ProfileAuditConsent, ProfileAuditNetworkSettings,
+    ProfileAuditOutcome as Outcome, ServerMessage, PROFILE_AUDIT_NETWORKS_CONSENT_TEXT_ID,
 };
 use crate::Corr;
 use tokio::time::{timeout_at, Instant};
@@ -191,6 +191,7 @@ impl Submitted {
                 dropped_since_load: reply.dropped_since_load,
                 records_kept: MAX_RECORDS,
                 max_age_days: MAX_AGE_DAYS,
+                network_settings: Some(network_settings(reply.network_ids)),
             }),
             Self::Clear(pending) => pending.wait().await.map(|reply| Outcome::Cleared {
                 cleared: reply.cleared,
@@ -202,8 +203,7 @@ impl Submitted {
     }
 }
 
-fn networks(reply: NetworksAnswer) -> Outcome {
-    let settings = reply.settings;
+fn network_settings(settings: NetworkIds) -> ProfileAuditNetworkSettings {
     let consent =
         settings
             .consent_text_id
@@ -213,8 +213,16 @@ fn networks(reply: NetworksAnswer) -> Outcome {
                 accepted_ms,
                 accepted_by_uid: settings.accepted_by_uid,
             });
-    Outcome::Networks {
+    ProfileAuditNetworkSettings {
         enabled: settings.enabled,
+        consent,
+    }
+}
+
+fn networks(reply: NetworksAnswer) -> Outcome {
+    let ProfileAuditNetworkSettings { enabled, consent } = network_settings(reply.settings);
+    Outcome::Networks {
+        enabled,
         consent,
         erased: reply.erased,
         reason: reply.reason.map(str::to_owned),

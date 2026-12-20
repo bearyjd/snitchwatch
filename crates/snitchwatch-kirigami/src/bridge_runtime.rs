@@ -63,6 +63,7 @@ struct ConnectionState {
     curated_broad_opt_in: bool,
     analysis_export: bool,
     history: bool,
+    profile_audit: bool,
     /// `bridge_capabilities::HISTORY_CONTROL_V1`: preview, clear, delete.
     history_control: bool,
     /// `bridge_capabilities::HISTORY_FILTER_V1`: `historyQuery` may carry a
@@ -137,6 +138,11 @@ impl BridgeHandles {
     pub fn threat_feeds_consent_v2(&self) -> bool {
         let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
         state.connected && state.threat_feeds && state.threat_feeds_consent_v2
+    }
+
+    pub(crate) fn profile_audit_session(&self) -> Option<u64> {
+        let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
+        (state.connected && state.profile_audit).then_some(state.connection_id)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ReceivedServerMessage> {
@@ -262,6 +268,15 @@ impl BridgeHandles {
             ClientMessage::RequestCacheSummaryExport { .. }
                 | ClientMessage::CancelCacheSummaryExport { .. }
         ) && (expected_session.is_none() || !connection.analysis_export)
+        {
+            return Err(SendClientMessageError::StaleSession);
+        }
+        if matches!(
+            message,
+            ClientMessage::ProfileAudit { .. }
+                | ClientMessage::ProfileAuditClear { .. }
+                | ClientMessage::ProfileAuditNetworks { .. }
+        ) && (expected_session.is_none() || !connection.profile_audit)
         {
             return Err(SendClientMessageError::StaleSession);
         }
@@ -506,6 +521,7 @@ async fn connect_and_relay(
         state.analysis_export =
             advertised(snitchwatch_bridge::bridge_capabilities::AI_CACHE_SUMMARY_EXPORT_V1);
         state.history = advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_V1);
+        state.profile_audit = advertised(snitchwatch_bridge::bridge_capabilities::PROFILE_AUDIT_V1);
         state.history_control =
             advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_CONTROL_V1);
         state.history_filter =
@@ -639,6 +655,7 @@ fn mark_connected_with(
     state.curated_broad_opt_in = false;
     state.analysis_export = false;
     state.history = false;
+    state.profile_audit = false;
     state.history_control = false;
     state.history_filter = false;
     state.threat_feeds = false;
@@ -699,6 +716,7 @@ fn disconnect_and_discard(
         state.curated_broad_opt_in = false;
         state.analysis_export = false;
         state.history = false;
+        state.profile_audit = false;
         state.history_control = false;
         state.history_filter = false;
         state.threat_feeds = false;

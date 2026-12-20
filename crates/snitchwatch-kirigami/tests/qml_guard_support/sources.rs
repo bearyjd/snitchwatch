@@ -96,6 +96,7 @@ pub const SIZED_SHEET: &str = include_str!("../../qml/SizedOverlaySheet.qml");
 /// (checked against the directory by `all_qml_files_are_covered`).
 pub const ALL_QML: &[(&str, &str)] = &[
     ("HistoryPage.qml", include_str!("../../qml/HistoryPage.qml")),
+    ("BridgeRequests.qml", include_str!("../../qml/BridgeRequests.qml")),
     (
         "ThreatFeedsPage.qml",
         include_str!("../../qml/ThreatFeedsPage.qml"),
@@ -429,6 +430,10 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/OnboardingPage.qml"),
     ),
     ("PendingDecisionSheet.qml", PENDING_SHEET),
+    (
+        "ProfileAuditSection.qml",
+        include_str!("../../qml/ProfileAuditSection.qml"),
+    ),
     ("ProfilesPage.qml", PROFILES_PAGE),
     (
         "PromptSlotBanner.qml",
