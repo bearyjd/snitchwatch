@@ -52,6 +52,21 @@ fn unit_section_splitter_ignores_comments_and_attributes_lines_to_sections() {
 }
 
 #[test]
+fn system_bridge_does_not_wait_for_time_sync() {
+    let body = read("packaging/system/snitchwatch-system-bridge.service");
+    let sections = unit_sections(&body);
+    for line in section_lines(&sections, "[Unit]") {
+        let (_, units) = line.split_once('=').unwrap();
+        assert!(
+            !units
+                .split_whitespace()
+                .any(|unit| unit == "time-sync.target"),
+            "{line}"
+        );
+    }
+}
+
+#[test]
 fn bluebuild_recipe_installs_and_enables_opensnitchd() {
     let body = read("packaging/bluebuild/recipe.yml");
     for needle in [

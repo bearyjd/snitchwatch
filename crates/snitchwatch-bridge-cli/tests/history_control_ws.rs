@@ -415,6 +415,14 @@ async fn scoped_removal_runs_end_to_end_over_the_authenticated_socket() {
     ] {
         assert_eq!(control(&mut client, bad).await["outcome"], "invalidRequest");
     }
+    let whole_store = control(
+        &mut client,
+        json!({"action": "historyRangePreview", "requestId": "whole", "fromMs": 100, "toMs": 301}),
+    )
+    .await;
+    assert_eq!(whole_store["outcome"], "unavailable", "{whole_store}");
+    assert!(whole_store.get("token").is_none(), "{whole_store}");
+
     let range = control(
         &mut client,
         json!({"action": "historyRangePreview", "requestId": "p1", "fromMs": 150, "toMs": 350}),

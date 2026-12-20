@@ -98,6 +98,54 @@ fn a_range_preview_refuses_an_empty_or_inverted_window() {
 }
 
 #[test]
+fn range_whole_store_preview_directs_to_clear() {
+    let rig = gate_rig(Limits::default());
+    seed(&rig, &[("a", 100)]);
+    let client = rig.gate.preview_client();
+    assert!(matches!(
+        client.preview_range(i64::MIN, i64::MAX),
+        Err(Refused::Unavailable(reason)) if reason.contains("clear the history")
+    ));
+    assert_eq!(hosts(&rig), ["a"]);
+    let clear = client.preview().unwrap();
+    assert_eq!(clear.count, 1);
+    assert!(client.clear(clear.token).is_ok());
+    assert!(hosts(&rig).is_empty());
+}
+
+#[test]
+fn range_whole_store_confirmation_refuses_after_the_survivor_disappears() {
+    let rig = gate_rig(Limits::default());
+    seed(&rig, &[("outside", 100), ("inside", 200)]);
+    let client = rig.gate.preview_client();
+    let token = client.preview_range(200, 300).unwrap().token;
+    remove_outside_row(&rig);
+    assert!(matches!(
+        client.delete_range(token),
+        Err(Refused::Unavailable(reason)) if reason.contains("clear the history")
+    ));
+    assert_eq!(hosts(&rig), ["inside"]);
+    assert_eq!(
+        count(
+            &rig.location,
+            "SELECT COUNT(*) FROM gaps WHERE cause = 'evicted'"
+        ),
+        0
+    );
+    assert!(rig.gate.slot().get().is_some());
+}
+
+fn remove_outside_row(rig: &GateRig) {
+    let conn = rusqlite::Connection::open(rig.location.db_path()).unwrap();
+    conn.busy_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        conn.execute("DELETE FROM events WHERE dst_host = 'outside'", [])
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
 fn a_range_delete_removes_exactly_the_window_and_its_orphaned_snapshots() {
     let rig = gate_rig(Limits::default());
     seed(&rig, &[("a", 100), ("b", 200), ("c", 300), ("d", 400)]);
@@ -127,10 +175,11 @@ fn a_range_delete_removes_exactly_the_window_and_its_orphaned_snapshots() {
 #[test]
 fn what_was_accepted_after_the_preview_survives_inside_the_window() {
     let rig = gate_rig(Limits::default());
-    seed(&rig, &[("a", 200), ("b", 250)]);
+    seed(&rig, &[("outside", 50), ("a", 200), ("b", 250)]);
     let client = rig.gate.preview_client();
     let token = client.preview_range(100, 300).unwrap().token;
     seed(&rig, &[("late", 260)]);
+    remove_outside_row(&rig);
     assert_eq!(client.delete_range(token), Ok(2));
     assert_eq!(hosts(&rig), ["late"]);
 }
@@ -144,15 +193,15 @@ fn a_token_is_authority_for_its_own_operation_only() {
         fs::read(rig.location.db_path()).unwrap(),
         fs::read(rig.location.settings_path()).unwrap(),
     );
-    let range = client.preview_range(0, 1_000).unwrap().token;
+    let range = client.preview_range(0, 200).unwrap().token;
     assert_eq!(client.clear(range), Err(Refused::StaleToken));
-    let range = client.preview_range(0, 1_000).unwrap().token;
+    let range = client.preview_range(0, 200).unwrap().token;
     assert_eq!(client.delete(range), Err(Refused::StaleToken));
     let all = client.preview().unwrap().token;
     assert_eq!(client.delete_range(all), Err(Refused::StaleToken));
     let all = client.preview().unwrap().token;
     assert_eq!(client.reduce_retention(all), Err(Refused::StaleToken));
-    let range = client.preview_range(0, 1_000).unwrap().token;
+    let range = client.preview_range(0, 200).unwrap().token;
     assert_eq!(client.reduce_retention(range), Err(Refused::StaleToken));
     assert_eq!(fs::read(rig.location.db_path()).unwrap(), db);
     assert_eq!(fs::read(rig.location.settings_path()).unwrap(), settings);
@@ -162,7 +211,7 @@ fn a_token_is_authority_for_its_own_operation_only() {
 #[test]
 fn another_connection_cannot_spend_a_scoped_token() {
     let rig = gate_rig(Limits::default());
-    seed(&rig, &[("a", 100)]);
+    seed(&rig, &[("a", 100), ("kept", 1_000)]);
     let token = rig
         .gate
         .preview_client()
@@ -171,7 +220,7 @@ fn another_connection_cannot_spend_a_scoped_token() {
         .token;
     let other = rig.gate.open_preview_session();
     assert_eq!(other.handle().delete_range(token), Err(Refused::StaleToken));
-    assert_eq!(rows(&rig), 1);
+    assert_eq!(rows(&rig), 2);
     assert_eq!(rig.gate.preview_client().delete_range(token), Ok(1));
 }
 
@@ -182,7 +231,7 @@ fn a_stuck_reader_refuses_a_range_delete_with_nothing_changed() {
         extension: Duration::from_millis(30),
         ..Limits::default()
     });
-    seed(&rig, &[("a", 100)]);
+    seed(&rig, &[("a", 100), ("kept", 1_000)]);
     let client = rig.gate.preview_client();
     let token = client.preview_range(0, 1_000).unwrap().token;
     let (db, generation) = (
@@ -207,7 +256,7 @@ fn a_changed_set_is_refused_and_recording_goes_on() {
     let rig = gate_rig(Limits::default());
     seed(&rig, &[("a", 100), ("b", 200)]);
     let client = rig.gate.preview_client();
-    let token = client.preview_range(0, 1_000).unwrap().token;
+    let token = client.preview_range(0, 200).unwrap().token;
     // Coalescing raises a repeat count without a new maximum id.
     let db = rusqlite::Connection::open(rig.location.db_path()).unwrap();
     db.execute("UPDATE events SET repeat_count = repeat_count + 1", [])
@@ -224,7 +273,7 @@ fn a_leftover_journal_refuses_and_leaves_the_files_alone() {
     let rig = gate_rig(Limits::default());
     seed(&rig, &[("a", 100), ("b", 200)]);
     let client = rig.gate.preview_client();
-    let token = client.preview_range(0, 1_000).unwrap().token;
+    let token = client.preview_range(0, 200).unwrap().token;
     let journal = rig.location.dir().join("history.db-journal");
     let result = client.delete_range_observed(token, &|step| {
         if step == ScopedStep::Begin {
@@ -248,6 +297,7 @@ fn removal_is_chunked_with_a_marker_and_stops_at_its_time_limit() {
     let many: Vec<(String, i64)> = (0..100).map(|i| (format!("h{i}"), 1_000 + i)).collect();
     let many: Vec<(&str, i64)> = many.iter().map(|(h, t)| (h.as_str(), *t)).collect();
     seed(&rig, &many);
+    seed(&rig, &[("kept", 10_000)]);
     let client = rig.gate.preview_client();
     let token = client.preview_range(0, 10_000).unwrap().token;
     let chunks = RefCell::new(0);
@@ -261,7 +311,7 @@ fn removal_is_chunked_with_a_marker_and_stops_at_its_time_limit() {
     };
     assert_eq!(*chunks.borrow(), 1, "one chunk, then the time limit");
     assert!(events > 0 && events < 100, "{events}");
-    assert_eq!(rows(&rig), 100 - events as i64, "what was removed stays so");
+    assert_eq!(rows(&rig), 101 - events as i64, "what was removed stays so");
     assert!(rig.gate.slot().get().is_some(), "recording resumed");
     assert_eq!(
         count(
@@ -279,11 +329,11 @@ fn a_set_that_fits_one_chunk_is_not_called_partial_when_time_is_spent() {
         removal: Duration::ZERO,
         ..Limits::default()
     });
-    seed(&rig, &[("a", 100), ("b", 200), ("c", 300)]);
+    seed(&rig, &[("a", 100), ("b", 200), ("c", 300), ("kept", 1_000)]);
     let client = rig.gate.preview_client();
     let token = client.preview_range(0, 1_000).unwrap().token;
     assert_eq!(client.delete_range(token), Ok(3));
-    assert_eq!(rows(&rig), 0);
+    assert_eq!(hosts(&rig), ["kept"]);
 }
 
 #[test]
@@ -292,6 +342,7 @@ fn a_full_removal_takes_every_chunk_with_its_marker() {
     let many: Vec<(String, i64)> = (0..100).map(|i| (format!("h{i}"), 1_000 + i)).collect();
     let many: Vec<(&str, i64)> = many.iter().map(|(h, t)| (h.as_str(), *t)).collect();
     seed(&rig, &many);
+    seed(&rig, &[("kept", 10_000)]);
     let client = rig.gate.preview_client();
     let token = client.preview_range(0, 10_000).unwrap().token;
     let chunks = RefCell::new(0);
@@ -304,8 +355,8 @@ fn a_full_removal_takes_every_chunk_with_its_marker() {
         Ok(100)
     );
     assert_eq!(*chunks.borrow(), 4, "100 rows in chunks of 32");
-    assert_eq!(rows(&rig), 0);
-    assert_eq!(snapshots(&rig), 0);
+    assert_eq!(hosts(&rig), ["kept"]);
+    assert_eq!(snapshots(&rig), 1);
     assert_eq!(
         count(
             &rig.location,
@@ -318,7 +369,7 @@ fn a_full_removal_takes_every_chunk_with_its_marker() {
 #[test]
 fn the_not_recorded_window_is_a_disabled_gap_not_silence() {
     let rig = gate_rig(Limits::default());
-    seed(&rig, &[("a", 100)]);
+    seed(&rig, &[("a", 100), ("kept", 1_000)]);
     let client = rig.gate.preview_client();
     let token = client.preview_range(0, 1_000).unwrap().token;
     client.delete_range(token).unwrap();
@@ -522,7 +573,7 @@ fn a_first_chunk_failure_of_a_range_delete_removes_nothing() {
     let rig = gate_rig(Limits::default());
     seed(&rig, &[("a", 100), ("b", 200)]);
     let client = rig.gate.preview_client();
-    let token = client.preview_range(0, 1_000).unwrap().token;
+    let token = client.preview_range(0, 200).unwrap().token;
     let result = with_fault(Fault::FirstChunk, || client.delete_range(token));
     assert!(matches!(result, Err(Refused::Unavailable(_))), "{result:?}");
     assert_eq!(hosts(&rig), ["a", "b"]);
@@ -532,7 +583,7 @@ fn a_first_chunk_failure_of_a_range_delete_removes_nothing() {
 #[test]
 fn a_range_with_nothing_in_it_is_not_previewed() {
     let rig = gate_rig(Limits::default());
-    seed(&rig, &[("a", 100)]);
+    seed(&rig, &[("a", 100), ("kept", 1_000)]);
     let client = rig.gate.preview_client();
     let other = client.preview_range(0, 1_000).unwrap().token;
     let generation = rig.gate.generation().current();
