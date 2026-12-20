@@ -26,6 +26,10 @@ use super::row_store::Verdict;
 use crate::geo::resolver::{Resolved, SharedResolver};
 use std::borrow::Cow;
 
+// The tokenizer is shared with History (`crate::chip_grammar`); the names stay
+// reachable here for `chips.rs` and the tests.
+use crate::chip_grammar::{split_tokens, tokenize, Token};
+
 /// One parsed search term. Terms are separated by whitespace and AND-ed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Term {
@@ -52,95 +56,13 @@ enum Term {
     Free(String),
 }
 
-/// One whitespace-separated token of a query, with where it sits in the text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Token {
-    /// The token with its quote characters removed.
-    text: String,
-    /// True when the token started with a quote: a phrase is always free
-    /// text, even if it contains a colon.
-    phrase: bool,
-    /// Byte range of the token in the query, quotes included.
-    start: usize,
-    end: usize,
-    /// A quote was opened and never closed, so the token took the rest of the
-    /// string.
-    unterminated: bool,
-}
-
-/// Split `query` on whitespace, keeping a double-quoted phrase together with
-/// its quotes stripped. An unterminated quote takes the rest of the string.
-/// The spans let the chips (`chips.rs`) cut one token out of the original
-/// text without rewriting the rest.
-fn tokenize(query: &str) -> Vec<Token> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut started_quoted = false;
-    let mut start = 0;
-    let mut end = 0;
-    let mut in_token = false;
-    let mut in_quote = false;
-    for (idx, ch) in query.char_indices() {
-        match ch {
-            '"' => {
-                if !in_token {
-                    in_token = true;
-                    started_quoted = true;
-                    start = idx;
-                }
-                in_quote = !in_quote;
-                end = idx + ch.len_utf8();
-            }
-            c if c.is_whitespace() && !in_quote => {
-                if in_token {
-                    tokens.push(Token {
-                        text: std::mem::take(&mut current),
-                        phrase: started_quoted,
-                        start,
-                        end,
-                        unterminated: false,
-                    });
-                    in_token = false;
-                    started_quoted = false;
-                }
-            }
-            c => {
-                if !in_token {
-                    in_token = true;
-                    start = idx;
-                }
-                current.push(c);
-                end = idx + c.len_utf8();
-            }
-        }
-    }
-    if in_token {
-        tokens.push(Token {
-            text: current,
-            phrase: started_quoted,
-            start,
-            end,
-            unterminated: in_quote,
-        });
-    }
-    tokens
-}
-
-/// [`tokenize`] without the spans.
-fn split_tokens(query: &str) -> Vec<(String, bool)> {
-    tokenize(query)
-        .into_iter()
-        .map(|t| (t.text, t.phrase))
-        .collect()
-}
-
 /// The prefixes that make a token a typed term (and, in `chips.rs`, a chip).
 /// Why every `country:` term matches nothing without a GeoIP database; the
 /// summary and the filter chips both say it.
 pub(crate) const NO_GEO_DB_NOTE: &str =
     "country: matches nothing because no GeoIP database is installed.";
 
-const TERM_PREFIXES: [&str; 5] = ["verdict", "app", "host", "port", "country"];
+const TERM_PREFIXES: [&str; 5] = crate::chip_grammar::SHARED_PREFIXES;
 
 /// The verdict a `verdict:` value names, or `None` when it names none.
 fn parse_verdict(value: &str) -> Option<Verdict> {
