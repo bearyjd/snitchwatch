@@ -514,14 +514,12 @@ const KNOWN_MISSES: &[(&[&str], &str)] = &[
     (&["sshpass", "-p", ";", "SECRETSEMI"], "SECRETSEMI"),
     // openssl enc takes the password after `-k`.
     (&["openssl", "enc", "-k", "SECRETK"], "SECRETK"),
-    // A password on stdin, in a file, or behind an expansion: no flag, no word.
+    // A password on stdin or in a file: no flag, no word.
     (
         &["sh", "-c", "echo SECRETSUDO | sudo -S true"],
         "SECRETSUDO",
     ),
     (&["htpasswd", "-b", "f", "u", "SECRETHT"], "SECRETHT"),
-    (&["sh", "-c", "chpasswd <<< 'u:SECRETCH'"], "SECRETCH"),
-    (&["sh", "-c", "mysql${IFS}-pSECRETIFS"], "SECRETIFS"),
     // Abbreviated long options are not matched.
     (&["app", "--passw=SECRETPASSW"], "SECRETPASSW"),
     (&["app", "--pas=SECRETPAS"], "SECRETPAS"),

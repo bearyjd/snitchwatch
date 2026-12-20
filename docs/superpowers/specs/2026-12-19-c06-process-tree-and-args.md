@@ -367,8 +367,12 @@ same code. Each stage is a pure function, and stages run in order.
      identified). Stages 4, 5, 7, 8 and 9 already hide the token after a
      credential-looking flag, header or assignment and any high-entropy token in
      every argument, so an unknown program loses nothing it did not already
-     lose. The price is over-redaction (a port after `-p`, the value after
-     `-a`) in the commands that trigger it, never a shown secret.
+     lose. The every-row scan can over-redact (a port after `-p`, the value
+     after `-a`) and still depends on recognized credential patterns. If a
+     recognized shell command string, including a remote SSH command, contains
+     substitution, parameter expansion or here-document syntax, redact the
+     whole command range even when its values have no recognized labels.
+     Arguments outside that range still go through the usual scan.
    - *Shell strings.* The rule applies **wherever a word's basename is `sh`,
      `bash`, `dash`, `zsh`, `ksh` or `fish`**, not only for the program the
      wrapper list identified (`firejail bash -c '…'`, `podman exec c sh -c

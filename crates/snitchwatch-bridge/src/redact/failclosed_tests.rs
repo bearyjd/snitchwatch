@@ -177,3 +177,26 @@ fn input_made_of_triggers_stays_within_the_step_budget() {
         assert!(steps * 2 < limit, "{unit:?}: {steps} steps of {limit}");
     }
 }
+
+#[test]
+fn ambiguous_shell_text_is_hidden_with_its_positional_value() {
+    let r = run(&["sh", "-c", ">$(printf f) demo:pw", "script-name"]);
+    assert_eq!(r.args, ["sh", "-c", "[redacted]", "script-name"]);
+    assert!(r.withheld.is_empty());
+    assert_eq!(r.redactions, 1);
+}
+
+#[test]
+fn recognized_expansion_syntax_hides_the_command_range() {
+    for command in ["chpasswd <<< 'u:S3cret'", "mysql${IFS}-pS3cret"] {
+        assert_eq!(run(&["sh", "-c", command]).args, ["sh", "-c", "[redacted]"]);
+    }
+    assert_eq!(
+        run(&["ssh", "host", "echo", "$(date)"]).args,
+        ["ssh", "host", "[redacted]", "[redacted]"],
+    );
+    assert_eq!(
+        run(&["sh", "-c", "printf abc", "script-name"]).args,
+        ["sh", "-c", "printf abc", "script-name"],
+    );
+}

@@ -312,12 +312,19 @@ fn shell_string(
     grammar: Grammar,
     extra: &[Range<usize>],
 ) -> Result<(), RedactError> {
+    let text = c.s.text;
+    c.s.tick(r.len() + 1)?;
+    if grammar != Grammar::Env && uncertain::text_uncertain(&text[r.clone()]) {
+        // Expansion can determine which program receives even unlabelled
+        // arguments. Hide the command range before trying to infer any roles.
+        mark_command(c, &r);
+        c.s.secret(r.start, r.end);
+        return Ok(());
+    }
     let Ok(child) = budget.enter_shell() else {
         return free_text(c, r);
     };
     mark_command(c, &r);
-    let text = c.s.text;
-    c.s.tick(r.len() + 1)?;
     if grammar == Grammar::Env {
         // GNU env splits the string itself: separators and `<` `>` are ordinary
         // characters, and the trailing argv words are literal arguments.

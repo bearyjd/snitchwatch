@@ -4,8 +4,10 @@
 //! must not guess at: it records the offset (`Scan::flag_uncertain`) and, once
 //! the walk is over, everything from the first such offset to the end of the
 //! argv is read as free text with every row of stage 6 (`command::gate`). A
-//! leak then becomes over-redaction (a port after `-p` is hidden), never a
-//! shown secret. Each predicate is pure and has its own unit test.
+//! known credential pattern may then over-redact (a port after `-p` is hidden).
+//! A recognized shell string with unsupported expansion or redirection syntax
+//! is hidden as a whole because it can contain unlabelled credentials. Each
+//! predicate is pure and has its own unit test.
 
 use super::programs::is_table_program;
 use super::shell::{basename, is_shell};
