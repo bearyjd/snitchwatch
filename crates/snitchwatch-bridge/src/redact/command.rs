@@ -6,7 +6,7 @@ use super::depth::DepthBudget;
 use super::hazards::is_ws;
 use super::names::is_sensitive_name;
 use super::programs::{self, flag_start, header_name_before_colon, is_separator};
-use super::shell::{self, basename, split_commands_with, string_range, unquote};
+use super::shell::{self, basename, split_commands_with, split_redirects, string_range, unquote};
 use super::spans::Scan;
 use super::split::{inner_range, plain_split, quote_split, shell_plain_split};
 use super::wrappers;
@@ -45,6 +45,10 @@ fn names_of(s: &mut Scan, words: &[Range<usize>]) -> Result<Vec<String>, RedactE
 
 fn has_quote_or_backslash(text: &str) -> bool {
     text.bytes().any(|b| matches!(b, b'\'' | b'"' | b'\\'))
+}
+
+fn has_escaped_quote(text: &str) -> bool {
+    text.contains("\\\"") || text.contains("\\'")
 }
 
 /// Stages 3 to 8 on one argv (a word list): the leaf per-word rules, then each
@@ -130,7 +134,7 @@ fn command(
                         .rev()
                         .find(|(at, _)| *at < j)
                         .map_or(budget, |(_, b)| *b);
-                    shell_string(c, string_range(text, words[idx].clone()), here, false)?;
+                    shell_string(c, string_range(text, words[idx].clone()), here, false, &[])?;
                 }
             }
         }
@@ -138,10 +142,18 @@ fn command(
     for cs in &walk.commands {
         if !std::mem::replace(&mut consumed[cs.word], true) {
             let w = &words[cs.word];
+            // Only the last string takes the trailing words: each one taking
+            // them all would be quadratic in the number of strings.
+            let extra = if walk.split.last() == Some(&cs.word) {
+                &words[cs.word + 1..]
+            } else {
+                &[]
+            };
             if cs.offset == 0 {
-                shell_string(c, string_range(text, w.clone()), walk.budget, false)?;
+                shell_string(c, string_range(text, w.clone()), walk.budget, false, extra)?;
             } else if let Some(from) = attached_start(c, w, &names[cs.word], cs.offset)? {
-                shell_string(c, string_range(text, from..w.end), walk.budget, false)?;
+                let r = string_range(text, from..w.end);
+                shell_string(c, r, walk.budget, false, extra)?;
             } else {
                 // Quotes before the string move it: the offset is in unquoted
                 // text. Scan the whole word with every row instead.
@@ -156,7 +168,7 @@ fn command(
         for k in r.clone() {
             consumed[k] = true;
         }
-        shell_string(c, joined, walk.budget, true)?;
+        shell_string(c, joined, walk.budget, true, &[])?;
     }
     // Leftover elements with whitespace are rescanned as an argv.
     for (j, w) in words.iter().enumerate() {
@@ -226,13 +238,16 @@ fn mark_command(c: &mut Ctx, r: &Range<usize>) {
 }
 
 /// A command string: split into commands, each one argv through stage 3 again.
-/// A splitter failure or any quote or backslash adds the plain split, scanned
+/// Redirections are taken out of each command first (they are not arguments).
+/// `extra` are the argv words that follow an `env -S` string: they end the
+/// last command. A splitter failure or any quote or backslash adds the plain split, scanned
 /// as free text (every row on a failure): the union is hidden (M2).
 fn shell_string(
     c: &mut Ctx,
     r: Range<usize>,
     budget: DepthBudget,
     newline_is_space: bool,
+    extra: &[Range<usize>],
 ) -> Result<(), RedactError> {
     let Ok(child) = budget.enter_shell() else {
         return free_text(c, r);
@@ -241,16 +256,29 @@ fn shell_string(
     let text = c.s.text;
     c.s.tick(r.len() + 1)?;
     let parsed = split_commands_with(text, r.clone(), newline_is_space.then_some(c.segs));
-    for cmd in &parsed.commands {
-        process_argv(c, cmd, child, Mode::Top)?;
+    let mut commands = parsed.commands.clone();
+    if !extra.is_empty() {
+        match commands.last_mut() {
+            Some(last) => last.extend_from_slice(extra),
+            None => commands.push(extra.to_vec()),
+        }
+    }
+    for cmd in &commands {
+        let (kept, redirects) = split_redirects(text, cmd);
+        stages::scan_words(c.s, &redirects)?;
+        process_argv(c, &kept, child, Mode::Top)?;
     }
     if !parsed.balanced || has_quote_or_backslash(&text[r.clone()]) {
         // Two plain passes, both reported: whitespace only (a value that holds
         // `;` or `&` stays whole), and with the command separators cut out (a
-        // `;curl` glued to a word inside two stray apostrophes).
+        // `;curl` glued to a word inside two stray apostrophes). An escaped
+        // quote (`\"`) means another layer of quoting sits around this string:
+        // its words are split one layer too shallow, and the depth caps count
+        // one layer too few. Read it as free text, every row.
+        let every = !parsed.balanced || has_escaped_quote(&text[r.clone()]);
         let plain = shift(plain_split(&text[r.clone()]), r.start);
-        scan_plain(c, &plain, !parsed.balanced)?;
-        scan_cut(c, &r, !parsed.balanced)?;
+        scan_plain(c, &plain, every)?;
+        scan_cut(c, &r, every)?;
     }
     Ok(())
 }

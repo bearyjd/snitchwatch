@@ -63,8 +63,8 @@ fixed a real panic here (an empty last element after `--password`).
   row on until the next command separator word; every active row looks at each
   word. This is the spec's "from each place" rule without quadratic cost.
 - **`ssh HOST STRING...`**: each word after the host is processed both as a
-  command string and as part of an argv (no joined copy: spans need ranges into
-  the real text).
+  command string and as part of an argv, and the words are also read as one joined
+  command string (`walk.remote`): the remote shell joins them with spaces.
 - **Quote-or-backslash union for shell strings**: the plain split is scanned with
   stages 4, 5, 7, 8, 9 and the table-anywhere rule; the every-row scan is only
   for a splitter failure (an unbalanced quote) and for a cap hit.
@@ -143,3 +143,24 @@ Not fixed here (listed in the PR comment): quote removal before flag matching
 across elements, the `ssh` remote budget (charging it once deepens the
 adversarial worst case to about 0.63 of the step limit), the JSON rule across
 the element join, `mysql "-p"`, a separator word taken as a separated value.
+
+## Review round 8 (PR #498)
+
+- Whole-text rules: a value still open at a line break inside one argv element
+  (JSON object, array or string) is hidden to the end of that element, and a
+  spaced assignment reads across such a break (`Scan::is_soft_break`,
+  `Scan::element_end`). This is the fail-closed reading of spec stage 2 step 3
+  (control whitespace in a plain element is a space) without knowing yet which
+  elements are command strings.
+- Escaped quotes in a command string (`\"`) add an every-row pass over the plain
+  split, and `basename` drops a trailing backslash: the outer layer's escapes are
+  not removed before the inner string is split.
+- Redirection operators and their operands leave the command's argv before the
+  flag rules (`curl -u >out me:pw`); `env -S STRING` appends the words after the
+  last string to the split words. Earlier `-S` strings do not (a quadratic cost).
+- `mysql`: `-p` at the end of a short cluster. A header name that ends in an auth
+  scheme at the end of an element reaches the next element.
+- Not fixed here: `JSON` and spaced-assignment scans can still hide an unrelated
+  next element when a value is open at an element end (over-hiding only);
+  fish `--command=` prefix with an ssh port; separators in the quote-triggered
+  fallback; a wrapper that consumes every word; property and fuzz tests (C06-1c).

@@ -79,6 +79,7 @@ pub(super) fn header_rule(s: &mut Scan) -> Result<(), RedactError> {
             end += 1;
         }
         s.tick(end - value)?;
+        let end = extend_scheme_in(s, value, end);
         s.secret(value, end);
         skip_until = end;
     }
@@ -172,7 +173,12 @@ pub(super) fn json_rule(s: &mut Scan) -> Result<(), RedactError> {
             v += 1;
         }
         let before = line.visited();
-        let end = json_value_end(s.bytes, v, &mut line);
+        let (mut end, open) = json_value_end(s.bytes, v, &mut line);
+        // A value still open at a line break inside one element is not cut
+        // there (a pretty-printed body): hide to the end of the element.
+        if let Some(element_end) = s.element_end(end).filter(|_| open) {
+            end = end.max(element_end);
+        }
         s.tick(line.visited() - before)?;
         s.tick(end - v)?;
         s.secret(v, end);
@@ -229,7 +235,7 @@ pub(super) fn spaced_assignment_rule(s: &mut Scan) -> Result<(), RedactError> {
             continue;
         }
         let mut v = after;
-        while v < n && blank(s.bytes[v]) {
+        while v < n && (blank(s.bytes[v]) || s.is_soft_break(v)) {
             v += 1;
         }
         // `==` is a comparison, and a value on the next line is not this one's.
@@ -393,17 +399,22 @@ impl LineEnd {
     }
 }
 
-/// End of the JSON value that starts at `v` (equal to `v` when there is none).
-/// A string, array or object ends at its matching close and never runs past the
-/// end of the line.
-fn json_value_end(bytes: &[u8], v: usize, line: &mut LineEnd) -> usize {
+/// End of the JSON value that starts at `v` (equal to `v` when there is none),
+/// and whether it is still open where the line ends. A string, array or object
+/// ends at its matching close and never runs past the end of the line.
+fn json_value_end(bytes: &[u8], v: usize, line: &mut LineEnd) -> (usize, bool) {
     let n = bytes.len();
     if v >= n {
-        return v;
+        return (v, false);
     }
     let line_end = line.end(bytes, v);
     match bytes[v] {
-        b'"' | b'\'' => return quoted_end(bytes, v, line_end),
+        b'"' | b'\'' => {
+            let end = quoted_end(bytes, v, line_end);
+            // Closed: ends on its own quote, not an escaped one.
+            let closed = end > v + 1 && bytes[end - 1] == bytes[v] && bytes[end - 2] != b'\\';
+            return (end, !closed);
+        }
         b'[' | b'{' => return bracket_end(bytes, v, line_end),
         _ => {}
     }
@@ -413,23 +424,24 @@ fn json_value_end(bytes: &[u8], v: usize, line: &mut LineEnd) -> usize {
         let mut i = v + 2;
         while i + 1 < line_end {
             if bytes[i] == b'\\' && bytes[i + 1] == b'"' && bytes[i - 1] != b'\\' {
-                return i + 2;
+                return (i + 2, false);
             }
             i += 1;
         }
-        return line_end;
+        return (line_end, true);
     }
     let mut i = v;
     while i < n && !matches!(bytes[i], b',' | b'}' | b']') && !is_ws(bytes[i]) {
         i += 1;
     }
-    i
+    (i, false)
 }
 
 /// End of the array or object that opens at `v`: the matching close, found
-/// with an integer depth counter that skips quoted strings and escapes. An
-/// unbalanced value runs to `limit` (hidden whole: fail closed).
-fn bracket_end(bytes: &[u8], v: usize, limit: usize) -> usize {
+/// with an integer depth counter that skips quoted strings and escapes, and
+/// whether it was found. An unbalanced value runs to `limit` (hidden whole:
+/// fail closed).
+fn bracket_end(bytes: &[u8], v: usize, limit: usize) -> (usize, bool) {
     let mut depth = 0usize;
     let mut quote: Option<u8> = None;
     let mut i = v;
@@ -444,12 +456,12 @@ fn bracket_end(bytes: &[u8], v: usize, limit: usize) -> usize {
             (None, b']' | b'}') => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    return i + 1;
+                    return (i + 1, false);
                 }
             }
             _ => {}
         }
         i += 1;
     }
-    limit
+    (limit, true)
 }

@@ -389,7 +389,7 @@ same code. Each stage is a pure function, and stages run in order.
 
    | Program | Flags |
    |---|---|
-   | `mysql`, `mariadb`, `mysqldump`, `mysqladmin` | attached `-p<pw>` (a separated `-p` is a prompt, not a password) |
+   | `mysql`, `mariadb`, `mysqldump`, `mysqladmin` | attached `-p<pw>`, also at the end of a short cluster (`-vp<pw>`, `-sNp<pw>`); a separated `-p` is a prompt, not a password |
    | `sshpass` | `-p <pw>` and attached `-p<pw>` |
    | `redis-cli` | `-a <pw>` |
    | `ldapsearch`, `ldapmodify`, `ldapadd`, `ldapdelete`, `ldapwhoami`, `ldappasswd` | `-w <pw>` and attached `-w<pw>` |
@@ -565,7 +565,7 @@ on `_`, `-`, `.` and camelCase boundaries (`awsSecretAccessKey` gives `aws`,
 **Output.** Each argument becomes a string with `[redacted]` markers.
 `redactions` counts the replacements, and `rulesVersion` names the rule set
 (`"redact-v1"`). The pipeline **fails closed**: if a stage returns an error,
-the field is omitted and `withheld` gains `"redactionFailed"`. The pipeline
+the field is omitted and `withheld` gains `"args:redactionFailed"`. The pipeline
 never panics on any input (fuzz test). Its cost is linear in the bounded input:
 literal matching and simple scanners, with no backtracking regex.
 

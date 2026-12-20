@@ -507,6 +507,13 @@ const KNOWN_MISSES: &[(&[&str], &str)] = &[
     (&["psql", "postgres://h/db", "SECRETPOS"], "SECRETPOS"),
     // A positional password has no flag to find it by.
     (&["smbclient", "//h/s", "SECRETSMB"], "SECRETSMB"),
+    // A quoted flag name and an abbreviated long option are not matched.
+    (&["curl", "-'u'", "me:SECRETQ"], "SECRETQ"),
+    (&["curl", "--use", "me:SECRETABB"], "SECRETABB"),
+    // A separator word between the flag and its value.
+    (&["sshpass", "-p", ";", "SECRETSEMI"], "SECRETSEMI"),
+    // openssl enc takes the password after `-k`.
+    (&["openssl", "enc", "-k", "SECRETK"], "SECRETK"),
 ];
 
 #[test]

@@ -9,7 +9,7 @@ use std::ops::Range;
 /// opening punctuation a plain split leaves on a word (`"$(mysql`).
 pub(super) fn basename(word: &str) -> &str {
     let w = word.trim_start_matches(['"', '\'', '$', '(', '`', '{', '\\']);
-    let w = w.trim_end_matches(['"', '\'', ')', '`', '}']);
+    let w = w.trim_end_matches(['"', '\'', ')', '`', '}', '\\']);
     w.rsplit('/').next().unwrap_or(w)
 }
 
@@ -304,4 +304,42 @@ pub(super) fn string_range(text: &str, w: Range<usize>) -> Range<usize> {
     } else {
         w
     }
+}
+
+/// Take the redirections out of one command's words: the operator word and,
+/// when it has no operand attached (`>`, `2>>`, `<<<`), the word after it. The
+/// shell removes them before the program sees its arguments, so a flag value is
+/// never one (`curl -u >out me:pw` runs `curl -u me:pw`). A quoted or escaped
+/// `>` is an ordinary word. Returns the words that stay and the ones taken out.
+pub(super) fn split_redirects(
+    text: &str,
+    words: &[Range<usize>],
+) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    let (mut kept, mut redirects) = (Vec::with_capacity(words.len()), Vec::new());
+    let mut operand_next = false;
+    for w in words {
+        if std::mem::take(&mut operand_next) {
+            redirects.push(w.clone());
+            continue;
+        }
+        match redirect_operand_missing(&text[w.clone()]) {
+            Some(missing) => {
+                operand_next = missing;
+                redirects.push(w.clone());
+            }
+            None => kept.push(w.clone()),
+        }
+    }
+    (kept, redirects)
+}
+
+/// `Some(true)` for a redirection operator alone (the operand is the next word),
+/// `Some(false)` for one with its operand attached, `None` for any other word.
+fn redirect_operand_missing(word: &str) -> Option<bool> {
+    let w = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    if !(w.starts_with(['<', '>']) || w.starts_with("&>")) {
+        return None;
+    }
+    let rest = w.trim_start_matches(['<', '>', '&', '|']);
+    Some(rest.is_empty())
 }

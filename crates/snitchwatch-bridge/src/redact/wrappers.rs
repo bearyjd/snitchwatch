@@ -183,6 +183,10 @@ pub(super) struct Walk {
     /// it is scanned with every row.
     pub cap_hit: Option<usize>,
     pub commands: Vec<CommandString>,
+    /// Words of `commands` that `env -S` splits: GNU env puts the arguments
+    /// that follow the string after the split words, so `env -S 'curl -u' me:pw`
+    /// runs `curl -u me:pw`.
+    pub split: Vec<usize>,
     /// `ssh HOST WORD WORD...`: the words after the host (two or more). They are
     /// one command string, joined by spaces, and not words on their own.
     pub remote: Option<std::ops::Range<usize>>,
@@ -266,6 +270,16 @@ fn ssh_remote(names: &[String], from: usize, out: &mut Walk) -> usize {
 /// Skip one wrapper's options. Returns the index of the first word after them
 /// and whether the wrapper has no program (`su`).
 fn skip_options(w: &Wrapper, names: &[String], from: usize, out: &mut Walk) -> (usize, bool) {
+    let before = out.commands.len();
+    let found = skip_options_inner(w, names, from, out);
+    if w.name == "env" {
+        let words: Vec<usize> = out.commands[before..].iter().map(|c| c.word).collect();
+        out.split.extend(words);
+    }
+    found
+}
+
+fn skip_options_inner(w: &Wrapper, names: &[String], from: usize, out: &mut Walk) -> (usize, bool) {
     let mut j = from;
     let mut user_flag = false;
     while j < names.len() {

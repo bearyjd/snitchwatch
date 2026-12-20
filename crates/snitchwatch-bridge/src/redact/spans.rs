@@ -48,6 +48,8 @@ pub(super) struct Scan<'a> {
     limit: usize,
     /// Where the `\n` that joins argv elements sit (empty for free text).
     joins: Vec<usize>,
+    /// The text is an argv (`set_elements` was called).
+    elements: bool,
 }
 
 impl<'a> Scan<'a> {
@@ -63,12 +65,32 @@ impl<'a> Scan<'a> {
             steps: 0,
             limit,
             joins: Vec::new(),
+            elements: false,
         }
     }
 
     /// The text is argv elements joined with `\n`: `segs` are their ranges.
     pub fn set_elements(&mut self, segs: &[std::ops::Range<usize>]) {
         self.joins = segs.iter().skip(1).map(|r| r.start - 1).collect();
+        self.elements = true;
+    }
+
+    /// A line break inside an argv element (not the `\n` that joins two).
+    /// A rule that stops at the end of a line must not stop here: spec stage 2
+    /// reads control whitespace in a plain element as a space.
+    pub fn is_soft_break(&self, at: usize) -> bool {
+        self.elements
+            && matches!(self.bytes.get(at), Some(b'\n' | b'\r'))
+            && self.joins.binary_search(&at).is_err()
+    }
+
+    /// End of the argv element that holds `at` (the position of a join gives
+    /// that join), or `None` for free text.
+    pub fn element_end(&self, at: usize) -> Option<usize> {
+        self.elements.then(|| {
+            let i = self.joins.partition_point(|&j| j < at);
+            self.joins.get(i).copied().unwrap_or(self.text.len())
+        })
     }
 
     /// The argv element after the join at `at`, when `at` is one.

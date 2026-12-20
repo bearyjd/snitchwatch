@@ -14,7 +14,7 @@ use super::split::inner_range;
 use super::RedactError;
 use std::ops::Range;
 
-const MYSQL: u16 = 1; // mysql, mariadb, mysqldump, mysqladmin: attached -p<pw> only
+const MYSQL: u16 = 1; // mysql, mariadb, mysqldump, mysqladmin: attached -p<pw> (also in a cluster) only
 const SSHPASS: u16 = 1 << 1; // -p <pw> and -p<pw>
 const REDIS: u16 = 1 << 2; // -a <pw>
 const LDAP: u16 = 1 << 3; // -w <pw> and -w<pw>
@@ -115,8 +115,12 @@ fn apply(s: &mut Scan, a: Active, words: &[Range<usize>], j: usize) -> Result<()
     let mut after_next: Vec<char> = Vec::new(); // hide after these delimiters in the next word
     let mut after_here: Vec<(usize, char)> = Vec::new(); // same, in this word from an offset
 
-    if rows & MYSQL != 0 && attached("-p") && !t.starts_with("--") {
-        s.secret(fs + 2, w.end);
+    // `-p` alone prompts: only a password attached to the cluster is one
+    // (`-pSECRET`, `-vpSECRET`, `-sNpSECRET`).
+    if rows & MYSQL != 0 {
+        if let Some(at) = cluster_value(ft, "p", "uhPSDeOrwT").filter(|&at| at < ft.len()) {
+            s.secret(fs + at, w.end);
+        }
     }
     // Rows for getopt programs also read a short cluster (`-xwSECRET`, `-sSu`).
     let mut hide_cluster =
