@@ -1,6 +1,6 @@
 # Snitchwatch roadmap
 
-The 2026-12-20 snapshot of merged work covers main through [`43b22051`](https://github.com/bearyjd/snitchwatch/commit/43b22051).
+The 2026-12-20 source snapshot covers main through [`5e036ecd`](https://github.com/bearyjd/snitchwatch/commit/5e036ecd17ef3a0078c2e86d0fe539418c610e4a).
 The Connections section also covers IP research in the r17 source.
 See the [changelog](CHANGELOG.md) for published release history.
 
@@ -46,10 +46,13 @@ See the [changelog](CHANGELOG.md) for published release history.
   ([#477](https://github.com/bearyjd/snitchwatch/pull/477), hardened in
   [#481](https://github.com/bearyjd/snitchwatch/pull/481)). The desktop does
   not use these requests yet, and reducing the storage budget stays refused.
-- The bridge advertises `historyFilterV1` for server-side filtering and time
-  ranges. The desktop parser and paging controller are merged. Connecting
-  the History page to this search remains open.
-  [#499](https://github.com/bearyjd/snitchwatch/pull/499) · [#500](https://github.com/bearyjd/snitchwatch/pull/500) · [#501](https://github.com/bearyjd/snitchwatch/pull/501)
+- The History page uses `historyFilterV1` for server-side filtering and time
+  ranges. It shows parsed search chips, a range picker and the time span
+  actually scanned, even when a page finds no matches. Older bridges keep
+  the existing page filters and paging controls.
+  [Protocol #499](https://github.com/bearyjd/snitchwatch/pull/499) ·
+  [Controller #501](https://github.com/bearyjd/snitchwatch/pull/501) ·
+  [History search bar #502](https://github.com/bearyjd/snitchwatch/pull/502)
 - The r17 source adds `historyV1` status, consent, paging, and selected-event rule
   evidence. The desktop shows redacted recorded and current rule snapshots,
   supports page filters and bounded older-page search, and labels gap loss
@@ -77,13 +80,31 @@ See the [changelog](CHANGELOG.md) for published release history.
   refresh interval, and a download from the real hosts. Tower needs a new
   bridge pin to ship it.
 
-## Profile audit and process details
+## Profiles and diagnostics
 
-- Caller identification, bounded audit storage and the writer are merged.
-  The profile audit interface remains open.
-  [#491](https://github.com/bearyjd/snitchwatch/pull/491) · [#494](https://github.com/bearyjd/snitchwatch/pull/494) · [#496](https://github.com/bearyjd/snitchwatch/pull/496)
-- Text redaction routines are merged. Process details still need integration
-  and a desktop interface. [#493](https://github.com/bearyjd/snitchwatch/pull/493)
+- **Recent changes** shows a paged profile audit through `profileAuditV1`. It
+  covers startup and profile transitions and keeps up to 200 records for
+  90 days. Confirmed Clear and optional network-name recording report when
+  saved data could not be erased. The page explains how named profiles can
+  reveal location even with network names off.
+  [Audit protocol #508](https://github.com/bearyjd/snitchwatch/pull/508) ·
+  [Transition records #510](https://github.com/bearyjd/snitchwatch/pull/510) ·
+  [Profile history #514](https://github.com/bearyjd/snitchwatch/pull/514)
+- A rule-installation summary records counts when an activation settles or
+  reaches 30 seconds. A switch or Clear retires an unfinished summary.
+  [#515](https://github.com/bearyjd/snitchwatch/pull/515)
+- The Connections inspector exposes `processDetailsV1` with opt-in,
+  owner-scoped redacted command lines, working directories and parent
+  processes in bounded memory. Settings & Diagnostics shows whether the
+  setting is on and whether the choice was saved.
+  [Private capture #512](https://github.com/bearyjd/snitchwatch/pull/512) ·
+  [Process inspector #516](https://github.com/bearyjd/snitchwatch/pull/516)
+- **Support bundle** on Status previews a bounded, redacted diagnostic
+  snapshot and saves it locally through `supportBundleV1`. Optional GUI and
+  crash logs start unchecked. The bundle omits connection records, captured
+  process details and daemon logs.
+  [Bridge snapshot #511](https://github.com/bearyjd/snitchwatch/pull/511) ·
+  [Preview and save #513](https://github.com/bearyjd/snitchwatch/pull/513)
 
 ## Work that depends on the daemon or Tower
 

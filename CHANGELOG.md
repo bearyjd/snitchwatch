@@ -26,6 +26,7 @@ with a separate Kirigami GUI build.
   their meaning and default. Hostnames remain copy-only, special-use IPs are
   refused, and unverified IPv6 browser routes remain unavailable. The feature
   adds no HTTP client, API keys, dependencies, or Flatpak permissions.
+  [#504](https://github.com/bearyjd/snitchwatch/pull/504)
 
 ### Host Firewall
 
@@ -110,6 +111,17 @@ with a separate Kirigami GUI build.
   against the history directory, the stop, check, remove, start order, and that every cited source path and
   sidecar file exists. The documented commands were not run on a real host.
   [#480](https://github.com/bearyjd/snitchwatch/pull/480)
+- The bridge can filter stored history and search a selected time range through `historyFilterV1`.
+  Paging can continue after a page with no matches, and coverage describes the span actually scanned.
+  The History page shows search chips, presets and a custom time range, with an explicit option to search
+  older pages. Older bridges keep the existing page filters and paging controls.
+  [Reader #492](https://github.com/bearyjd/snitchwatch/pull/492) ·
+  [Paging #495](https://github.com/bearyjd/snitchwatch/pull/495) ·
+  [Coverage #497](https://github.com/bearyjd/snitchwatch/pull/497) ·
+  [Protocol #499](https://github.com/bearyjd/snitchwatch/pull/499) ·
+  [Search terms #500](https://github.com/bearyjd/snitchwatch/pull/500) ·
+  [Controller #501](https://github.com/bearyjd/snitchwatch/pull/501) ·
+  [History search bar #502](https://github.com/bearyjd/snitchwatch/pull/502)
 
 ### Desktop and rules
 
@@ -173,21 +185,55 @@ analysis export. The bridge offers it only with a persistent state folder.
   Disabling removes consent and cached lists but preserves the hourly fetch limit.
   [#489](https://github.com/bearyjd/snitchwatch/pull/489)
 
-### Work in progress
+### Profile history
 
-- The bridge accepts filters and time ranges on `historyQuery` with `historyFilterV1`.
-  The desktop has a parser and paging controller for this protocol. The History page
-  still uses its existing page filters and older-page search.
-  [#492](https://github.com/bearyjd/snitchwatch/pull/492) · [#495](https://github.com/bearyjd/snitchwatch/pull/495) · [#497](https://github.com/bearyjd/snitchwatch/pull/497) ·
-  [#499](https://github.com/bearyjd/snitchwatch/pull/499) · [#500](https://github.com/bearyjd/snitchwatch/pull/500) · [#501](https://github.com/bearyjd/snitchwatch/pull/501)
-- Profile changes now carry the caller’s user ID for activation, deactivation and deletion.
-  The bounded audit log and writer are in source. The audit interface is pending.
-  [#491](https://github.com/bearyjd/snitchwatch/pull/491) · [#494](https://github.com/bearyjd/snitchwatch/pull/494) · [#496](https://github.com/bearyjd/snitchwatch/pull/496)
-- The bridge adds text redaction routines for future process details. The process
-  details interface is pending.
-  [#493](https://github.com/bearyjd/snitchwatch/pull/493)
+- Profiles has a collapsed **Recent changes** section with older-page navigation, local timestamps,
+  gap notices and a confirmed Clear action. The bridge keeps up to 200 records for 90 days and
+  records startup, activation, deactivation and the release of a manual choice. Manual changes
+  include the caller’s user ID when available. Pages and results are returned only to the requesting
+  authenticated connection through `profileAuditV1`.
+  [Audit writer #496](https://github.com/bearyjd/snitchwatch/pull/496) ·
+  [Protocol #508](https://github.com/bearyjd/snitchwatch/pull/508) ·
+  [Transition records #510](https://github.com/bearyjd/snitchwatch/pull/510) ·
+  [Profile history #514](https://github.com/bearyjd/snitchwatch/pull/514)
+- Recording network names starts off and requires consent. Other authenticated users can read
+  the audit, and a profile tied to a place can reveal when the computer was there even without
+  network names. Turning recording off erases saved names when possible and reports failures.
+  Clear also reports when saved history could not be cleared.
+- An activation’s rule summary records installed, refused and pending counts after the rules
+  settle or after 30 seconds. Pending summaries are retired when an activation is superseded
+  or its history is cleared.
+  [#515](https://github.com/bearyjd/snitchwatch/pull/515)
+
+### Process details
+
+- The Connections inspector has an opt-in **Process** section through `processDetailsV1`.
+  Only the owning user’s authenticated session can see the redacted command line, working
+  directory and parent process chain. The bridge keeps details only in bounded memory,
+  for up to 15 minutes, and clears them when the setting is turned off. It retains details
+  only for connections seen after opt-in. Turning off reports when the choice could not be saved.
+  [Redactor #498](https://github.com/bearyjd/snitchwatch/pull/498) ·
+  [Redactor tests #506](https://github.com/bearyjd/snitchwatch/pull/506) ·
+  [Private capture #512](https://github.com/bearyjd/snitchwatch/pull/512) ·
+  [Process inspector #516](https://github.com/bearyjd/snitchwatch/pull/516)
+
+### Support diagnostics
+
+- For rule commands, correlation IDs connect a GUI request to the bridge’s daemon command and reply. The bridge
+  keeps a bounded, allowlisted diagnostic log, and the GUI tracks event-loop stalls and feed lag.
+  [Correlation #490](https://github.com/bearyjd/snitchwatch/pull/490) ·
+  [Diagnostic log #507](https://github.com/bearyjd/snitchwatch/pull/507) ·
+  [GUI measurements #505](https://github.com/bearyjd/snitchwatch/pull/505)
+- Status can preview and save a redacted support bundle locally through `supportBundleV1`.
+  Optional crash and GUI log excerpts start unchecked. The bundle excludes connection records,
+  captured process details and daemon logs.
+  [Bridge snapshot #511](https://github.com/bearyjd/snitchwatch/pull/511) ·
+  [Preview and save #513](https://github.com/bearyjd/snitchwatch/pull/513)
 
 ### Monitoring, packaging, and reliability
+
+- Refreshed the pinned DB-IP Country Lite source used by Flatpak packaging.
+  [#509](https://github.com/bearyjd/snitchwatch/pull/509)
 
 - The privileged security scan checks changed RPM-managed files against the booted OSTree image. Expected
   image and mutable-path changes are accounted for, and incomplete checks keep earlier findings visible.
