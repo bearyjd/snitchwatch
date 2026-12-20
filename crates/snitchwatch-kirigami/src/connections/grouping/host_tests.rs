@@ -296,3 +296,120 @@ fn move_to_front_reorders_hosts_within_a_domain() {
         .collect();
     assert_eq!(hosts, vec!["H:api.github.com", "H:www.github.com"]);
 }
+
+// --- explicit collapse under an active filter ---------------------------
+
+fn api_filter() -> ConnectionFilter {
+    ConnectionFilter::new("github", false)
+}
+
+#[test]
+fn a_collapse_under_a_filter_sticks_and_toggles_back_at_every_level() {
+    let rows = host_rows();
+    let mut tree = build(&rows);
+    let map = rows_map(&rows);
+    let filter = api_filter();
+    let full = shape(&tree.build_host_projection(&map, &filter));
+    assert!(full.contains(&"R:b:true".to_string()), "{full:?}");
+
+    tree.toggle_host_filtered("firefox", "github.com", "api.github.com");
+    let s = shape(&tree.build_host_projection(&map, &filter));
+    assert!(s.contains(&"H:api.github.com".to_string()), "{s:?}");
+    assert!(!s.contains(&"R:b:true".to_string()), "{s:?}");
+
+    tree.toggle_domain_filtered("firefox", "github.com");
+    let s = shape(&tree.build_host_projection(&map, &filter));
+    assert_eq!(s, vec!["P:firefox", "D:github.com"], "{s:?}");
+
+    tree.toggle_process_filtered("firefox");
+    let s = shape(&tree.build_host_projection(&map, &filter));
+    assert_eq!(s, vec!["P:firefox"], "{s:?}");
+
+    tree.toggle_process_filtered("firefox");
+    tree.toggle_domain_filtered("firefox", "github.com");
+    tree.toggle_host_filtered("firefox", "github.com", "api.github.com");
+    assert_eq!(shape(&tree.build_host_projection(&map, &filter)), full);
+}
+
+#[test]
+fn collapsing_under_a_filter_leaves_the_unfiltered_tree_alone() {
+    let rows = host_rows();
+    let mut tree = build(&rows);
+    let map = rows_map(&rows);
+    open_all(&mut tree);
+    let before = shape(&tree.build_host_projection(&map, &ConnectionFilter::default()));
+
+    tree.toggle_process_filtered("firefox");
+    tree.toggle_host_filtered("firefox", "github.com", "api.github.com");
+    assert_eq!(
+        shape(&tree.build_host_projection(&map, &ConnectionFilter::default())),
+        before
+    );
+}
+
+#[test]
+fn reveal_row_overrides_a_collapse_made_under_the_filter() {
+    let rows = host_rows();
+    let mut tree = build(&rows);
+    let map = rows_map(&rows);
+    let filter = api_filter();
+    tree.toggle_process_filtered("firefox");
+    assert_eq!(
+        shape(&tree.build_host_projection(&map, &filter)),
+        vec!["P:firefox"]
+    );
+
+    tree.reveal_row("b");
+    let s = shape(&tree.build_host_projection(&map, &filter));
+    assert!(s.contains(&"R:b:true".to_string()), "{s:?}");
+}
+
+#[test]
+fn auto_open_respects_a_collapse_made_under_the_filter() {
+    let rows = host_rows();
+    let mut tree = build(&rows);
+    let map = rows_map(&rows);
+    let filter = api_filter();
+
+    // Host collapsed, program and domain open: the new row's host opens.
+    tree.toggle_host_filtered("firefox", "github.com", "api.github.com");
+    assert!(tree.open_host_of_row_under_open_domain_filtered("b"));
+    assert!(shape(&tree.build_host_projection(&map, &filter)).contains(&"R:b:true".to_string()));
+
+    // Program collapsed by the user: it stays collapsed.
+    tree.toggle_host_filtered("firefox", "github.com", "api.github.com");
+    tree.toggle_process_filtered("firefox");
+    assert!(!tree.open_host_of_row_under_open_domain_filtered("b"));
+    assert_eq!(
+        shape(&tree.build_host_projection(&map, &filter)),
+        vec!["P:firefox"]
+    );
+}
+
+#[test]
+fn reset_filter_collapsed_reopens_everything_a_filter_matches() {
+    let rows = host_rows();
+    let mut tree = build(&rows);
+    let map = rows_map(&rows);
+    let filter = api_filter();
+    let full = shape(&tree.build_host_projection(&map, &filter));
+    tree.toggle_process_filtered("firefox");
+    tree.reset_filter_collapsed();
+    assert_eq!(shape(&tree.build_host_projection(&map, &filter)), full);
+}
+
+#[test]
+fn filter_collapsed_keys_go_when_the_group_is_removed() {
+    let rows = host_rows();
+    let mut tree = build(&rows);
+    tree.toggle_host_filtered("firefox", "github.com", "api.github.com");
+    tree.remove_row("b");
+    let map = rows_map(&rows[..1]);
+    let _ = tree.build_host_projection(&map, &api_filter());
+    // The host is gone; a row that recreates it must show open.
+    tree.upsert_row(&rows[1]);
+    let all = rows_map(&rows);
+    assert!(
+        shape(&tree.build_host_projection(&all, &api_filter())).contains(&"R:b:true".to_string())
+    );
+}

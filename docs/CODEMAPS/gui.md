@@ -14,6 +14,7 @@ QML action --> model/controller (qinvokable) --> BridgeHandles::send ClientMessa
 ```
 - `bridge_runtime.rs`: `client_loop` :374, `connect_and_relay` :412, `await_authentication_ack` :513, `resolve_token_path` :292, `handles()` :695. Env: `SNITCHWATCH_WS_SOCKET`, `SNITCHWATCH_SYSTEM_BRIDGE`, `SNITCHWATCH_WS_TOKEN_PATH`.
 - `bridge_feed.rs:145` `BridgeFeedRust`: link status for the `main.qml` InlineMessage. Each model filters messages before queueing to Qt.
+- `connections_model/apply.rs` and `connections/grouping.rs` project grouped connection rows. An active filter opens matching groups by default and preserves manual collapses until the filter changes. An eligible pending row can reopen its host when the parent groups are open.
 - Daemon state from the bridge: `DaemonPolicy` (editor, simulator and rules list flag what the daemon refuses, `rules/daemon_refusal.rs`); a `/proc` monitor fallback shows in tray and Daemon Health.
 
 ### Rust <-> QML objects (cxx-qt, non-exhaustive)

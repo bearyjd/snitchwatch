@@ -147,6 +147,19 @@ Window {
                     probe.expect(probe.resets === 0, "a grouped filter reset the model");
                     probe.expect(model.count === 4, "filter keeps program, domain, host and the match: " + model.count);
                     probe.expect(probe.inserted.length === 1, "filter opens one window: " + probe.span(probe.inserted));
+                    model.setFilterQuery("x.example port:443");
+                    model.toggleHostGroup("p", "example.com", "x.example.com");
+                    probe.expect(model.count === 3, "filter host collapses");
+                    model.setFilterQuery("x.example port:443");
+                    probe.expect(model.count === 3, "reapplying a filter reopened its host");
+                    model.applyServerMessageJson(JSON.stringify({
+                        action: "insertConnectionRows",
+                        rows: [Object.assign(probe.row("excluded", "x.example.com"), {
+                            dstPort: 8443, action: null
+                        })]
+                    }));
+                    model.setPendingOnly(false);
+                    probe.expect(model.count === 3, "filtered-out pending row reopened its host");
                     probe.mark();
                     model.setFilterQuery("");
                     probe.expect(probe.resets === 0, "clearing the filter reset the model");
