@@ -22,7 +22,11 @@ Kirigami.ScrollablePage {
     readonly property var selectedEvent: records && selectedIndex >= 0
         ? records.events[selectedIndex] : null
 
+    // With historyFilterV1 the bridge has already filtered (HistorySearchBar);
+    // without it these three fields and the time floor filter the loaded page.
     function matches(event) {
+        if (controller.filterAvailable)
+            return true;
         const app = appFilter.text.trim().toLowerCase();
         const destination = destinationFilter.text.trim().toLowerCase();
         const target = [event.dst_host, event.dst_ip, event.dst_port].join(" ").toLowerCase();
@@ -323,17 +327,38 @@ Kirigami.ScrollablePage {
             }
         }
 
+        Controls.Label {
+            Layout.fillWidth: true
+            objectName: "historyFilterFallback"
+            visible: page.controller.available && !page.controller.filterAvailable
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            color: Kirigami.Theme.disabledTextColor
+            text: "This bridge cannot filter history by application, host, port, rule or time range itself, "
+                + "so filtering is limited to the page already loaded. Searching all of history that way "
+                + "needs a newer bridge."
+        }
+
+        HistorySearchBar {
+            id: searchBar
+            Layout.fillWidth: true
+            controller: page.controller
+            visible: page.controller.available && page.controller.filterAvailable && page.status !== null
+        }
+
         ColumnLayout {
             Layout.fillWidth: true
             visible: page.records !== null || page.searching
 
             Controls.Label {
+                visible: !page.controller.filterAvailable
                 text: "Filter this page"
                 textFormat: Text.PlainText
             }
 
             RowLayout {
                 Layout.fillWidth: true
+                visible: !page.controller.filterAvailable
 
                 Controls.TextField {
                     id: appFilter
@@ -376,6 +401,7 @@ Kirigami.ScrollablePage {
 
             Controls.ComboBox {
                 objectName: "historyTimeFilter"
+                visible: !page.controller.filterAvailable
                 Accessible.name: "Time on this page"
                 model: ["Any time", "Past hour", "Past day", "Past week"]
                 onActivated: {
@@ -445,9 +471,11 @@ Kirigami.ScrollablePage {
 
             Controls.Label {
                 Layout.fillWidth: true
+                objectName: "historyNoMatches"
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                visible: Boolean(page.records && !page.records.events.some(page.matches))
+                // With a status line the controller has already said why.
+                visible: Boolean(page.records && !page.records.events.some(page.matches)) && !searchBar.said
                 text: "No matching recorded events on this page."
             }
 
@@ -502,6 +530,7 @@ Kirigami.ScrollablePage {
 
             RowLayout {
                 GuardedButton {
+                    visible: !page.controller.filterAvailable
                     text: page.searching ? "Stop search" : "Find older match"
                     enabled: page.searching || (page.controller.canOlder && !page.controller.busy)
                     onClicked: {
