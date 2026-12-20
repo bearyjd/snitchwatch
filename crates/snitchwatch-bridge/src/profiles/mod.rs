@@ -30,6 +30,7 @@
 //! reason. A rule the `ProfileRule` policy refuses is never installed.
 
 pub mod audit;
+pub mod audit_writer;
 pub mod enforcer;
 pub mod matcher;
 pub mod materializer;
@@ -428,6 +429,9 @@ impl ProfilesManager {
                 (id, status)
             })
             .collect();
+        // Lock order everywhere: `switch_lock`, then `statuses` (issue #485
+        // M1). Nothing holding `switch_lock` waits on `pass_lock`.
+        let _switch = self.switch_lock.lock().await;
         self.record_statuses(active.map(|p| p.id), rules);
     }
 
@@ -555,5 +559,7 @@ fn refusal_text(problems: &[RuleProblem]) -> String {
 #[cfg(test)]
 pub mod test_helpers;
 
+#[cfg(test)]
+mod lock_order_tests;
 #[cfg(test)]
 mod tests;
