@@ -49,6 +49,7 @@ pub(crate) mod host_firewall;
 pub(crate) mod inline_deny;
 pub mod insight;
 pub mod insight_model;
+pub mod ip_research;
 pub mod learned;
 pub mod learning;
 pub mod learning_review;
