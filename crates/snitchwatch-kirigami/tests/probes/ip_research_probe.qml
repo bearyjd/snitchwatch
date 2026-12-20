@@ -198,11 +198,11 @@ Window {
         } },
         { wait: () => !probe.dialog.visible ? "" : "Escape cancellation", run: () => {
             probe.noLaunches();
-            probe.expect(JSON.parse(probe.research.setProviderEnabled("hurricane-electric", true)).ok, "enable builtin failed");
+            probe.expect(JSON.parse(probe.research.setProviderEnabled("abuseipdb", true)).ok, "enable builtin failed");
             probe.openResearch("public");
         } },
         { wait: () => probe.dialog.opened ? "" : "builtin chooser", run: () => {
-            probe.click("researchProvider_hurricane-electric");
+            probe.click("researchProvider_abuseipdb");
         } },
         { wait: () => probe.previewReady() ? "" : "builtin preview", run: () => {
             const blocked = probe.control("researchLaunchBlocked");
@@ -213,7 +213,7 @@ Window {
             probe.click("researchCancel");
         } },
         { wait: () => !probe.dialog.visible ? "" : "builtin preview closed", run: () => {
-            probe.expect(JSON.parse(probe.research.setProviderEnabled("hurricane-electric", false)).ok, "disable builtin failed");
+            probe.expect(JSON.parse(probe.research.setProviderEnabled("abuseipdb", false)).ok, "disable builtin failed");
             probe.expect(JSON.parse(probe.research.addCustomProvider(JSON.stringify({
                 id: "probe-browser", name: "Probe browser", template: "https://research.example.com/ip/{ip}",
                 supports_ipv4: true, supports_ipv6: false }))).ok, "browser fixture creation failed");

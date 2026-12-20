@@ -968,6 +968,31 @@ mod tests {
     }
 
     #[test]
+    fn ip_research_verified_builtins_confirm_exact_initial_url_once() {
+        for (provider_id, host) in [
+            ("hurricane-electric", "bgp.he.net"),
+            ("rdap-org", "rdap.org"),
+        ] {
+            let settings = IpResearchSettings {
+                enabled_provider_ids: vec![provider_id.into()],
+                ..Default::default()
+            };
+            let mut state = ResearchState::default();
+            let preview = state.prepare(row("8.8.8.8"), provider_id, &settings, 1);
+            assert_eq!(preview["ok"], true, "{provider_id}: {preview}");
+            assert_eq!(preview["canLaunch"], true);
+            assert_eq!(preview["launchBlockedReason"], "");
+            assert_eq!(preview["providerHost"], host);
+            assert_eq!(preview["url"], format!("https://{host}/ip/8.8.8.8"));
+            let id = preview["preparationId"].as_str().unwrap();
+            let confirmed = state.confirm(id, row("8.8.8.8"), &settings, 1);
+            assert_eq!(confirmed["ok"], true);
+            assert_eq!(confirmed["url"], preview["url"]);
+            assert_eq!(state.confirm(id, row("8.8.8.8"), &settings, 1)["url"], "");
+        }
+    }
+
+    #[test]
     fn ip_research_unverified_builtins_allow_preview_but_refuse_launch() {
         for provider in PROVIDERS
             .iter()

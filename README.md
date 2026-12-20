@@ -192,8 +192,10 @@ after three days.
 **Research…** on a concrete connection opens a local provider chooser, then a
 preview of the IP, provider, initial recipient host, and exact URL. Hurricane
 Electric, AbuseIPDB, and rdap.org (an intermediary) are **off by default**.
-Enabled built-ins are preview-only pending route verification. For an enabled
-custom provider, click **Open in browser** in the preview to launch it.
+Once enabled, Hurricane Electric, rdap.org, and custom providers offer
+**Open in browser** in the preview. The rdap.org service receives the IP and
+redirects your browser to the responsible registry, which also receives it.
+AbuseIPDB remains preview-only pending manual verification.
 Manage them separately under **Settings & Diagnostics → IP research providers**,
 including a minimal custom-provider add/remove form. Enabling a provider sends nothing. This
 feature sends nothing without an explicit **Open in browser** click after the

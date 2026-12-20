@@ -93,10 +93,11 @@ other argument (`crates/snitchwatch-bridge-cli/src/cli.rs:49-60`).
   and confirm the group stays collapsed. Change the filter and look for matching
   groups to expand. Confirm an excluded pending row leaves its host collapsed.
 - [ ] In **Settings & Diagnostics → IP research providers**, confirm the built-ins
-  start disabled. Enable a built-in, open **Research…** on a concrete public IPv4
-  row, and confirm the preview shows the provider, initial recipient, and exact
-  URL. While the route is unverified, the preview shows its verification status
-  and omits **Open in browser**.
+  start disabled. Enable each in turn, open **Research…** on a public IPv4
+  fixture row, and confirm the preview shows the provider, initial recipient,
+  and exact URL. Hurricane Electric and rdap.org should offer **Open in browser**.
+  AbuseIPDB should show its pending status and omit that button. Cancel each
+  preview and confirm the browser stays closed.
 - [ ] With an enabled custom provider you control, confirm the browser opens the
   previewed URL after clicking **Open in browser**. Confirm cancelling the preview
   leaves the browser closed and that ineligible rows have no research action.
