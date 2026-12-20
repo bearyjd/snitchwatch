@@ -31,6 +31,7 @@
 
 pub mod audit;
 pub mod audit_writer;
+mod audit_writer_shared;
 pub mod enforcer;
 pub mod matcher;
 pub mod materializer;

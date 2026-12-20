@@ -95,3 +95,26 @@ mirror order. M1: order-pinning test and the stale-pass test.
 
 None. No wire message, no capability string, no behaviour change except the
 behaviour-neutral lock in `enforce()`.
+
+## Review fixes (PR #496)
+
+- An enable is a no-op while a newer disable is published but not applied
+  (`epoch > off_epoch`), so a disable arriving during the pre-command
+  disable write can't be overtaken. No loop: it would let a disable stream
+  hold an enable back.
+- A disable registers its waiter before it publishes `off_epoch`
+  (`debug_assert` in `register_waiter` guards the order).
+- After a failed file task (`dead`) no command, flush or disable reports
+  success; the final flush is skipped.
+- The `cleared` row of a disable on an unreadable file is staged: a failed
+  replacement restores the ring from before it.
+- The disable wake-up is the last arm of the select. The redundant
+  `apply_off_if_due` in `take_records` is gone (`command` and `flush` apply).
+- On shutdown the loop drains records, commands and reads before the final
+  flush. One batch is at most `RECORD_CHANNEL` records.
+- A guard created with the writer future closes the channels and drops the
+  waiters under the producer mutex, however the task ends (also aborted
+  before its first poll).
+- A loaded file with recording off has its `network` fields stripped.
+- New module `audit_writer_shared.rs` (Shared, Waiter, lock) and
+  `audit_writer_review_tests.rs`, to keep files under 800 lines.

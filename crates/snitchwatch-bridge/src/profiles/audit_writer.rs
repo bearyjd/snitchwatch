@@ -22,15 +22,17 @@
 //! All file I/O runs in `spawn_blocking`. Logs name only error kinds.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{mpsc, oneshot, watch, Notify};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::error;
 
-use crate::profiles::audit::{AuditStore, Kind, NetworkIds, Page, Record, Trigger};
+use super::audit_writer_shared::lock;
+pub(crate) use super::audit_writer_shared::Shared;
+use crate::profiles::audit::{AuditStore, Kind, NetworkIds, Page, Record, Ring, Trigger};
 
 pub const RECORD_CHANNEL: usize = 32;
 pub const PRIORITY_CHANNEL: usize = 4;
@@ -141,89 +143,6 @@ struct ReadRequest {
     before_seq: Option<u64>,
     limit: usize,
     reply: oneshot::Sender<PageReply>,
-}
-
-struct Waiter {
-    epoch: u64,
-    uid: Option<u32>,
-    tx: watch::Sender<Option<NetworksAnswer>>,
-}
-
-fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// What producers and the writer share.
-pub(crate) struct Shared {
-    producer: StdMutex<()>,
-    epoch: AtomicU64,
-    next_seq: AtomicU64,
-    off_epoch: AtomicU64,
-    off_wake: Notify,
-    mirror: AtomicBool,
-    dropped_pending: AtomicU64,
-    dropped_since_load: AtomicU64,
-    waiters: StdMutex<Vec<Waiter>>,
-}
-
-impl Shared {
-    pub(crate) fn new(next_seq: u64, mirror: bool) -> Self {
-        Self {
-            producer: StdMutex::new(()),
-            epoch: AtomicU64::new(0),
-            next_seq: AtomicU64::new(next_seq.max(1)),
-            off_epoch: AtomicU64::new(0),
-            off_wake: Notify::new(),
-            mirror: AtomicBool::new(mirror),
-            dropped_pending: AtomicU64::new(0),
-            dropped_since_load: AtomicU64::new(0),
-            waiters: StdMutex::new(Vec::new()),
-        }
-    }
-
-    /// Registers a disable. A full list coalesces onto its newest entry,
-    /// which then answers once `epoch` is applied.
-    pub(crate) fn register_waiter(&self, epoch: u64, uid: Option<u32>) -> Pending<NetworksAnswer> {
-        let mut waiters = lock(&self.waiters);
-        if waiters.len() >= MAX_DISABLE_WAITERS {
-            if let Some(newest) = waiters.last_mut() {
-                newest.epoch = epoch;
-                newest.uid = uid;
-                return Pending::Shared(newest.tx.subscribe());
-            }
-        }
-        let (tx, rx) = watch::channel(None);
-        waiters.push(Waiter { epoch, uid, tx });
-        Pending::Shared(rx)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn waiter_count(&self) -> usize {
-        lock(&self.waiters).len()
-    }
-
-    /// The uid of the newest waiter the application of `applied` answers.
-    fn newest_uid_up_to(&self, applied: u64) -> Option<u32> {
-        let waiters = lock(&self.waiters);
-        waiters
-            .iter()
-            .rfind(|w| w.epoch <= applied)
-            .and_then(|w| w.uid)
-    }
-
-    /// Answers the waiters whose own epoch is at most `applied`; later ones
-    /// stay queued for the next application.
-    pub(crate) fn answer_waiters(&self, applied: u64, answer: &NetworksAnswer) {
-        let mut waiters = lock(&self.waiters);
-        let (done, later): (Vec<_>, Vec<_>) = waiters.drain(..).partition(|w| w.epoch <= applied);
-        *waiters = later;
-        drop(waiters);
-        for waiter in done {
-            waiter.tx.send_replace(Some(answer.clone()));
-        }
-    }
 }
 
 /// The producer side of the writer. Cheap to clone.
@@ -349,8 +268,8 @@ impl AuditHandle {
             return Err(WriterGone);
         }
         let epoch = shared.epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        shared.off_epoch.fetch_max(epoch, Ordering::SeqCst);
         let pending = shared.register_waiter(epoch, uid);
+        shared.off_epoch.fetch_max(epoch, Ordering::SeqCst);
         shared.mirror.store(false, Ordering::SeqCst);
         shared.off_wake.notify_one();
         Ok(pending)
@@ -438,7 +357,12 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
-    pub(crate) fn new(store: AuditStore, shared: Arc<Shared>, clock: Clock) -> Self {
+    pub(crate) fn new(mut store: AuditStore, shared: Arc<Shared>, clock: Clock) -> Self {
+        // A file with recording off holds no network names, whatever its
+        // records say (defence in depth against an edited file).
+        if !store.ring().network_ids().enabled {
+            store.ring_mut().strip_network_all();
+        }
         Self {
             store,
             shared,
@@ -502,8 +426,11 @@ impl Writer {
     }
 
     /// Network recording off, applied up to `applied`: nothing is deleted
-    /// except, on a file that could not be read, what that file held.
-    pub(crate) fn apply_disable(&mut self, applied: u64, uid: Option<u32>) {
+    /// except, on a file that could not be read, what that file held. That
+    /// file's replacement gets a `cleared` record; it is only staged here:
+    /// the ring from before it is returned so a failed write can take it
+    /// back out (nothing was cleared then).
+    pub(crate) fn apply_disable(&mut self, applied: u64, uid: Option<u32>) -> Option<Ring> {
         self.applied_off_epoch = self.applied_off_epoch.max(applied);
         let mut ids = self.store.ring().network_ids().clone();
         ids.enabled = false;
@@ -512,30 +439,33 @@ impl Writer {
         for queued in &mut self.pending {
             queued.record.network = None;
         }
-        if self.store.read_blocked() {
-            let seq = self.shared.next_seq.fetch_add(1, Ordering::SeqCst);
-            let now = self.now();
-            let record = Record {
-                seq,
-                at_ms: now,
-                kind: Kind::Cleared,
-                from: None,
-                to: None,
-                trigger: Trigger::Manual,
-                network: None,
-                actor_uid: uid,
-                enforcement: None,
-                dropped_before: None,
-            };
-            if self.store.ring_mut().insert_by_seq(record, now) {
-                self.epochs.insert(seq, applied);
-            }
-        }
         self.merge_pending();
+        if !self.store.read_blocked() {
+            return None;
+        }
+        let before = self.store.ring().clone();
+        let seq = self.shared.next_seq.fetch_add(1, Ordering::SeqCst);
+        let now = self.now();
+        let record = Record {
+            seq,
+            at_ms: now,
+            kind: Kind::Cleared,
+            from: None,
+            to: None,
+            trigger: Trigger::Manual,
+            network: None,
+            actor_uid: uid,
+            enforcement: None,
+            dropped_before: None,
+        };
+        if self.store.ring_mut().insert_by_seq(record, now) {
+            self.epochs.insert(seq, applied);
+        }
+        Some(before)
     }
 
     /// Network recording on at `epoch`. `changed` is false for the no-op of
-    /// an enable older than an applied disable.
+    /// an enable older than a disable, applied or published.
     pub(crate) fn apply_enable(
         &mut self,
         epoch: u64,
@@ -543,7 +473,10 @@ impl Writer {
         accepted_ms: i64,
         uid: Option<u32>,
     ) -> (NetworksAnswer, bool) {
-        let changed = epoch >= self.applied_off_epoch;
+        // Also a no-op when a newer disable is published but not applied
+        // yet: it would overtake this enable the moment the writer got to it.
+        let changed =
+            epoch >= self.applied_off_epoch && epoch > self.shared.off_epoch.load(Ordering::SeqCst);
         if changed {
             self.store.ring_mut().set_network_ids(NetworkIds {
                 enabled: true,
@@ -623,15 +556,30 @@ impl Writer {
         if applied <= self.applied_off_epoch {
             return;
         }
+        if self.dead {
+            // The real store is gone: nothing was erased, say so.
+            self.applied_off_epoch = applied;
+            let answer = self.erase_answer(false);
+            self.shared.answer_waiters(applied, &answer);
+            return;
+        }
         let uid = self.shared.newest_uid_up_to(applied);
-        self.apply_disable(applied, uid);
+        let staged = self.apply_disable(applied, uid);
         let erased = self.save_replacing().await;
-        let answer = NetworksAnswer {
+        if let (false, Some(before)) = (erased, staged) {
+            *self.store.ring_mut() = before;
+            self.merge_pending(); // forgets the staged record's epoch
+        }
+        let answer = self.erase_answer(erased);
+        self.shared.answer_waiters(applied, &answer);
+    }
+
+    fn erase_answer(&self, erased: bool) -> NetworksAnswer {
+        NetworksAnswer {
             settings: self.store.ring().network_ids().clone(),
             erased: Some(erased),
             reason: (!erased).then_some(ERASE_FAILED_REASON),
-        };
-        self.shared.answer_waiters(applied, &answer);
+        }
     }
 
     async fn command(&mut self, command: Command) {
@@ -642,6 +590,26 @@ impl Writer {
         // A level check, not a wake-up: a disable registered while this
         // command was in hand must be applied before it.
         self.apply_off_if_due().await;
+        if self.dead {
+            // The file task failed: the store in hand is an empty
+            // placeholder, so nothing here may report success.
+            match command {
+                Command::Clear { reply, .. } => {
+                    let _ = reply.send(ClearAnswer {
+                        cleared: false,
+                        reason: Some(CLEAR_FAILED_REASON),
+                    });
+                }
+                Command::Enable { reply, .. } => {
+                    let _ = reply.send(NetworksAnswer {
+                        settings: NetworkIds::default(),
+                        erased: None,
+                        reason: None,
+                    });
+                }
+            }
+            return;
+        }
         match command {
             Command::Clear {
                 epoch,
@@ -675,6 +643,9 @@ impl Writer {
     /// Merges what has been read and writes once.
     async fn flush(&mut self) {
         self.apply_off_if_due().await;
+        if self.dead {
+            return;
+        }
         if !self.pending.is_empty() {
             self.merge_pending();
             self.save().await;
@@ -689,10 +660,14 @@ impl Writer {
         if let Some(gate) = self.gates.after_record.clone() {
             gate.pass().await;
         }
-        while let Ok(queued) = receivers.records.try_recv() {
+        // One batch at most, so a busy producer can't delay the write and
+        // the disable check; the rest is read on the next turn.
+        while self.pending.len() < RECORD_CHANNEL {
+            let Ok(queued) = receivers.records.try_recv() else {
+                break;
+            };
             self.pending.push(queued);
         }
-        self.apply_off_if_due().await;
         while let Ok(command) = receivers.priority.try_recv() {
             self.command(command).await;
         }
@@ -709,39 +684,91 @@ impl Writer {
         });
     }
 
-    pub(crate) async fn run(mut self, mut receivers: Receivers) {
-        let shared = self.shared.clone();
-        loop {
-            #[cfg(test)]
-            if let Some(gate) = self.gates.top.clone() {
-                gate.pass().await;
-            }
-            if self.dead {
-                break;
-            }
-            self.apply_off_if_due().await;
-            tokio::select! {
-                biased;
-                () = shared.off_wake.notified() => {}
-                command = receivers.priority.recv() => match command {
-                    Some(command) => self.command(command).await,
-                    None => break,
-                },
-                queued = receivers.records.recv() => match queued {
-                    Some(queued) => self.take_records(queued, &mut receivers).await,
-                    None => break,
-                },
-                request = receivers.reads.recv() => match request {
-                    Some(request) => self.serve(request),
-                    None => break,
-                },
-            }
+    /// Reads what the handles queued before the last one went away, then
+    /// writes it.
+    async fn drain(&mut self, receivers: &mut Receivers) {
+        while let Ok(queued) = receivers.records.try_recv() {
+            self.pending.push(queued);
+        }
+        while let Ok(command) = receivers.priority.try_recv() {
+            self.command(command).await;
+        }
+        while let Ok(request) = receivers.reads.try_recv() {
+            self.serve(request);
         }
         self.flush().await;
-        lock(&shared.waiters).clear();
+    }
+
+    /// The writer's future. The closing guard exists before the first poll,
+    /// so even a task aborted before it ever ran releases its waiters.
+    pub(crate) fn run(
+        mut self,
+        receivers: Receivers,
+    ) -> impl std::future::Future<Output = ()> + Send {
+        let shared = self.shared.clone();
+        let mut closing = Closing {
+            shared: shared.clone(),
+            receivers,
+        };
+        async move {
+            loop {
+                #[cfg(test)]
+                if let Some(gate) = self.gates.top.clone() {
+                    gate.pass().await;
+                }
+                if self.dead {
+                    break;
+                }
+                self.apply_off_if_due().await;
+                let receivers = &mut closing.receivers;
+                // The disable wake-up is last so a stream of disables can't
+                // keep every other source waiting; the apply above has already
+                // handled whatever was due.
+                tokio::select! {
+                    biased;
+                    command = receivers.priority.recv() => match command {
+                        Some(command) => self.command(command).await,
+                        None => break,
+                    },
+                    queued = receivers.records.recv() => match queued {
+                        Some(queued) => self.take_records(queued, receivers).await,
+                        None => break,
+                    },
+                    request = receivers.reads.recv() => match request {
+                        Some(request) => self.serve(request),
+                        None => break,
+                    },
+                    () = shared.off_wake.notified() => {}
+                }
+            }
+            self.drain(&mut closing.receivers).await;
+        }
     }
 }
 
+/// Owned by the running writer. However the writer ends (even aborted), it
+/// refuses new work and drops the disable waiters, which then see
+/// [`WriterGone`]. Closing happens under the producer mutex, so a disable
+/// either registered before it (and is dropped here) or sees the channel
+/// closed.
+struct Closing {
+    shared: Arc<Shared>,
+    receivers: Receivers,
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let _producer = lock(&self.shared.producer);
+        self.receivers.records.close();
+        self.receivers.priority.close();
+        self.receivers.reads.close();
+        lock(&self.shared.waiters).clear();
+    }
+}
+
+#[cfg(test)]
+#[path = "audit_writer_review_tests.rs"]
+mod review_tests;
 #[cfg(test)]
 #[path = "audit_writer_task_tests.rs"]
 mod task_tests;

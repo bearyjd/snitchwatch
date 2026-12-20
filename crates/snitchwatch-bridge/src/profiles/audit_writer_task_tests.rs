@@ -11,28 +11,28 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const CANARY: &str = "canary-ssid-7f3a";
+pub(super) const CANARY: &str = "canary-ssid-7f3a";
 const CANARY_2: &str = "canary-ssid-9c1e";
-const CONSENT: &str = "profile-audit-networks-v1";
+pub(super) const CONSENT: &str = "profile-audit-networks-v1";
 
-async fn within<T>(work: impl Future<Output = T>) -> T {
+pub(super) async fn within<T>(work: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(20), work)
         .await
         .expect("the writer answered in time")
 }
 
-fn path_in(dir: &tempfile::TempDir) -> PathBuf {
+pub(super) fn path_in(dir: &tempfile::TempDir) -> PathBuf {
     dir.path().join(AUDIT_FILE_NAME)
 }
 
-fn gated(top: &Held) -> Gates {
+pub(super) fn gated(top: &Held) -> Gates {
     Gates {
         top: Some(top.share()),
         ..Default::default()
     }
 }
 
-fn start(path: &Path, gates: Gates) -> (AuditHandle, JoinHandle<()>) {
+pub(super) fn start(path: &Path, gates: Gates) -> (AuditHandle, JoinHandle<()>) {
     let store = AuditStore::load(path.to_path_buf(), NOW);
     let (handle, mut writer, receivers) = build(store, clock());
     writer.gates = gates;
@@ -40,27 +40,27 @@ fn start(path: &Path, gates: Gates) -> (AuditHandle, JoinHandle<()>) {
 }
 
 /// Ends the writer (it flushes) so the file can be read.
-async fn stop(handle: AuditHandle, join: JoinHandle<()>) {
+pub(super) async fn stop(handle: AuditHandle, join: JoinHandle<()>) {
     drop(handle);
     within(join).await.unwrap();
 }
 
-async fn page(handle: &AuditHandle) -> PageReply {
+pub(super) async fn page(handle: &AuditHandle) -> PageReply {
     within(handle.read(None, 100).unwrap().wait())
         .await
         .unwrap()
 }
 
-fn ring_of(path: &Path) -> Ring {
+pub(super) fn ring_of(path: &Path) -> Ring {
     Ring::parse(&std::fs::read(path).unwrap(), NOW).unwrap()
 }
 
-fn text_of(path: &Path) -> String {
+pub(super) fn text_of(path: &Path) -> String {
     String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned()
 }
 
 /// A file with recording on and `networks` as its records' network ids.
-fn seed(path: &Path, networks: &[Option<&str>]) {
+pub(super) fn seed(path: &Path, networks: &[Option<&str>]) {
     let mut store = AuditStore::load(path.to_path_buf(), NOW);
     store.ring_mut().set_network_ids(NetworkIds {
         enabled: true,
@@ -77,7 +77,7 @@ fn seed(path: &Path, networks: &[Option<&str>]) {
     assert!(store.persistent());
 }
 
-fn networks_of(reply: &PageReply) -> Vec<Option<String>> {
+pub(super) fn networks_of(reply: &PageReply) -> Vec<Option<String>> {
     reply
         .page
         .records
@@ -222,7 +222,14 @@ async fn at_most_sixteen_disable_waiters_are_kept_and_every_disable_is_answered(
         .map(|_| handle.disable_networks(None).unwrap())
         .collect();
     assert_eq!(handle.shared().waiter_count(), MAX_DISABLE_WAITERS);
+    // A full waiter list doesn't touch the other commands' room.
+    let clear = handle.clear(None).expect("a clear is not refused");
+    let enable = handle
+        .enable_networks(None, CONSENT)
+        .expect("nor an enable");
     top.open();
+    assert!(within(clear.wait()).await.unwrap().cleared);
+    assert_eq!(within(enable.wait()).await.unwrap().erased, None);
     for pending in all {
         assert_eq!(within(pending.wait()).await.unwrap().erased, Some(true));
     }
@@ -558,7 +565,7 @@ async fn seqs_continue_from_the_loaded_file_and_start_at_one_for_a_missing_one()
     stop(handle, join).await;
 }
 
-fn write_bad_file(path: &Path) {
+pub(super) fn write_bad_file(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, b"not json").unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -657,6 +664,10 @@ async fn a_disable_on_an_unsafe_file_reports_erased_false_and_leaves_it_alone() 
     assert_eq!(answer.reason, Some(ERASE_FAILED_REASON));
     assert!(!answer.settings.enabled, "recording stopped regardless");
     assert!(!handle.network_mirror());
+    assert!(
+        page(&handle).await.page.records.is_empty(),
+        "nothing was cleared, so no cleared row"
+    );
     stop(handle, join).await;
     assert_eq!(std::fs::read(&other).unwrap(), b"not json");
 }
