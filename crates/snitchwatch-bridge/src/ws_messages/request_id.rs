@@ -80,7 +80,7 @@ impl ClientMessage {
             Self::UpdateProfile { request_id, .. } => ("updateProfile", request_id.as_deref()),
             Self::DeleteProfile { .. } => ("deleteProfile", None),
             Self::ActivateProfile { .. } => ("activateProfile", None),
-            Self::DeactivateProfile => ("deactivateProfile", None),
+            Self::DeactivateProfile { .. } => ("deactivateProfile", None),
             Self::AddProfileRule { request_id, .. } => ("addProfileRule", request_id.as_deref()),
             Self::RemoveProfileRule { .. } => ("removeProfileRule", None),
             Self::Undo => ("undo", None),
