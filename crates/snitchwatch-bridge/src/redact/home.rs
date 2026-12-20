@@ -139,25 +139,39 @@ pub(super) fn scan(s: &mut Scan, owner_home: Option<&str>) -> Result<(), RedactE
             // directory name count: after a `..` component, and the ostree
             // `/var/home` and `/var/roothome` spellings.
             if inside_path_home(b, i) {
-                if let Some(end) = shape_end(b, i) {
+                if let Some(end) = shape_end(b, i, false) {
                     s.mark(i, end, Kind::Home(OTHER));
                 }
             }
             s.tick(1)?;
             continue;
         }
+        let quoted = opens_quote(b, i);
         if let Some(end) = homes
             .iter()
-            .find_map(|h| match_components(b, i, h, &mut work))
+            .find_map(|h| match_components(b, i, h, &mut work, quoted))
         {
             s.mark(i, end, Kind::Home(OWNER));
-        } else if let Some(end) = shape_end(b, i) {
+        } else if let Some(end) = shape_end(b, i, quoted) {
             s.mark(i, end, Kind::Home(OTHER));
         }
         // Failed matches cost too: charge them as they happen.
         s.tick(std::mem::take(&mut work))?;
     }
     Ok(())
+}
+
+/// Is the path at `i` right after an opening quote? A quote after a word byte
+/// closes a string instead (`"a"/home/bob and more`).
+fn opens_quote(b: &[u8], i: usize) -> bool {
+    i >= 1
+        && matches!(b[i - 1], b'\'' | b'"')
+        && (i < 2
+            || !(b[i - 2].is_ascii_alphanumeric()
+                || matches!(
+                    b[i - 2],
+                    b'/' | b'.' | b'_' | b'-' | b'\'' | b'"' | b')' | b']'
+                )))
 }
 
 /// A `/` inside a path that starts another account's home: right after a `..`
@@ -188,7 +202,13 @@ fn skip_separators(b: &[u8], mut pos: usize) -> Option<usize> {
 
 /// Does the path at `i` hold exactly these components, then end on a component
 /// boundary? Returns where the match ends.
-fn match_components(b: &[u8], i: usize, comps: &[&str], work: &mut usize) -> Option<usize> {
+fn match_components(
+    b: &[u8],
+    i: usize,
+    comps: &[&str],
+    work: &mut usize,
+    quoted: bool,
+) -> Option<usize> {
     let mut pos = i;
     for comp in comps {
         let from = pos;
@@ -200,14 +220,18 @@ fn match_components(b: &[u8], i: usize, comps: &[&str], work: &mut usize) -> Opt
         }
         pos += comp.len();
     }
-    b.get(pos).is_none_or(|&c| ends_component(c)).then_some(pos)
+    b.get(pos)
+        .is_none_or(|&c| ends_component(c, quoted))
+        .then_some(pos)
 }
 
 /// A byte that cannot continue a directory name that ends here: whitespace, a
 /// separator, a quote or a bracket. (`+` and `@` can, so `/srv/u+old` is a
 /// different directory from `/srv/u`.)
-fn ends_component(c: u8) -> bool {
-    c.is_ascii_whitespace()
+///
+/// Inside a quoted path a plain space continues the name (`"/home/Alex Smith"`).
+fn ends_component(c: u8, quoted: bool) -> bool {
+    (c.is_ascii_whitespace() && !(quoted && c == b' '))
         || c == 0x0b
         || matches!(
             c,
@@ -240,14 +264,17 @@ fn user_component_end(b: &[u8], pos: usize) -> Option<(usize, usize)> {
 
 /// End of the `/home/<x>`, `/var/home/<x>`, `/var/roothome` or `/root` prefix
 /// at `i`, if any, with repeated `/` and `.` components skipped.
-fn shape_end(b: &[u8], i: usize) -> Option<usize> {
+fn shape_end(b: &[u8], i: usize, quoted: bool) -> Option<usize> {
     let (start, end) = user_component_end(b, i)?;
     // A name that goes on (`/root+backup`) is another directory.
-    let whole = |e: usize| b.get(e).is_none_or(|&c| ends_component(c) || c == b'=');
+    let whole = |e: usize| {
+        b.get(e)
+            .is_none_or(|&c| ends_component(c, quoted) || c == b'=')
+    };
     // The user component runs to the end of the path component, whatever its bytes.
     let user = |from: usize| {
         user_component_end(b, from).map(|(_, mut e)| {
-            while e < b.len() && !ends_component(b[e]) && b[e] != b'=' {
+            while e < b.len() && !ends_component(b[e], quoted) && b[e] != b'=' {
                 e += 1;
             }
             e

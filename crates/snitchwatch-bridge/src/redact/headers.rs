@@ -5,6 +5,7 @@
 use super::hazards::is_ws;
 use super::names::{is_sensitive_json_key, is_sensitive_name};
 use super::spans::Scan;
+use super::stages::value_end;
 use super::RedactError;
 
 /// A byte that can be part of a name (flag, key, header name).
@@ -199,11 +200,9 @@ pub(super) fn spaced_assignment_rule(s: &mut Scan) -> Result<(), RedactError> {
         let end = if matches!(s.bytes[v], b'\'' | b'"') {
             quoted_end(s.bytes, v, n)
         } else {
-            let mut j = v;
-            while j < n && !is_ws(s.bytes[j]) && s.bytes[j] != b';' {
-                j += 1;
-            }
-            j
+            // Escaped spaces, quoted runs and braces stay inside the value.
+            let end = value_end(s.bytes, v, n, false, false, false);
+            extend_scheme(s.bytes, v, end)
         };
         s.tick(end - v)?;
         s.secret(v, end);
@@ -227,6 +226,62 @@ pub(super) fn quoted_end(bytes: &[u8], v: usize, limit: usize) -> usize {
         }
     }
     limit
+}
+
+/// End (exclusive) of the quoted string that opens at `v`, never past the end
+/// of the line: a string that never closes runs to the line break (hidden
+/// whole: fail closed). Same escapes as [`quoted_end`].
+pub(super) fn quoted_end_in_line(bytes: &[u8], v: usize) -> usize {
+    let q = bytes[v];
+    let mut i = v + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\n' | b'\r' => return i,
+            b if b == q => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Auth scheme words. A credential after one is a second word.
+const AUTH_SCHEMES: [&str; 7] = [
+    "bearer",
+    "basic",
+    "digest",
+    "token",
+    "negotiate",
+    "ntlm",
+    "aws4-hmac-sha256",
+];
+
+/// `bytes[v..end]` is a sensitive value. When it is only an auth scheme word
+/// (`Authorization=Bearer tok`), the credential is the next word on the same
+/// line: return the end of that word (a quoted one runs to its closing quote),
+/// else `end`.
+pub(super) fn extend_scheme(bytes: &[u8], v: usize, end: usize) -> usize {
+    let word = &bytes[v..end];
+    if !AUTH_SCHEMES
+        .iter()
+        .any(|s| word.eq_ignore_ascii_case(s.as_bytes()))
+    {
+        return end;
+    }
+    let mut next = end;
+    while next < bytes.len() && matches!(bytes[next], b' ' | b'\t') {
+        next += 1;
+    }
+    if next == end || next >= bytes.len() || matches!(bytes[next], b'\n' | b'\r') {
+        return end;
+    }
+    if matches!(bytes[next], b'\'' | b'"') {
+        return quoted_end_in_line(bytes, next);
+    }
+    while next < bytes.len() && !is_ws(bytes[next]) {
+        next += 1;
+    }
+    next
 }
 
 /// The end of the line that holds a position, found once per line.

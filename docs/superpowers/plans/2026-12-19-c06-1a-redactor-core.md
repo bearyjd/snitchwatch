@@ -163,3 +163,25 @@ unquoted value, ODBC braced values with spaces, `&` in header names, multi-line
 arrays/objects, JSON keys with escaped quotes or long keys, surrogate-pair keys,
 `/home/+private` with no owner home, ANSI `ESC[=h` eating a letter (it is a valid
 terminal sequence).
+
+## Review round 4 (PR #493)
+
+Fixed, each with a failing-first row in `redact/review4_tests.rs` (mutation-checked):
+
+- HIGH: a quoted value in an unspaced argv list (`["--password","blue moon"]`,
+  `['--password','a,b']`) is hidden through its closing quote, bounded by the line,
+  whatever the comma/space word split cut.
+- HIGH: a value that is only an auth scheme word (`Authorization=Bearer tok`,
+  `auth=Basic x`, `--auth Bearer tok`, `Authorization => Bearer tok`) also hides the
+  next word on the line. Spec stage 8 amended.
+- HIGH: the spaced assignment rule uses the escape-aware value scanner
+  (`password = blue\ green`).
+- MEDIUM: `name[` is charged for the bytes looked at, not the full 66-byte window; the
+  adversarial test gains `a[`, `-a[`, `a[]`, `x=a[`, `a[b` and runs every unit again
+  with a leading quote (both word passes).
+- MEDIUM/LOW: a path right after an opening quote keeps a plain space inside its
+  home-directory component (`"/home/Alex Smith/docs"`), also for the owner-home match.
+
+Left open (tracked in a PR comment): uncharged comparison work in the home scanners,
+URL port after userinfo read as a header colon, JSON string value that looks like a
+flag, CSI space intermediate and NBSP at the cut, `--privatekey` and `--user` names.

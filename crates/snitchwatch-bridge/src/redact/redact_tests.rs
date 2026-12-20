@@ -640,14 +640,25 @@ fn adversarial_shapes_stay_linear_by_step_count() {
         "@",
         "http://u@",
         "-o a=b,",
+        "a[",
+        "-a[",
+        "a[]",
+        "x=a[",
+        "a[b",
     ] {
-        let input = unit.repeat(big / unit.len());
-        let ratio = assert_bounded(&input);
-        // And below the cut, where every byte is examined.
-        let input = unit.repeat(MAX_INPUT_BYTES_PER_ARG / unit.len());
-        let ratio = ratio.max(assert_bounded(&input));
-        if ratio > worst.0 {
-            worst = (ratio, unit);
+        // A leading quote makes both word passes run: measure that too.
+        for prefix in ["", "\""] {
+            let input = format!("{prefix}{}", unit.repeat(big / unit.len()));
+            let ratio = assert_bounded(&input);
+            // And below the cut, where every byte is examined.
+            let input = format!(
+                "{prefix}{}",
+                unit.repeat(MAX_INPUT_BYTES_PER_ARG / unit.len())
+            );
+            let ratio = ratio.max(assert_bounded(&input));
+            if ratio > worst.0 {
+                worst = (ratio, unit);
+            }
         }
     }
     eprintln!(

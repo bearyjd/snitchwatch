@@ -4,7 +4,7 @@
 //! text and reports spans; nothing is rewritten here.
 
 use super::hazards::is_ws;
-use super::headers::{is_name_byte, quoted_end};
+use super::headers::{extend_scheme, is_name_byte, quoted_end, quoted_end_in_line};
 use super::names::{is_sensitive_encoded, is_sensitive_name};
 use super::spans::Scan;
 use super::split::inner_range;
@@ -22,7 +22,7 @@ pub(super) fn scan_words(s: &mut Scan, words: &[Range<usize>]) -> Result<(), Red
         url_rules(s, &inner)?;
         assignments(s, &inner, list_mode)?;
         if let Some(next) = words.get(i + 1) {
-            separated_flag(s, &inner, next);
+            separated_flag(s, &inner, next)?;
         }
         prev = Some(inner);
     }
@@ -123,7 +123,11 @@ fn is_wrapper(c: char) -> bool {
 /// more name characters) hide the next word whole, quotes included. The flag
 /// may be wrapped (`["--password", "x"]`, `cmd=[--token x]`) and so may the
 /// value; the closing wrappers of the value stay.
-fn separated_flag(s: &mut Scan, flag: &Range<usize>, next: &Range<usize>) {
+fn separated_flag(
+    s: &mut Scan,
+    flag: &Range<usize>,
+    next: &Range<usize>,
+) -> Result<(), RedactError> {
     let t = s.text[flag.clone()].trim_matches(is_wrapper);
     // The flag is the run of name bytes at the end of the word: `cmd=[--token`.
     let from = t
@@ -136,19 +140,26 @@ fn separated_flag(s: &mut Scan, flag: &Range<usize>, next: &Range<usize>) {
         let value = &s.text[next.clone()];
         let b = s.bytes;
         let hide_to = if matches!(b[next.start], b'\'' | b'"') {
-            // A quoted value is hidden whole, whatever follows its quote.
-            next.end
+            // A quoted value is hidden whole, whatever follows its quote, and
+            // through its closing quote even when the word split cut it short
+            // (`["--password","blue moon"]` splits on the comma and the space).
+            let close = quoted_end_in_line(b, next.start);
+            s.tick(close - next.start)?;
+            next.end.max(close)
         } else {
             // Closing wrappers stay visible (`hunter2)`, `hunter2]`).
             let trail = value.len() - value.trim_end_matches(is_wrapper).len();
-            if trail >= value.len() {
+            let end = if trail >= value.len() {
                 next.end
             } else {
                 next.end - trail
-            }
+            };
+            // `--auth Bearer tok`: the credential is the word after the scheme.
+            extend_scheme(b, next.start, end)
         };
         s.secret(next.start, hide_to);
     }
+    Ok(())
 }
 
 /// Words split on whitespace and on `,`, for the separated flag only: a list
@@ -175,7 +186,7 @@ pub(super) fn scan_listed_flags(s: &mut Scan) -> Result<(), RedactError> {
         words.push(st..text.len());
     }
     for pair in words.windows(2) {
-        separated_flag(s, &pair[0], &pair[1]);
+        separated_flag(s, &pair[0], &pair[1])?;
     }
     Ok(())
 }
@@ -204,12 +215,16 @@ fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactE
         // `password[]=x`, `token[0]=x`: a bracket suffix does not change the name.
         let name_end = j;
         if j < r.end && b[j] == b'[' {
+            // Look at name bytes up to the first other byte, and charge only
+            // those (at most MAX_INDEX_BYTES + 2).
             let reach = r.end.min(j + MAX_INDEX_BYTES + 2);
-            s.tick(reach - j)?;
-            if let Some(close) = b[j..reach].iter().position(|&c| c == b']') {
-                if b[j + 1..j + close].iter().all(|&c| is_pct_name_byte(c)) {
-                    j += close + 1;
-                }
+            let mut k = j + 1;
+            while k < reach && is_pct_name_byte(b[k]) {
+                k += 1;
+            }
+            s.tick(k - j)?;
+            if k < reach && b[k] == b']' {
+                j = k + 1;
             }
         }
         if j < r.end && b[j] == b'=' && is_sensitive_encoded(&s.text[i..name_end]) {
@@ -220,7 +235,11 @@ fn assignments(s: &mut Scan, r: &Range<usize>, list: bool) -> Result<(), RedactE
             } else {
                 j + 1
             };
-            let end = value_end(b, v, r.end, form && !flag, list && !flag, flag);
+            let mut end = value_end(b, v, r.end, form && !flag, list && !flag, flag);
+            // `Authorization=Bearer tok`: the value ended at the scheme word.
+            if end == r.end {
+                end = extend_scheme(b, v, end);
+            }
             s.tick(end - j)?;
             if end > v {
                 s.secret(v, end);
@@ -251,7 +270,14 @@ fn is_pct_name_byte(b: u8) -> bool {
 /// quote (a backslash escapes the next byte). An unquoted value of a flag
 /// (`--password=a;b`) runs to the end of the word; any other runs to
 /// whitespace or `;` (also `&` in a form body, `,` in a `-o` list).
-fn value_end(b: &[u8], v: usize, end: usize, form: bool, list: bool, flag: bool) -> usize {
+pub(super) fn value_end(
+    b: &[u8],
+    v: usize,
+    end: usize,
+    form: bool,
+    list: bool,
+    flag: bool,
+) -> usize {
     if v >= end {
         return v;
     }

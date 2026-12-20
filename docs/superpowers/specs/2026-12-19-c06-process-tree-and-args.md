@@ -412,6 +412,12 @@ same code. Each stage is a pure function, and stages run in order.
      values of sensitive names, whether the value is a string, a number, a bare
      token, or a whole array or object (matched with an integer depth counter,
      never past the end of the line). Amended in the PR #493 review.
+   - **Auth scheme words.** When the hidden value of an assignment, a spaced
+     assignment or a separated flag is only an auth scheme word (`Bearer`,
+     `Basic`, `Digest`, `Token`, `Negotiate`, `NTLM`, `AWS4-HMAC-SHA256`,
+     case-insensitive), the hidden span extends through the next word on the
+     same line (`Authorization=Bearer tok`, `--auth Bearer tok`). Amended in
+     the PR #493 review (round 4).
 9. **Token shapes.** Redact whole tokens with known secret prefixes: `ghp_`,
    `gho_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `sk-`, `AKIA`, and JWTs
    (`eyJ…​.…​.…`). Also redact **any run of 32 or more hexadecimal
