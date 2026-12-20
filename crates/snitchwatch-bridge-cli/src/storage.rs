@@ -116,6 +116,21 @@ pub enum BridgeMode {
     System,
 }
 
+impl BridgeMode {
+    pub(crate) fn support_mode(
+        self,
+        dev_tcp: bool,
+    ) -> snitchwatch_bridge::support_bundle::section::Mode {
+        use snitchwatch_bridge::support_bundle::section::Mode;
+
+        match self {
+            Self::System => Mode::System,
+            Self::User if dev_tcp => Mode::Dev,
+            Self::User => Mode::User,
+        }
+    }
+}
+
 /// Options for [`run_with_options`](crate::run_with_options).
 pub struct RunOptions {
     pub storage: Storage,

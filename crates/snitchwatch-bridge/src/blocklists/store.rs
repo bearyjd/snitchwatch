@@ -223,6 +223,22 @@ impl BlocklistStore {
         .map_err(StoreError::from)
     }
 
+    pub(crate) fn support_snapshot(&self) -> Result<crate::support_bundle::section::BlocklistCounts, StoreError> {
+        let db = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
+        Ok(db.query_row(
+            "SELECT count(*) FILTER (WHERE last_fetch_status = 'ok'),
+                    count(*) FILTER (WHERE last_fetch_status = 'failed'),
+                    count(*) FILTER (WHERE last_fetch_status NOT IN ('ok', 'failed'))
+             FROM subscriptions",
+            [],
+            |row| Ok(crate::support_bundle::section::BlocklistCounts {
+                ok: row.get::<_, i64>(0)? as u64,
+                failed: row.get::<_, i64>(1)? as u64,
+                pending: row.get::<_, i64>(2)? as u64,
+            }),
+        )?)
+    }
+
     pub fn list_subscriptions(&self) -> Result<Vec<Subscription>, StoreError> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(&format!(

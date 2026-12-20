@@ -203,6 +203,15 @@ impl ProfileStore {
 
     /// Get the currently active profile, if any. Exactly zero or one row can
     /// ever have `active = 1` (enforced by [`Self::set_active`]).
+    pub(crate) fn support_snapshot(&self) -> Result<(u64, Option<String>), StoreError> {
+        let db = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
+        Ok(db.query_row(
+            "SELECT count(*), (SELECT id FROM profiles WHERE active = 1 AND length(id) <= 128 ORDER BY id LIMIT 1) FROM profiles",
+            [],
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?)),
+        )?)
+    }
+
     pub fn get_active(&self) -> Result<Option<Profile>, StoreError> {
         let conn = self.lock()?;
         conn.query_row(

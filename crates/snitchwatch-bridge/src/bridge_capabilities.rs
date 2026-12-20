@@ -101,6 +101,20 @@ pub const THREAT_FEEDS_CONSENT_V2: &str = "threatFeedsConsentV2";
 /// Private profile transition audit pages and controls (P07).
 pub const PROFILE_AUDIT_V1: &str = "profileAuditV1";
 
+/// Private bridge support section with bounded, redacted diagnostic data.
+pub const SUPPORT_BUNDLE_V1: &str = "supportBundleV1";
+
+pub fn for_services(history_controls: bool, threat_feeds: bool) -> Vec<String> {
+    let mut capabilities = advertised();
+    if history_controls {
+        capabilities.extend([HISTORY_CONTROL_V1, HISTORY_V1, HISTORY_FILTER_V1, HISTORY_SCOPED_DELETE_V1].map(str::to_owned));
+    }
+    if threat_feeds {
+        capabilities.extend([THREAT_FEEDS_V1, THREAT_FEEDS_CONSENT_V2].map(str::to_owned));
+    }
+    capabilities
+}
+
 /// What this bridge advertises to every authenticated client.
 pub fn advertised() -> Vec<String> {
     vec![
@@ -116,6 +130,7 @@ pub fn advertised() -> Vec<String> {
         AI_CACHE_SUMMARY_EXPORT_V1.to_string(),
         DAEMON_POLICY_V1.to_string(),
         PROFILE_AUDIT_V1.to_string(),
+        SUPPORT_BUNDLE_V1.to_string(),
     ]
 }
 
@@ -168,7 +183,8 @@ mod tests {
                     "blocklistLeftovers",
                     "aiCacheSummaryExportV1",
                     "daemonPolicyV1",
-                    "profileAuditV1"
+                    "profileAuditV1",
+                    "supportBundleV1"
                 ],
             })
         );

@@ -35,6 +35,7 @@ pub mod profiles;
 pub mod prompt_slot;
 pub mod redact;
 pub mod log_ring;
+pub mod support_bundle;
 pub mod rule_io;
 pub mod rule_name;
 pub mod rule_policy;

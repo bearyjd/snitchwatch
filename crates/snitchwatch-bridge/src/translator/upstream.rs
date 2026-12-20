@@ -97,6 +97,7 @@ pub fn apply(
         | ClientMessage::SetFilteringPaused { .. }
         | ClientMessage::RecheckDiagnostics
         // Profile audit requests use the private async router.
+        | ClientMessage::SupportBundle { .. }
         | ClientMessage::ProfileAudit { .. }
         | ClientMessage::ProfileAuditClear { .. }
         | ClientMessage::ProfileAuditNetworks { .. }

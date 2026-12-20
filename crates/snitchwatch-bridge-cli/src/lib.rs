@@ -27,6 +27,8 @@ pub mod logging;
 mod profile_actions;
 #[cfg(test)]
 mod profile_audit_tests;
+#[cfg(test)]
+mod support_bundle_tests;
 mod profile_storage;
 mod relays;
 mod replier;
@@ -256,7 +258,14 @@ fn threat_feeds(
     Some(ThreatFeeds::new(fetcher, Some(Store::new(dir))))
 }
 
-// The writer gate is injected only by the stalled-writer regression test.
+#[cfg(test)]
+#[derive(Default)]
+struct TestGates {
+    audit: snitchwatch_bridge::profiles::audit_writer_gates::Gates,
+    support: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+// Only regression tests inject the audit and support gates.
 #[cfg_attr(test, allow(clippy::too_many_arguments))]
 async fn run_with_incoming<I, IO>(
     config: BridgeConfig,
@@ -266,7 +275,7 @@ async fn run_with_incoming<I, IO>(
     system_token_path: Option<PathBuf>,
     mut options: RunOptions,
     answer_timeout: std::time::Duration,
-    #[cfg(test)] audit_gates: snitchwatch_bridge::profiles::audit_writer_gates::Gates,
+    #[cfg(test)] test_gates: TestGates,
 ) -> Result<RunningBridge>
 where
     I: tokio_stream::Stream<Item = std::io::Result<IO>> + Send + 'static,
@@ -278,6 +287,8 @@ where
         + 'static,
     IO::ConnectInfo: Clone + Send + Sync + 'static,
 {
+    let support_started = std::time::Instant::now();
+    let support_mode = options.mode.support_mode(matches!(grpc_endpoint, GrpcEndpoint::Tcp(_)));
     info!(?grpc_endpoint, ws_socket = %config.ws_socket_path.display(), cache_capacity = config.cache_capacity, "starting snitchwatch-bridge");
 
     // Channels between the WS server and the orchestrator.
@@ -415,6 +426,9 @@ where
         // compile and leave every GUI on v1.8.0's policy.
         daemon_version: ui_service_inner.daemon_version_handle(),
     };
+    let support_capabilities = snitchwatch_bridge::bridge_capabilities::for_services(
+        gate.is_some(), threat_feeds.is_some(),
+    );
     let ws_server = WsServer::new(config.ws_socket_path.clone(), token.clone(), ws_handles)
         .with_history_control(gate.clone())
         .with_history_rules(ui_service_inner.rules_handle())
@@ -443,7 +457,7 @@ where
         snitchwatch_bridge::profiles::audit_writer::spawn(audit_store, audit_clock);
     #[cfg(test)]
     let (audit_writer, audit_task) =
-        snitchwatch_bridge::profiles::audit_writer::spawn_with_gates(audit_store, audit_clock, audit_gates);
+        snitchwatch_bridge::profiles::audit_writer::spawn_with_gates(audit_store, audit_clock, test_gates.audit);
     profiles_mgr.attach_audit(audit_writer.clone()).await;
     let mut profile_tasks = profiles_mgr
         .clone()
@@ -451,7 +465,7 @@ where
     profile_tasks.push(profiles_mgr.clone().spawn_auto_switch(network_watcher));
     profile_tasks.push(audit_task);
     let profile_audit =
-        snitchwatch_bridge::profiles::audit_router::ProfileAuditRouter::new(audit_writer, profiles_mgr.clone());
+        snitchwatch_bridge::profiles::audit_router::ProfileAuditRouter::new(audit_writer.clone(), profiles_mgr.clone());
     let blocklist_tasks = BlocklistTasks::spawn(
         blocklists_mgr.clone(),
         broadcast_tx.clone(),
@@ -544,6 +558,29 @@ where
     // fresh report the moment a daemon alert arrives, not just on the next
     // poll/recheck — see `UiService::diagnostics_ctx`'s doc comment for why
     // this can't be a constructor parameter.
+    let support_sources = snitchwatch_bridge::support_bundle::Sources {
+        mode: support_mode,
+        capabilities: support_capabilities,
+        started: support_started,
+        token: token.clone(),
+        daemon: daemon_commands.clone(),
+        daemon_config: ui_service_inner.daemon_config_handle(),
+        diagnostics: diagnostics_ctx.clone(),
+        presence: client_presence.clone(),
+        read_recording_overview: gate.as_ref().map(|gate| gate.support_read_summary()),
+        profiles: profiles_mgr.clone(),
+        blocklists: blocklists_mgr.clone(),
+    };
+    let support_bundle = snitchwatch_bridge::support_bundle::SupportBundleRouter::new(
+        Some(audit_writer),
+        move |audit| {
+            #[cfg(test)]
+            if let Some(gate) = &test_gates.support {
+                gate();
+            }
+            support_sources.build(audit)
+        },
+    );
     ui_service_inner.set_diagnostics_ctx(diagnostics_ctx.clone());
     // No startup broadcast here: no client has subscribed to `broadcast_tx`
     // yet at this point in `run()`, so a send would always be dropped. The
@@ -627,6 +664,7 @@ where
             );
             let routed = span.in_scope(|| {
                 let msg = profile_audit.try_route(message, &corr)?;
+                let msg = support_bundle.try_route(msg, &corr)?;
                 let msg = exports_for_pump.try_route(msg, &corr)?;
                 // Blocklist messages go to the single blocklist worker;
                 // queueing never waits on a fetch (issue #45).

@@ -74,6 +74,7 @@
 use crate::cache::rules::{Adopted, RulesSync};
 use crate::corr::Corr;
 use crate::log_ring::RingStr;
+use crate::support_bundle::{command_window::{Command, CommandWindow}, section::{CommandCounts, Statistics}};
 use snitchwatch_proto::protocol::{Action, Notification, NotificationReply, NotificationReplyCode};
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -304,6 +305,8 @@ struct Inner {
     committed_by: Option<StreamId>,
     waiters: HashMap<u64, Waiter>,
     late: HashMap<u64, LateCommand>,
+    support_counts: CommandWindow,
+    support_ping: Option<(Instant, Option<Statistics>)>,
 }
 
 /// Shared handle; clones see the same streams and waiters.
@@ -408,6 +411,8 @@ impl DaemonCommands {
                 committed_by: None,
                 waiters: HashMap::new(),
                 late: HashMap::new(),
+                support_counts: CommandWindow::default(),
+                support_ping: None,
             })),
             ready: Arc::new(watch::channel(0).0),
             rules,
@@ -422,6 +427,14 @@ impl DaemonCommands {
     /// taken.
     pub fn stream_ready(&self) -> watch::Receiver<u64> {
         self.ready.subscribe()
+    }
+
+    pub(crate) fn support_snapshot(&self) -> (CommandCounts, Option<Statistics>, Option<u64>) {
+        let mut inner = lock(&self.inner);
+        let (statistics, age) = inner.support_ping.map_or((None, None), |(at, statistics)| {
+            (statistics, Some(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)))
+        });
+        (inner.support_counts.counts(), statistics, age)
     }
 
     /// How the daemon reaches this bridge.
@@ -500,6 +513,9 @@ impl DaemonCommands {
                 return false;
             }
             let waiter = inner.waiters.remove(&reply.id).expect("checked above");
+            if !ok {
+                inner.support_counts.record(Command::Refused);
+            }
             info!(
                 ring = true,
                 corr = waiter.corr.as_str(),
@@ -554,6 +570,9 @@ impl DaemonCommands {
         open.hello = Some(sequence);
         let conn = open.conn;
         inner.next_hello += 1;
+        if inner.current != Some(stream) {
+            inner.support_ping = None;
+        }
         inner.current = Some(stream);
         let committed = self.rules.commit(&BecameCurrent::new(inner, stream, conn));
         if committed != Adopted::Nothing {
@@ -686,6 +705,7 @@ impl DaemonCommands {
         if queue_on(&inner, &targets, id, &notification) == 0 {
             return Err(SendError::NotQueued);
         }
+        inner.support_counts.record(Command::Sent);
         // Explicit fields, never `Span::current()`: the one line that joins a
         // request's corr to the id the daemon logs. Only static text and
         // numbers: no rule name, path or host (O04-1).
@@ -745,6 +765,7 @@ impl DaemonCommands {
             return;
         }
         if inner.current == Some(stream) {
+            inner.support_ping = None;
             // Fall back to the newest still-open stream that said HELLO.
             inner.current = inner
                 .streams
@@ -809,6 +830,7 @@ impl PendingReply {
             Err(_) => {
                 let mut inner = lock(&self.inner);
                 if let Some(waiter) = inner.waiters.remove(&self.id) {
+                    inner.support_counts.record(Command::TimedOut);
                     let now = Instant::now();
                     inner
                         .late

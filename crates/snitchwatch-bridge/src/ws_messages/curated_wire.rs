@@ -423,6 +423,9 @@ pub(super) fn decode_fields(fields: RawFields) -> Result<ClientMessage, IntentDe
     }) {
         return super::profile_audit_wire::decode_fields(fields, nested_duplicate);
     }
+    if fields.iter().any(|(key, value)| key == "action" && value.as_str() == Some("supportBundle")) {
+        return super::support_bundle_wire::decode_fields(fields, nested_duplicate);
+    }
     let modern = fields
         .iter()
         .any(|(key, value)| key == "action" && value.as_str().is_some_and(modern_action));

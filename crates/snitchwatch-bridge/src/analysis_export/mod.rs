@@ -12,6 +12,7 @@ pub use session::{
 
 pub use build::{build, ANALYSIS_PROMPT};
 pub use redaction::fresh_key;
+pub(crate) use redaction::bundle_profile_label;
 
 #[cfg(test)]
 mod redaction_tests;

@@ -34,7 +34,17 @@ impl DaemonCommands {
     /// (#391). Checked
     /// under the streams lock, so a stream can't become current in between.
     pub fn observe_daemon_version(&self, peer: ConnKey, version: Option<DaemonVersion>) -> bool {
-        let inner = lock(&self.inner);
+        self.observe_ping(peer, version, None, false)
+    }
+
+    pub(crate) fn observe_ping(
+        &self,
+        peer: ConnKey,
+        version: Option<DaemonVersion>,
+        statistics: Option<super::Statistics>,
+        ping: bool,
+    ) -> bool {
+        let mut inner = lock(&self.inner);
         let holder = inner.current.and_then(|id| inner.streams.get(&id));
         if let Some(holder) = holder.filter(|open| open.conn != peer) {
             // `debug`, not `warn`: any local peer on the TCP transport can ping
@@ -47,6 +57,10 @@ impl DaemonCommands {
                 );
             }
             return false;
+        }
+        if ping {
+            let statistics = statistics.or_else(|| inner.support_ping.and_then(|(_, stats)| stats));
+            inner.support_ping = Some((tokio::time::Instant::now(), statistics));
         }
         self.daemon_version.observe(version)
     }
