@@ -29,6 +29,7 @@
 //! after a correlated `OK`, or found in place), or not enforced with the
 //! reason. A rule the `ProfileRule` policy refuses is never installed.
 
+pub mod audit;
 pub mod enforcer;
 pub mod matcher;
 pub mod materializer;
