@@ -19,13 +19,13 @@ See the [changelog](CHANGELOG.md) for published release history.
 - The root-only daemon socket is deployed and verified. Loopback TCP remains
   available for local development behind `SNITCHWATCH_DEV_TCP=1`. [#35](https://github.com/bearyjd/snitchwatch/issues/35)
 
-## Proposed Connections changes
+## Connections in r17 source
 
-- In grouped results, collapsing a group would keep it closed while the
-  filter stays the same. Changing the filter could expand matching groups.
-  A matching pending decision could expand its host under open parent groups.
+- In grouped results, collapsing a group keeps it closed while the filter
+  stays the same. Changing the filter can expand matching groups. A matching
+  pending decision can expand its host under open parent groups.
   [#503](https://github.com/bearyjd/snitchwatch/pull/503)
-- **Research…** would preview a lookup for a concrete public IPv4 connection.
+- **Research…** previews a lookup for a concrete public IPv4 connection.
   All providers start off. Enabled built-ins remain preview-only pending
   browser route verification. An enabled custom provider requires an
   explicit **Open in browser** click in the preview. [IP research](README.md#privacy)
