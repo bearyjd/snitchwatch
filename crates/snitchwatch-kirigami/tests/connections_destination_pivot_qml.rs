@@ -279,7 +279,9 @@ Window {
             probe.expect(model.grouped, "a flat row's pivot must show the apps, grouped");
             probe.expect(probe.appsAre(["wget", "chronyd"]), "apps: " + JSON.stringify(probe.apps()));
             probe.expect(model.setDestinationPivot("", ""), "clear");
-            model.toggleProcessGroup("/usr/bin/wget");
+            // No toggle here: the needs-attention default is a filter, so wget's
+            // group is already open. The old toggle was a silent no-op under a
+            // filter; now it would collapse the group this step needs open.
         } },
         // 13b: the group header's Actions button, by a real click, offers the same pivot.
         { wait: () => model.destinationPivotKind === "" && probe.headerIndex(1, "example.com") >= 0 ? "" : "wget's example.com header", run: () => {
