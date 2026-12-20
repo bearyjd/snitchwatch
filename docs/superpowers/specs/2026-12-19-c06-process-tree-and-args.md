@@ -244,8 +244,12 @@ same code. Each stage is a pure function, and stages run in order.
    order:
    1. **Strip, keeping control whitespace.** The module has its own
       `strip_hazards_keep_whitespace` (a new function: `strip_display_hazards`
-      cannot be used here). It deletes the same control and bidi-hazard
-      characters, **except** `\n`, `\r`, `\t`, `\v` and `\f`, which stay. It runs
+      cannot be used here). It keeps `\n`, `\r`, `\t`, `\v` and `\f`; turns U+2028,
+      U+2029 and U+0085 into `\n`; removes a complete ANSI CSI sequence as one
+      unit; turns every other control character and every non-ASCII whitespace
+      character into one space (it can be the only separator between two
+      words); and deletes the remaining bidi and format hazards. Amended in the
+      PR #493 review: deleting a control character joined `a\0key=`. It runs
       on every argv element. A hazard character **inside** a word (a
       zero-width space in `--pass\u200bword`) is removed, so the
       sensitive-name rules see the real name.
@@ -402,9 +406,12 @@ same code. Each stage is a pure function, and stages run in order.
      the rule runs **before** any whitespace split (stage 2).
    - In a word that contains both `=` and `&` (and in every `-d`, `--data*`
      value), treat it as a form body and redact sensitive names' values.
-   - In a word that contains `{`, scan for `"name": value` pairs with a
-     literal scanner (no regex, no JSON parser) and redact the values of
-     sensitive names, whether the value is a string, a number or a bare token.
+   - Anywhere in the line (not only in a word with `{`), scan for
+     `"name": value` and `'name': value` pairs with a literal scanner (no
+     regex, no JSON parser; the key may hold `\uXXXX` escapes) and redact the
+     values of sensitive names, whether the value is a string, a number, a bare
+     token, or a whole array or object (matched with an integer depth counter,
+     never past the end of the line). Amended in the PR #493 review.
 9. **Token shapes.** Redact whole tokens with known secret prefixes: `ghp_`,
    `gho_`, `github_pat_`, `glpat-`, `xoxb-`, `xoxp-`, `sk-`, `AKIA`, and JWTs
    (`eyJ…​.…​.…`). Also redact **any run of 32 or more hexadecimal

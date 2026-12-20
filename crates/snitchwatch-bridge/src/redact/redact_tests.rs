@@ -347,12 +347,13 @@ fn owner_home_forms_and_a_missing_owner_home() {
         "/",
         "//",
         "/home",
+        "/var/home",
         "/root",
         "",
         "home/me",
         "/home//me",
         "/home/../x",
-        "/a b/c",
+        "/a\tb/c",
     ] {
         assert_eq!(
             redact_text("/home/other/x /home/me/y", Some(bad)),
@@ -517,7 +518,8 @@ fn output_never_exceeds_the_total_cap() {
 #[test]
 fn display_hazards_never_reach_the_output() {
     let out = rt("a\u{202e}b\u{1b}[31mc\u{0}d");
-    assert_eq!(out, "ab[31mcd");
+    // The ANSI sequence is removed whole; the NUL is a word break.
+    assert_eq!(out, "abc d");
 }
 
 // ---- Known misses ----------------------------------------------------------
@@ -533,6 +535,9 @@ const KNOWN_MISSES: &[(&str, &str)] = &[
     ("{\"my pass phrase\": \"swordfish\"}", "swordfish"),
     ("couldn't parse 'password=S3cret b2cretKM'", "b2cretKM"),
     ("login me hunter2KM", "hunter2KM"),
+    // A zero-width character is deleted so `--pass\u200bword` reads as the
+    // flag; the price is that it also joins `a` and `key`.
+    ("a\u{200b}key=S3cretZW", "S3cretZW"),
 ];
 
 #[test]

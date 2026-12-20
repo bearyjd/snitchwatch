@@ -13,7 +13,7 @@ const STRONG_STEMS: [&str; 7] = [
 ];
 
 /// Weak names: matched only as a whole segment.
-const WEAK_SEGMENTS: [&str; 11] = [
+const WEAK_SEGMENTS: [&str; 15] = [
     "key",
     "pass",
     "pwd",
@@ -25,12 +25,16 @@ const WEAK_SEGMENTS: [&str; 11] = [
     "cookie",
     "bearer",
     "private",
+    "sid",
+    "sessionid",
+    "jsessionid",
+    "phpsessid",
 ];
 
 /// Is `name` (a flag with its dashes, an assignment or query key, a header
 /// name or a JSON key) one whose value must be hidden?
 ///
-/// The name is lowercased and split into segments on `_`, `-`, `.` and
+/// The name is lowercased and split into segments on non-alphanumeric characters and
 /// camelCase boundaries. A name that starts with `-` is a flag, and for flags
 /// only, a name that ends in `pass`, or is `passin` or `passout`, also counts.
 pub fn is_sensitive_name(name: &str) -> bool {
@@ -41,7 +45,7 @@ pub fn is_sensitive_name(name: &str) -> bool {
     }
     let squashed: String = bare
         .chars()
-        .filter(|c| !matches!(c, '_' | '-' | '.'))
+        .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
     if STRONG_STEMS.iter().any(|stem| squashed.contains(stem)) {
@@ -55,14 +59,14 @@ pub fn is_sensitive_name(name: &str) -> bool {
         .any(|seg| WEAK_SEGMENTS.contains(&seg.as_str()))
 }
 
-/// Lowercase segments of a name: split on `_ - .` and on camelCase
+/// Lowercase segments of a name: split on every non-alphanumeric character and on camelCase
 /// boundaries (`awsSecretKey` and `APIKey` give `aws secret key`, `api key`).
 fn segments(name: &str) -> Vec<String> {
     let chars: Vec<char> = name.chars().collect();
     let mut out = Vec::new();
     let mut cur = String::new();
     for (i, &c) in chars.iter().enumerate() {
-        if matches!(c, '_' | '-' | '.') {
+        if !c.is_alphanumeric() {
             if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
             }
@@ -85,4 +89,55 @@ fn segments(name: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// [`is_sensitive_name`] for a name taken from a URL or form body: `%74oken`
+/// is `token`. Invalid escapes stay as they are.
+pub(super) fn is_sensitive_encoded(name: &str) -> bool {
+    if !name.contains('%') {
+        return is_sensitive_name(name);
+    }
+    let b = name.as_bytes();
+    let hex = |c: u8| char::from(c).to_digit(16);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    is_sensitive_name(&String::from_utf8_lossy(&out))
+}
+
+/// [`is_sensitive_name`] for a JSON key as written: `pass\u0077ord` is
+/// `password`. A backslash before any other character is dropped.
+pub(super) fn is_sensitive_json_key(key: &str) -> bool {
+    if !key.contains('\\') {
+        return is_sensitive_name(key);
+    }
+    let mut out = String::with_capacity(key.len());
+    let mut chars = key.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                if let Some(d) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    out.push(d);
+                }
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
+    }
+    is_sensitive_name(&out)
 }

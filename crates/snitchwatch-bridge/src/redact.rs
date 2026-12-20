@@ -28,6 +28,8 @@ mod depth_tests;
 #[cfg(test)]
 mod redact_tests;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod unit_tests;
 
 pub use bounds::*;
@@ -116,6 +118,7 @@ fn redact_with_limit(
 
     headers::header_rule(&mut scan)?;
     headers::json_rule(&mut scan)?;
+    headers::spaced_assignment_rule(&mut scan)?;
 
     let quoted = split::quote_split(&canonical);
     stages::scan_words(&mut scan, &quoted.words)?;

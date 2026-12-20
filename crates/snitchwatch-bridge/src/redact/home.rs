@@ -2,7 +2,7 @@
 //!
 //! A path at or under the owner's home (whole components; `/home/u` and
 //! `/var/home/u` are the same directory) becomes `~/...`. Any other
-//! `/home/<x>`, `/var/home/<x>` or `/root` becomes `/home/[user]/...`, a shape
+//! `/home/<x>`, `/var/home/<x>`, `/var/roothome` or `/root` (repeated `/` and `.` components skipped) becomes `/home/[user]/...`, a shape
 //! match with no account lookup. With no (or an unusable) owner home the shape
 //! rule applies to every path, the owner's included.
 
@@ -17,19 +17,24 @@ const OTHER: &str = "/home/[user]";
 /// The owner home if it is safe to match on, else `None` (over-redact).
 ///
 /// Absolute, no empty or dot components, at least two components (`/` and
-/// `/home` would turn everyone's paths into `~/...`), display-safe, no
-/// whitespace or quotes, and at most [`MAX_PATH_CHARS`]. A trailing `/` is
-/// ignored.
+/// `/home` would turn everyone's paths into `~/...`, and so would `/var/home`,
+/// the parent of every home on an atomic desktop), display-safe, no
+/// whitespace other than a plain space, no quotes, and at most
+/// [`MAX_PATH_CHARS`]. A trailing `/` is ignored.
 pub(super) fn usable_owner_home(home: Option<&str>) -> Option<&str> {
     let home = home?.trim_end_matches('/');
     let ok_char = |c: char| {
-        !c.is_control() && !is_display_hazard(c) && !c.is_whitespace() && !matches!(c, '\'' | '"')
+        !c.is_control()
+            && !is_display_hazard(c)
+            && (c == ' ' || !c.is_whitespace())
+            && !matches!(c, '\'' | '"')
     };
     let rest = home.strip_prefix('/')?;
     let components_ok = rest
         .split('/')
         .all(|c| !c.is_empty() && c != "." && c != "..");
     (rest.split('/').count() >= 2
+        && rest != "var/home"
         && components_ok
         && home.chars().count() <= MAX_PATH_CHARS
         && home.chars().all(ok_char))
@@ -47,6 +52,11 @@ fn path_start(b: &[u8], i: usize) -> bool {
     let Some(&p) = i.checked_sub(1).map(|j| &b[j]) else {
         return true;
     };
+    // The colon of `scheme://` is not a path start: the path begins after the
+    // slashes.
+    if p == b':' && b[i..].starts_with(b"//") {
+        return false;
+    }
     if matches!(
         p,
         b' ' | b'\n'
@@ -72,6 +82,9 @@ fn path_start(b: &[u8], i: usize) -> bool {
     if p == b'/' {
         return i >= 3 && b[i - 2] == b'/' && b[i - 3] == b':';
     }
+    if b[..i].ends_with(b"file://localhost") {
+        return true;
+    }
     p.is_ascii_alphabetic() && i >= 2 && b[i - 2] == b'-' && (i == 2 || !is_user_byte(b[i - 3]))
 }
 
@@ -91,13 +104,17 @@ pub(super) fn scan(s: &mut Scan, owner_home: Option<&str>) -> Result<(), RedactE
     s.tick(n)?;
     let owner = usable_owner_home(owner_home);
     let alt = owner.and_then(alternate);
-    let homes: Vec<&str> = owner.into_iter().chain(alt.as_deref()).collect();
+    let homes: Vec<Vec<&str>> = owner
+        .into_iter()
+        .chain(alt.as_deref())
+        .map(|h| h[1..].split('/').collect())
+        .collect();
     for i in 0..n {
         if b[i] != b'/' || !path_start(b, i) {
             continue;
         }
-        if let Some(h) = homes.iter().find(|h| component_prefix(b, i, h)) {
-            s.mark(i, i + h.len(), Kind::Home(OWNER));
+        if let Some(end) = homes.iter().find_map(|h| match_components(b, i, h)) {
+            s.mark(i, end, Kind::Home(OWNER));
         } else if let Some(end) = shape_end(b, i) {
             s.mark(i, end, Kind::Home(OTHER));
         }
@@ -105,27 +122,88 @@ pub(super) fn scan(s: &mut Scan, owner_home: Option<&str>) -> Result<(), RedactE
     Ok(())
 }
 
-/// Does `home` start at `i` and end on a component boundary?
-fn component_prefix(b: &[u8], i: usize, home: &str) -> bool {
-    b[i..].starts_with(home.as_bytes()) && b.get(i + home.len()).is_none_or(|&c| !is_user_byte(c))
+/// Step over the separators at `pos`: repeated `/` and `.` components
+/// (`/home//u`, `/home/./u`). `None` when `pos` is not at a `/`.
+fn skip_separators(b: &[u8], mut pos: usize) -> Option<usize> {
+    if b.get(pos) != Some(&b'/') {
+        return None;
+    }
+    loop {
+        while b.get(pos) == Some(&b'/') {
+            pos += 1;
+        }
+        if b.get(pos) == Some(&b'.') && b.get(pos + 1).is_none_or(|&c| c == b'/') {
+            pos += 1;
+            continue;
+        }
+        return Some(pos);
+    }
 }
 
-/// End of the `/home/<x>`, `/var/home/<x>` or `/root` prefix at `i`, if any.
+/// Does the path at `i` hold exactly these components, then end on a component
+/// boundary? Returns where the match ends.
+fn match_components(b: &[u8], i: usize, comps: &[&str]) -> Option<usize> {
+    let mut pos = i;
+    for comp in comps {
+        pos = skip_separators(b, pos)?;
+        if !b[pos..].starts_with(comp.as_bytes()) {
+            return None;
+        }
+        pos += comp.len();
+    }
+    b.get(pos).is_none_or(|&c| ends_component(c)).then_some(pos)
+}
+
+/// A byte that cannot continue a directory name that ends here: whitespace, a
+/// separator, a quote or a bracket. (`+` and `@` can, so `/srv/u+old` is a
+/// different directory from `/srv/u`.)
+fn ends_component(c: u8) -> bool {
+    c.is_ascii_whitespace()
+        || c == 0x0b
+        || matches!(
+            c,
+            b'/' | b'\''
+                | b'"'
+                | b':'
+                | b','
+                | b';'
+                | b'('
+                | b')'
+                | b'['
+                | b']'
+                | b'{'
+                | b'}'
+                | b'<'
+                | b'>'
+                | b'|'
+                | b'&'
+                | b'?'
+                | b'#'
+        )
+}
+
+/// The next non-empty component at `pos` (a `/`): its end.
+fn user_component_end(b: &[u8], pos: usize) -> Option<(usize, usize)> {
+    let start = skip_separators(b, pos)?;
+    let len = b[start..].iter().take_while(|&&c| is_user_byte(c)).count();
+    (len > 0).then_some((start, start + len))
+}
+
+/// End of the `/home/<x>`, `/var/home/<x>`, `/var/roothome` or `/root` prefix
+/// at `i`, if any, with repeated `/` and `.` components skipped.
 fn shape_end(b: &[u8], i: usize) -> Option<usize> {
-    let rest = &b[i..];
-    let user_at = if rest.starts_with(b"/var/home/") {
-        i + 10
-    } else if rest.starts_with(b"/home/") {
-        i + 6
-    } else if rest.starts_with(b"/root") {
-        let end = i + 5;
-        return b.get(end).is_none_or(|&c| !is_user_byte(c)).then_some(end);
-    } else {
-        return None;
-    };
-    let len = b[user_at..]
-        .iter()
-        .take_while(|&&c| is_user_byte(c))
-        .count();
-    (len > 0).then_some(user_at + len)
+    let (start, end) = user_component_end(b, i)?;
+    match &b[start..end] {
+        b"home" => user_component_end(b, end).map(|(_, e)| e),
+        b"root" => Some(end),
+        b"var" => {
+            let (s2, e2) = user_component_end(b, end)?;
+            match &b[s2..e2] {
+                b"home" => user_component_end(b, e2).map(|(_, e)| e),
+                b"roothome" => Some(e2),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

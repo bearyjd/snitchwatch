@@ -93,6 +93,20 @@ Each new guard gets a mutation check, reported in the PR.
   scans, and the adversarial test asserts the worst steps-per-byte is under half
   the limit, so a quadratic slip cannot hide behind the limit.
 
+## Review round 1 (PR #493)
+
+Fixed with a failing test each (`redact/review_tests.rs`): quoted values honour
+backslash escapes (single quotes too, as libpq does: over-hiding wins over shell
+exactness); the `"name": value` scanner runs on every line, takes `'name'` keys
+and `\uXXXX` escapes, and hides a whole array or object; hazards no longer join
+words (spec stage 2 amended); spaces around `:` and `=`; non-ASCII whitespace;
+session-cookie names; `%74oken` names; `?` inside a query value; an apostrophe
+inside URL userinfo; `--password=a;b`; RFC 9110 header names; owner-home and
+other-user path spellings (`//`, `/./`, `/var/roothome`, `file://localhost`);
+`Bounded` no longer prints raw input. Accepted and recorded in `KNOWN_MISSES`:
+`a\u200bkey=...` (a zero-width character is deleted so `--pass\u200bword`
+still reads as the flag).
+
 ## Risks
 
 - **Entropy rule over-redaction.** The character class includes `/` and `-`, so

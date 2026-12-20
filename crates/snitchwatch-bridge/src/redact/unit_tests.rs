@@ -100,11 +100,13 @@ fn flag_only_extras_need_a_leading_dash() {
 }
 
 #[test]
-fn hazard_strip_keeps_control_whitespace_and_deletes_the_rest() {
+fn hazard_strip_keeps_control_whitespace_and_never_joins_words() {
     let s = strip_hazards_keep_whitespace(
         "a\u{200b}b\nc\td\re\u{b}f\u{c}g\u{1b}[0m\u{0}h\u{202e}i\u{2028}j",
     );
-    assert_eq!(s, "ab\nc\td\re\u{b}f\u{c}g[0mhij");
+    // The ANSI sequence goes whole, a NUL becomes a space, U+2028 a newline,
+    // and the zero-width and bidi characters are deleted.
+    assert_eq!(s, "ab\nc\td\re\u{b}f\u{c}g hi\nj");
 }
 
 #[test]

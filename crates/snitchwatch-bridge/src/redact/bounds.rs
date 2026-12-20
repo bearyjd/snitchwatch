@@ -22,8 +22,11 @@ pub const STEP_LIMIT_PER_BYTE: usize = 64;
 pub const STEP_LIMIT_BASE: usize = 4096;
 
 /// What stage 1 kept of one input.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Bounded<'a> {
+///
+/// No `Debug` derive: `examined` is raw, unredacted input, so a stray `{:?}`
+/// or tracing field must not print it.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Bounded<'a> {
     /// The examined prefix (a char boundary at or below the byte cap).
     pub examined: &'a str,
     /// True when input was left unexamined.
@@ -33,12 +36,22 @@ pub struct Bounded<'a> {
     pub touches_cut: bool,
 }
 
+impl std::fmt::Debug for Bounded<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bounded")
+            .field("examined_len", &self.examined.len())
+            .field("omitted", &self.omitted)
+            .field("touches_cut", &self.touches_cut)
+            .finish()
+    }
+}
+
 /// Stage 1: apply the input byte cap.
 ///
 /// A token (a maximal run of characters that are neither whitespace nor
 /// quotes) that touches the cut is flagged: its visible head can be the start
 /// of a secret whose tail was never examined.
-pub fn bound_input(text: &str) -> Bounded<'_> {
+pub(crate) fn bound_input(text: &str) -> Bounded<'_> {
     if text.len() <= MAX_INPUT_BYTES_PER_ARG {
         return Bounded {
             examined: text,
