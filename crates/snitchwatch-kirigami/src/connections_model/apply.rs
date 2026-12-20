@@ -3,6 +3,38 @@
 use super::*;
 
 impl qobject::ConnectionsModel {
+    pub(super) fn flush_research_updates(self: Pin<&mut Self>) {
+        self.flush_grouped_messages();
+    }
+
+    // Observe both original bridge deltas and collapse-generated deltas:
+    // collapsing can hide a replacement or introduce removal of a representative.
+    // Do this per delta, rather than only after a grouped batch's modelReset.
+    fn invalidate_research_delta(mut self: Pin<&mut Self>, msg: &ServerMessage) {
+        let ids: Vec<String> = match msg {
+            ServerMessage::ClearConnectionRows => vec![String::new()],
+            ServerMessage::RemoveConnectionRows { ids } => ids.clone(),
+            ServerMessage::InsertConnectionRows { rows } => rows
+                .iter()
+                .filter(|row| self.store.row_by_id(&row.id).is_some())
+                .map(|row| row.id.clone())
+                .collect(),
+            ServerMessage::UpdateConnectionRows { rows } => rows
+                .iter()
+                .filter(|row| {
+                    self.store
+                        .row_by_id(&row.id)
+                        .is_some_and(|old| old.dst_ip != row.dst_ip)
+                })
+                .map(|row| row.id.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        for id in ids {
+            self.as_mut().research_row_invalidated(QString::from(&id));
+        }
+    }
+
     /// Apply a typed bridge message. In grouped mode with the bridge runtime
     /// available, messages are *buffered* and flushed in one Qt model reset
     /// per [`GROUPED_FLUSH_DEBOUNCE`] window ([`Self::flush_grouped_messages`])
@@ -170,22 +202,26 @@ impl qobject::ConnectionsModel {
         unsafe {
             self.as_mut().begin_reset_model();
         }
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.source_session = source_session;
-            let mut full = false;
-            for msg in msgs {
-                for msg in rust.collapse.rewrite(msg) {
-                    mirror_into_grouping(&mut rust, &msg);
-                    revoke_attention(&mut rust, &msg);
-                    if rust.store.is_incremental() {
-                        rust.store.apply_incremental(msg);
-                    } else {
-                        full = true;
-                        rust.store.apply(msg);
-                    }
+        self.as_mut().rust_mut().source_session = source_session;
+        let mut full = false;
+        for msg in msgs {
+            self.as_mut().invalidate_research_delta(&msg);
+            let rewritten = self.as_mut().rust_mut().collapse.rewrite(msg);
+            for msg in rewritten {
+                self.as_mut().invalidate_research_delta(&msg);
+                let mut rust = self.as_mut().rust_mut();
+                mirror_into_grouping(&mut rust, &msg);
+                revoke_attention(&mut rust, &msg);
+                if rust.store.is_incremental() {
+                    rust.store.apply_incremental(msg);
+                } else {
+                    full = true;
+                    rust.store.apply(msg);
                 }
             }
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
             if full && rust.store.is_filtered() {
                 rust.store.recompute_visible();
             }
@@ -217,6 +253,7 @@ impl qobject::ConnectionsModel {
     /// The immediate (non-debounced) apply path: replay one message behind
     /// the correct Qt begin/end signals.
     pub(super) fn apply_now(mut self: Pin<&mut Self>, msg: ServerMessage) {
+        self.as_mut().invalidate_research_delta(&msg);
         // Ids that arrive *pending* in this batch — captured before mutation so
         // the auto-select policy can react to them afterward.
         let new_pending_ids = collect_new_pending_ids(std::slice::from_ref(&msg));
@@ -239,6 +276,7 @@ impl qobject::ConnectionsModel {
     /// Replay one (already collapsed) message behind the correct Qt
     /// begin/end signals.
     pub(super) fn apply_rewritten(mut self: Pin<&mut Self>, msg: ServerMessage) {
+        self.as_mut().invalidate_research_delta(&msg);
         // Mirror the same delta into the Process->Domain group tree, Qt-free
         // and incremental (see `connections::grouping` module docs), so both
         // projections stay live regardless of which one is currently on

@@ -375,15 +375,14 @@ Item {
                 level, program, key, label)
         }
         GuardedToolButton {
-            objectName: "groupActionsButton"
-            visible: row.isGroupHeader
+            objectName: row.isGroupHeader ? "groupActionsButton" : "connectionActionsButton"
             text: "Actions"
             icon.name: "application-menu"
             onClicked: {
                 const point = mapToItem(row, 0, height);
                 row.actions.open(row, point.x, point.y);
             }
-            Accessible.name: "Actions for this group"
+            Accessible.name: row.isGroupHeader ? "Actions for this group" : "Actions for this connection"
         }
     }
 }

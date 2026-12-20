@@ -17,6 +17,7 @@ Window {
     property string shownUrl: ""
     property bool dispatchSucceeds: true
     property string sourceSession: ""
+    property var focusedProviderSwitch: null
     readonly property var actions: page.connectionActions
     readonly property var menu: actions.menu
     readonly property var dialog: actions.researchDialog
@@ -96,7 +97,7 @@ Window {
             "missing unavailable reason " + reason);
     }
     function chooseProvider() {
-        const button = probe.control("researchProvider_hurricane-electric");
+        const button = probe.control("researchProvider_probe-browser");
         probe.expect(button && button.enabled && button.visible, "enabled provider choice missing");
         if (button) tc.mouseClick(button);
     }
@@ -124,7 +125,7 @@ Window {
         return out.join(",");
     }
     readonly property var steps: [
-        { wait: () => model.currentSourceSession() !== "" && model.totalCount === 4 ? "" : "authenticated connection snapshot", run: () => {
+        { wait: () => model.currentSourceSession() !== "" && model.totalCount === 5 ? "" : "authenticated connection snapshot", run: () => {
             probe.sourceSession = model.currentSourceSession();
             model.setGroupedMode(true);
         } },
@@ -157,6 +158,16 @@ Window {
                 "rules-only menu includes research");
             probe.menu.close();
         } },
+        { wait: () => !probe.menu.visible ? "" : "rules menu closed for overflow", run: () => {
+            const overflow = probe.find(probe.leaf("public"), "connectionActionsButton");
+            probe.expect(overflow && overflow.visible && overflow.Accessible.name === "Actions for this connection",
+                "concrete row has no accessible overflow");
+            tc.mouseClick(overflow);
+        } },
+        { wait: () => probe.menu.opened ? "" : "touch accessible menu", run: () => {
+            probe.expect(probe.menuItem("researchConnection").visible, "overflow omits Research");
+            probe.noLaunches(); probe.menu.close();
+        } },
         { wait: () => !probe.menu.visible ? "" : "rules menu closed", run: () => {
             tc.mouseMove(probe.leaf("public"), 5, 5);
             probe.noLaunches();
@@ -187,20 +198,23 @@ Window {
         } },
         { wait: () => !probe.dialog.visible ? "" : "Escape cancellation", run: () => {
             probe.noLaunches();
-            probe.expect(JSON.parse(probe.research.setProviderEnabled("hurricane-electric", true)).ok, "enable failed");
+            probe.expect(JSON.parse(probe.research.addCustomProvider(JSON.stringify({
+                id: "probe-browser", name: "Probe browser", template: "https://research.example.com/ip/{ip}",
+                supports_ipv4: true, supports_ipv6: false }))).ok, "browser fixture creation failed");
+            probe.expect(JSON.parse(probe.research.setProviderEnabled("probe-browser", true)).ok, "enable failed");
             probe.noLaunches(); probe.openResearch("public");
         } },
         { wait: () => probe.dialog.opened ? "" : "enabled chooser", run: () => {
-            tc.mouseMove(probe.control("researchProvider_hurricane-electric"), 5, 5);
+            tc.mouseMove(probe.control("researchProvider_probe-browser"), 5, 5);
             probe.noLaunches(); probe.chooseProvider();
         } },
         { wait: () => probe.previewReady() ? "" : "preview", run: () => {
             probe.shownUrl = probe.control("researchPreviewUrl").text;
-            probe.expect(probe.shownUrl === "https://bgp.he.net/ip/8.8.8.8", "incorrect preview URL");
-            probe.expect(probe.dialog.preview.providerHost === "bgp.he.net" && probe.dialog.preview.whatIsSent === "8.8.8.8", "preview does not disclose recipient and IP");
-            probe.expect(probe.control("researchPreviewRecipient").text.indexOf("bgp.he.net") >= 0
+            probe.expect(probe.shownUrl === "https://research.example.com/ip/8.8.8.8", "incorrect preview URL");
+            probe.expect(probe.dialog.preview.providerHost === "research.example.com" && probe.dialog.preview.whatIsSent === "8.8.8.8", "preview does not disclose recipient and IP");
+            probe.expect(probe.control("researchPreviewRecipient").text.indexOf("research.example.com") >= 0
                 && probe.control("researchPreviewSent").text.indexOf("8.8.8.8") >= 0
-                && probe.control("researchPreviewProvider").text.indexOf("Hurricane Electric") >= 0
+                && probe.control("researchPreviewProvider").text.indexOf("Probe browser") >= 0
                 && probe.control("researchDisclosure").text === "This may reveal that you connected to this IP. Your browser may identify you, and the website may contact other services.",
                 "mandatory visible disclosure incomplete");
             probe.noLaunches(); probe.click("researchCopyUrl"); probe.noLaunches();
@@ -218,13 +232,13 @@ Window {
         { wait: () => !probe.dialog.visible ? "" : "successful dispatch", run: () => probe.openResearch("public") },
         { wait: () => probe.dialog.opened ? "" : "disable chooser", run: () => probe.chooseProvider() },
         { wait: () => probe.previewReady() ? "" : "disable preview", run: () => {
-            probe.expect(JSON.parse(probe.research.setProviderEnabled("hurricane-electric", false)).ok, "disable failed");
+            probe.expect(JSON.parse(probe.research.setProviderEnabled("probe-browser", false)).ok, "disable failed");
             probe.click("researchOpenBrowser");
             probe.expect(probe.launches === 1 && probe.dialog.errorText.length > 0, "disabled provider launched stale preview");
             tc.keyClick(Qt.Key_Escape);
         } },
         { wait: () => !probe.dialog.visible ? "" : "disabled preview closed", run: () => {
-            probe.expect(JSON.parse(probe.research.setProviderEnabled("hurricane-electric", true)).ok, "re-enable failed");
+            probe.expect(JSON.parse(probe.research.setProviderEnabled("probe-browser", true)).ok, "re-enable failed");
             probe.openResearch("public");
         } },
         { wait: () => probe.dialog.opened ? "" : "failure chooser", run: () => probe.chooseProvider() },
@@ -248,12 +262,18 @@ Window {
             probe.expect(probe.launches === 3, "unexpected extra browser dispatch");
             page.visible = false; providerSettings.visible = true;
         } },
-        { wait: () => providerSettings.visible && probe.find(providerSettings, "researchEnabled_hurricane-electric") ? "" : "settings form", run: () => {
-            const toggle = probe.find(providerSettings, "researchEnabled_hurricane-electric");
+        { wait: () => providerSettings.visible && probe.find(providerSettings, "researchEnabled_probe-browser") ? "" : "settings form", run: () => {
+            const toggle = probe.find(providerSettings, "researchEnabled_probe-browser");
             probe.expect(toggle.checked, "enabled provider missing from settings");
-            tc.mouseClick(toggle);
+            providerSettings.forceActiveFocus();
+            for (let i = 0; i < 30 && !toggle.activeFocus; ++i) tc.keyClick(Qt.Key_Tab);
+            probe.expect(toggle.activeFocus, "provider switch unreachable by Tab");
+            probe.focusedProviderSwitch = toggle;
+            tc.keyClick(Qt.Key_Space);
         } },
-        { wait: () => providerSettings.providers.some(p => p.id === "hurricane-electric" && !p.enabled) ? "" : "settings toggle saved", run: () => {
+        { wait: () => providerSettings.providers.some(p => p.id === "probe-browser" && !p.enabled) ? "" : "settings toggle saved", run: () => {
+            probe.expect(probe.find(providerSettings, "researchEnabled_probe-browser") === probe.focusedProviderSwitch
+                && probe.focusedProviderSwitch.activeFocus, "toggle replaced its focused delegate");
             probe.expect(probe.launches === 3, "settings toggle launched browser");
             probe.find(providerSettings, "researchCustomId").text = "probe-custom";
             probe.find(providerSettings, "researchCustomName").text = "Probe custom";
@@ -275,9 +295,24 @@ Window {
         } },
         { wait: () => !providerSettings.providers.some(p => p.id === "probe-custom") ? "" : "custom provider removed", run: () => {
             probe.expect(probe.launches === 3, "removing custom provider launched browser");
-            probe.expect(JSON.parse(probe.research.setProviderEnabled("hurricane-electric", true)).ok, "enable for removal failed");
+            probe.expect(JSON.parse(probe.research.setProviderEnabled("probe-browser", true)).ok, "enable for removal failed");
             providerSettings.visible = false; page.visible = true;
         } },
+        { wait: () => probe.leaf("retry-removed") ? "" : "retry row", run: () => probe.openResearch("retry-removed") },
+        { wait: () => probe.dialog.opened ? "" : "retry removal chooser", run: () => probe.chooseProvider() },
+        { wait: () => probe.previewReady() ? "" : "retry removal preview", run: () => {
+            probe.dispatchSucceeds = false; probe.click("researchOpenBrowser");
+            probe.expect(probe.launches === 4 && probe.dialog.launchFailed, "expected failed handoff before removal");
+            model.startBridgeFeed();
+        } },
+        { wait: () => model.rowDetailsJson(probe.sourceSession + "retry-removed") === "{}" ? "" : "retry row removed", run: () => {
+            probe.click("researchRetry");
+            probe.expect(probe.dialog.preview === null && !probe.dialog.launchFailed
+                && !probe.control("researchRetry").visible, "stale Retry remained visible without a preview");
+            probe.expect(probe.launches === 4, "Retry after removal dispatched a browser");
+            tc.keyClick(Qt.Key_Escape);
+        } },
+        { wait: () => !probe.dialog.visible ? "" : "stale retry closed", run: () => { probe.dispatchSucceeds = true; } },
         { wait: () => probe.leaf("removed") ? "" : "row before removal", run: () => probe.openResearch("removed") },
         { wait: () => probe.dialog.opened ? "" : "removed chooser", run: () => probe.chooseProvider() },
         { wait: () => probe.previewReady() ? "" : "removed preview", run: () => {
@@ -289,11 +324,11 @@ Window {
             probe.expect(model.currentSourceSession() === probe.sourceSession, "removal unexpectedly changed the session");
             probe.expect(model.rowDetailsJson(probe.sourceSession + "public") !== "{}", "removal cleared unrelated rows");
             probe.click("researchOpenBrowser");
-            probe.expect(probe.launches === 3, "removed row launched stale preview");
+            probe.expect(probe.launches === 4, "removed row launched stale preview");
             tc.keyClick(Qt.Key_Escape);
         } },
         { wait: () => !probe.dialog.visible && model.rowDetailsJson(probe.sourceSession + "removed") === "{}" ? "" : "removed row and dialog closed", run: () => {
-            probe.expect(probe.launches === 3, "row removal launched browser");
+            probe.expect(probe.launches === 4, "row removal launched browser");
         } }
     ]
     Timer {

@@ -16,6 +16,7 @@ Controls.Dialog {
     property string errorText: ""
     property bool launchFailed: false
     property bool confirming: false
+    onPreviewChanged: if (preview === null) launchFailed = false
     // Injectable for offscreen probes; never called during preparation.
     property var launcher: function(url) { return Qt.openUrlExternally(url); }
 
@@ -236,7 +237,7 @@ Controls.Dialog {
         Item { Layout.fillWidth: true }
         GuardedButton {
             objectName: "researchRetry"
-            visible: dialog.launchFailed
+            visible: dialog.launchFailed && dialog.preview !== null
             text: "Retry"
             Accessible.name: "Retry: review a new preview"
             onClicked: dialog.retryPreview()

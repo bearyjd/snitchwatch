@@ -87,6 +87,18 @@ impl<'de> Deserialize<'de> for IpResearchSettings {
     }
 }
 
+/// Display names are plain, single-line text. A positive character policy also
+/// excludes Unicode formatting/bidi controls and invisible separators, rather
+/// than trying to enumerate those evolving Unicode categories. Non-ASCII
+/// letters and numbers remain usable; markup delimiters/entities do not.
+fn valid_provider_name(name: &str) -> bool {
+    name.chars().all(|c| {
+        c.is_alphanumeric()
+            || c == ' '
+            || (c.is_ascii_punctuation() && !matches!(c, '<' | '>' | '&'))
+    })
+}
+
 impl IpResearchSettings {
     /// Revalidate both file input and edits before saving. Diagnostics contain
     /// only fixed reasons, never provider input, indicators, or URLs.
@@ -112,7 +124,7 @@ impl IpResearchSettings {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 || definition.name.trim().is_empty()
                 || definition.name.len() > 128
-                || definition.name.chars().any(char::is_control)
+                || !valid_provider_name(&definition.name)
                 || PROVIDERS
                     .iter()
                     .any(|provider| provider.id == definition.id)
@@ -137,10 +149,11 @@ impl IpResearchSettings {
             let available = PROVIDERS.iter().any(|provider| {
                 provider.id == id
                     && provider.availability != Availability::Unavailable
-                    && (provider.supports_ipv4 || provider.supports_ipv6)
-            }) || settings.custom_definitions.iter().any(|provider| {
-                provider.id == *id && (provider.supports_ipv4 || provider.supports_ipv6)
-            });
+                    && provider.supports_ipv4
+            }) || settings
+                .custom_definitions
+                .iter()
+                .any(|provider| provider.id == *id && provider.supports_ipv4);
             if available && !settings.enabled_provider_ids.contains(id) {
                 settings.enabled_provider_ids.push(id.clone());
             }
@@ -343,11 +356,34 @@ impl Settings {
     }
 }
 
-/// Read persisted settings, degrading to [`Settings::default`] on any
-/// failure (missing file, unreadable, malformed JSON) — a corrupt or absent
-/// settings file must never crash or block startup.
+const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+
+/// Bound allocation and reject special files using metadata from the opened
+/// descriptor. O_NONBLOCK prevents even opening a FIFO from waiting for a writer;
+/// O_NOFOLLOW prevents a settings symlink from redirecting reads elsewhere.
+fn read_settings_body(path: &Path) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, Read};
+    let file = crate::logging::open_no_follow(path, std::fs::OpenOptions::new().read(true))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_SETTINGS_BYTES {
+        return Err(Error::new(ErrorKind::InvalidData, "invalid settings file"));
+    }
+    let mut body = String::new();
+    file.take(MAX_SETTINGS_BYTES + 1)
+        .read_to_string(&mut body)?;
+    if body.len() as u64 > MAX_SETTINGS_BYTES {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "settings file too large",
+        ));
+    }
+    Ok(body)
+}
+
+/// Read persisted settings, degrading to defaults on invalid, oversized or
+/// nonregular files. Call off the GUI thread except for explicit transactions.
 pub fn read_settings(path: &Path) -> Settings {
-    let settings: Settings = std::fs::read_to_string(path)
+    let settings: Settings = read_settings_body(path)
         .ok()
         .and_then(|body| serde_json::from_str(&body).ok())
         .unwrap_or_default();
@@ -390,6 +426,100 @@ mod tests {
             supports_ipv4: true,
             supports_ipv6: false,
         }
+    }
+
+    #[test]
+    fn ip_research_import_disables_ipv6_only_custom_providers() {
+        let mut provider = custom_provider("v6-only", "https://example.com/{ip}");
+        provider.supports_ipv4 = false;
+        provider.supports_ipv6 = true;
+        let research = IpResearchSettings {
+            custom_definitions: vec![provider],
+            enabled_provider_ids: vec!["v6-only".into()],
+            ..IpResearchSettings::default()
+        };
+        let loaded: IpResearchSettings =
+            serde_json::from_str(&serde_json::to_string(&research).unwrap()).unwrap();
+        assert_eq!(loaded.custom_definitions.len(), 1);
+        assert!(loaded.enabled_provider_ids.is_empty());
+        assert!(research.sanitized().enabled_provider_ids.is_empty());
+    }
+
+    #[test]
+    fn ip_research_display_names_reject_markup_format_and_line_controls() {
+        for name in [
+            "<b>Office</b>",
+            "Office &lt;trusted&gt;",
+            "Office\nReports",
+            "Office\rReports",
+            "Office\tReports",
+            "Office\u{202e}Reports",
+            "Office\u{2066}Reports",
+            "Office\u{200f}Reports",
+            "Office\u{200b}Reports",
+            "Office\u{00ad}Reports",
+            "Office\u{feff}Reports",
+            "Office\u{2028}Reports",
+            "Office\u{2029}Reports",
+            "Office\u{e0001}Reports",
+        ] {
+            let mut provider = custom_provider("office", "https://example.com/{ip}");
+            provider.name = name.into();
+            let research = IpResearchSettings {
+                custom_definitions: vec![provider],
+                enabled_provider_ids: vec!["office".into()],
+                ..IpResearchSettings::default()
+            };
+            let loaded: IpResearchSettings =
+                serde_json::from_str(&serde_json::to_string(&research).unwrap()).unwrap();
+            assert!(loaded.custom_definitions.is_empty(), "accepted {name:?}");
+            assert!(loaded.enabled_provider_ids.is_empty());
+            assert!(research.sanitized().custom_definitions.is_empty());
+        }
+        let mut provider = custom_provider("office", "https://example.com/{ip}");
+        provider.name = "Büro 東京 / office-1 (reports)".into();
+        let research = IpResearchSettings {
+            custom_definitions: vec![provider],
+            ..IpResearchSettings::default()
+        };
+        assert_eq!(
+            research.sanitized().custom_definitions,
+            research.custom_definitions
+        );
+    }
+
+    #[test]
+    fn settings_reader_rejects_nonregular_symlink_and_oversized_files() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("settings.json");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a valid NUL-terminated path owned for this call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            send.send(read_settings_body(&pipe).is_err()).unwrap();
+        });
+        assert!(
+            recv.recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            "FIFO without a writer must be rejected without waiting"
+        );
+        assert!(read_settings_body(dir.path()).is_err());
+        let regular = dir.path().join("regular.json");
+        std::fs::write(&regular, br#"{"rdap_enabled":true}"#).unwrap();
+        assert!(read_settings(&regular).rdap_enabled);
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&regular, &link).unwrap();
+        assert!(read_settings_body(&link).is_err());
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&regular)
+            .unwrap()
+            .set_len(MAX_SETTINGS_BYTES + 1)
+            .unwrap();
+        assert!(read_settings_body(&regular).is_err());
+        assert!(!read_settings(&regular).rdap_enabled);
     }
 
     #[test]

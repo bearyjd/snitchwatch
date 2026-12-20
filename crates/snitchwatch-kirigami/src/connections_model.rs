@@ -68,6 +68,19 @@ pub(crate) fn apply_research_test_message(
     model.apply_now(message);
 }
 
+#[cfg(test)]
+pub(crate) fn buffer_research_test_message(
+    mut model: Pin<&mut qobject::ConnectionsModel>,
+    message: ServerMessage,
+) {
+    let mut rust = model.as_mut().rust_mut();
+    rust.pending_grouped_msgs.push(BufferedConnectionMessage {
+        connection_id: None,
+        message,
+    });
+    rust.grouped_flush_scheduled = true;
+}
+
 use helpers::*;
 use roles::*;
 
@@ -193,6 +206,16 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "geographicSelectionRequested"]
         fn geographic_selection_requested(self: Pin<&mut ConnectionsModel>, id: QString);
+
+        /// Invalidates a captured research row as each delta applies, before
+        /// grouped projection signals can hide removal/reinsertion. Empty = all.
+        #[qsignal]
+        #[cxx_name = "researchRowInvalidated"]
+        fn research_row_invalidated(self: Pin<&mut ConnectionsModel>, id: QString);
+
+        #[qinvokable]
+        #[cxx_name = "flushResearchUpdates"]
+        fn flush_research_updates(self: Pin<&mut ConnectionsModel>);
 
         // --- QAbstractListModel overrides -----------------------------------
         #[qinvokable]

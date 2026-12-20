@@ -47,6 +47,7 @@ fn research_requires_explicit_consent_and_a_current_public_connection() {
             ("private", "10.0.0.1"),
             ("ipv6", "2606:4700::1111"),
             ("removed", "1.1.1.1"),
+            ("retry-removed", "9.9.9.9"),
         ]
         .into_iter()
         .map(|(id, ip)| {
@@ -64,12 +65,12 @@ fn research_requires_explicit_consent_and_a_current_public_connection() {
             if request["action"] == "requestSnapshot" {
                 snapshots += 1;
                 // The runtime requests once on connect, then the QML model
-                // requests its initial feed. The probe starts a second feed
-                // only for its final removal gate: deliver a same-session
-                // removal (JSON injection would clear the source session).
+                // requests its initial feed. Subsequent feed starts exercise
+                // Retry after removal, then direct confirmation after removal.
+                // Real deltas preserve the authenticated source session.
                 if snapshots > 2 {
                     ws.send(Message::Text(
-                        serde_json::json!({ "action": "removeConnectionRows", "ids": ["removed"] })
+                        serde_json::json!({ "action": "removeConnectionRows", "ids": [if snapshots == 3 { "retry-removed" } else { "removed" }] })
                             .to_string(),
                     ))
                     .await

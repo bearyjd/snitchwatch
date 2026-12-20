@@ -12,10 +12,20 @@ ColumnLayout {
     property string errorText: ""
     spacing: Kirigami.Units.smallSpacing
     IpResearchModel { id: localModel }
+    ListModel { id: providerRows }
 
     function refresh() {
         try { settings.providers = JSON.parse(settings.model.providersFor("")); }
         catch (e) { settings.providers = []; }
+        // Keep delegates (and keyboard focus) alive when only a setting changes.
+        const sameIds = providerRows.count === settings.providers.length
+            && settings.providers.every((provider, index) => providerRows.get(index).provider.id === provider.id);
+        if (!sameIds) providerRows.clear();
+        for (let i = 0; i < settings.providers.length; ++i) {
+            const entry = { provider: settings.providers[i] };
+            if (sameIds) providerRows.set(i, entry);
+            else providerRows.append(entry);
+        }
     }
 
     function applied(result) {
@@ -57,9 +67,10 @@ ColumnLayout {
         text: "These browser actions are separate from Online research (RDAP) in the decision dialog. Only public IPv4 connection addresses can be researched. IPv6 routes are unverified and unavailable; hostnames can only be copied."
     }
     Repeater {
-        model: settings.providers
+        model: providerRows
         RowLayout {
-            required property var modelData
+            required property var provider
+            readonly property var modelData: provider
             Layout.fillWidth: true
             GuardedSwitch {
                 id: providerSwitch

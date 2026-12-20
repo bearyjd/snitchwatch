@@ -30,6 +30,11 @@ public:
         };
         // QObject context ownership disconnects these callbacks on destruction.
         // Retain invalidation across a later reinsertion or change back.
+        connect(source_.data(), &ConnectionsModel::researchRowInvalidated, this,
+            [this](const QString &id) {
+                if (!selected_id_.isEmpty() && (id.isEmpty() || id == selected_id_))
+                    invalidate();
+            });
         connect(source_.data(), &QAbstractItemModel::modelReset, this, checkTarget);
         connect(source_.data(), &QAbstractItemModel::rowsRemoved, this, checkTarget);
         connect(source_.data(), &QAbstractItemModel::dataChanged, this, checkTarget);
@@ -49,6 +54,10 @@ public:
     }
 
     std::uint64_t revision() const { return revision_; }
+
+    void flush() {
+        if (readable()) source_->flushResearchUpdates();
+    }
 
     void watch(const QString &id) {
         selected_id_ = id;

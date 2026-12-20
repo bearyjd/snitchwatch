@@ -17,15 +17,15 @@ use crate::ip_research::providers::{
 use crate::ip_research::target::{classify_ip, CanonicalIp};
 use crate::ip_research::url_builder::{build_lookup, PreparedLookup};
 use crate::settings::{CustomProviderDefinition, IpResearchSettings};
-use crate::settings_controller::{ip_research_snapshot, mutate_ip_research};
+use crate::settings_controller::{
+    ip_research_fresh_snapshot, ip_research_snapshot, mutate_ip_research,
+};
 
 #[cfg(test)]
 #[path = "ip_research_native_test.rs"]
 mod native;
 #[cfg(test)]
-#[allow(clippy::duplicate_mod, dead_code)]
-#[path = "../tests/common/mod.rs"]
-mod test_common;
+use crate::test_common;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -45,6 +45,7 @@ pub mod qobject {
         fn session(self: &ResearchSource) -> QString;
         fn readable(self: &ResearchSource) -> bool;
         fn revision(self: &ResearchSource) -> u64;
+        fn flush(self: Pin<&mut ResearchSource>);
         fn watch(self: Pin<&mut ResearchSource>, id: &QString);
     }
 
@@ -80,8 +81,8 @@ pub mod qobject {
             provider_id: &QString,
             enabled: bool,
         ) -> QString;
-        /// JSON CustomProviderDefinition; an existing custom ID is an edit.
-        /// New and edited definitions are always disabled until enabled explicitly.
+        /// JSON CustomProviderDefinition; duplicate IDs are rejected.
+        /// New definitions are disabled until enabled explicitly.
         #[qinvokable]
         #[cxx_name = "addCustomProvider"]
         fn add_custom_provider(
@@ -399,7 +400,7 @@ impl qobject::IpResearchModel {
             self.as_mut().rust_mut().source.pin_mut().watch(row_id);
         }
         let row = self.row_target(&row_id.to_string());
-        let (settings, generation) = ip_research_snapshot();
+        let (settings, generation) = ip_research_fresh_snapshot();
         as_qstring(self.as_mut().rust_mut().state.prepare(
             row,
             &provider_id.to_string(),
@@ -409,6 +410,9 @@ impl qobject::IpResearchModel {
     }
 
     fn confirm(mut self: Pin<&mut Self>, preparation_id: &QString) -> QString {
+        if !self.source.is_null() {
+            self.as_mut().rust_mut().source.pin_mut().flush();
+        }
         let row_id = self
             .state
             .pending
@@ -416,7 +420,7 @@ impl qobject::IpResearchModel {
             .map(|prepared| prepared.row.row_id.clone())
             .unwrap_or_default();
         let row = self.row_target(&row_id);
-        let (settings, generation) = ip_research_snapshot();
+        let (settings, generation) = ip_research_fresh_snapshot();
         as_qstring(self.as_mut().rust_mut().state.confirm(
             &preparation_id.to_string(),
             row,
@@ -429,20 +433,7 @@ impl qobject::IpResearchModel {
         self.as_mut().rust_mut().state.pending = None;
         let id = provider_id.to_string();
         mutation_result(mutate_ip_research(move |settings| {
-            if with_provider(settings, &id, |provider| {
-                provider.availability != Availability::Unavailable
-                    && (provider.supports_ipv4 || provider.supports_ipv6)
-            }) != Some(true)
-            {
-                return Err("Unknown or unavailable research provider.".into());
-            }
-            settings
-                .enabled_provider_ids
-                .retain(|enabled| enabled != &id);
-            if on {
-                settings.enabled_provider_ids.push(id);
-            }
-            Ok(())
+            set_enabled(settings, &id, on)
         }))
     }
 
@@ -454,20 +445,7 @@ impl qobject::IpResearchModel {
             return as_qstring(failure("Invalid custom provider definition."));
         };
         mutation_result(mutate_ip_research(move |settings| {
-            let mut candidate = settings.clone();
-            candidate
-                .custom_definitions
-                .retain(|custom| custom.id != definition.id);
-            candidate
-                .enabled_provider_ids
-                .retain(|id| id != &definition.id);
-            candidate.custom_definitions.push(definition.clone());
-            let checked = candidate.sanitized();
-            if !checked.custom_definitions.contains(&definition) {
-                return Err("Invalid custom provider definition or provider limit reached.".into());
-            }
-            *settings = checked;
-            Ok(())
+            add_definition(settings, definition)
         }))
     }
 
@@ -489,6 +467,43 @@ impl qobject::IpResearchModel {
             Ok(())
         }))
     }
+}
+
+fn set_enabled(settings: &mut IpResearchSettings, id: &str, on: bool) -> Result<(), String> {
+    if with_provider(settings, id, |provider| {
+        !on || (provider.availability != Availability::Unavailable
+            && (provider.supports_ipv4 || provider.supports_ipv6))
+    }) != Some(true)
+    {
+        return Err("Unknown or unavailable research provider.".into());
+    }
+    settings
+        .enabled_provider_ids
+        .retain(|enabled| enabled != id);
+    if on {
+        settings.enabled_provider_ids.push(id.to_owned());
+    }
+    Ok(())
+}
+
+fn add_definition(
+    settings: &mut IpResearchSettings,
+    definition: CustomProviderDefinition,
+) -> Result<(), String> {
+    if provider_ids(settings).any(|id| id == definition.id) {
+        return Err("A research provider with this ID already exists.".into());
+    }
+    let mut candidate = settings.clone();
+    candidate
+        .enabled_provider_ids
+        .retain(|id| id != &definition.id);
+    candidate.custom_definitions.push(definition.clone());
+    let checked = candidate.sanitized();
+    if !checked.custom_definitions.contains(&definition) {
+        return Err("Invalid custom provider definition or provider limit reached.".into());
+    }
+    *settings = checked;
+    Ok(())
 }
 
 fn mutation_result(result: Result<(IpResearchSettings, u64), String>) -> QString {
@@ -521,6 +536,47 @@ mod tests {
 
     fn prepare(state: &mut ResearchState, settings: &IpResearchSettings) -> Value {
         state.prepare(row("8.8.8.8"), "hurricane-electric", settings, 1)
+    }
+
+    #[test]
+    fn duplicate_add_preserves_the_enabled_original() {
+        let original = CustomProviderDefinition {
+            id: "office".into(),
+            name: "Office".into(),
+            template: "https://office.example/ip/{ip}".into(),
+            supports_ipv4: true,
+            supports_ipv6: false,
+        };
+        let mut settings = IpResearchSettings::default();
+        add_definition(&mut settings, original.clone()).unwrap();
+        set_enabled(&mut settings, "office", true).unwrap();
+        let before = settings.clone();
+        let replacement = CustomProviderDefinition {
+            name: "Different office".into(),
+            template: "https://different.example/ip/{ip}".into(),
+            ..original
+        };
+        assert!(add_definition(&mut settings, replacement).is_err());
+        assert_eq!(settings, before);
+    }
+
+    #[test]
+    fn unsupported_custom_provider_can_be_disabled_but_not_enabled() {
+        let mut settings = IpResearchSettings {
+            custom_definitions: vec![CustomProviderDefinition {
+                id: "v6-only".into(),
+                name: "IPv6 report".into(),
+                template: "https://report.example/ip/{ip}".into(),
+                supports_ipv4: false,
+                supports_ipv6: true,
+            }],
+            enabled_provider_ids: vec!["v6-only".into()],
+            ..Default::default()
+        };
+        set_enabled(&mut settings, "v6-only", false).unwrap();
+        assert!(settings.enabled_provider_ids.is_empty());
+        assert!(set_enabled(&mut settings, "v6-only", true).is_err());
+        assert!(settings.enabled_provider_ids.is_empty());
     }
 
     #[test]
@@ -629,7 +685,7 @@ mod tests {
         assert_eq!(result["ok"], true);
         assert_eq!(result["url"], prepared["url"]);
 
-        for replacement in ["removed", "changed", "session"] {
+        for replacement in ["removed", "changed", "replaced", "session"] {
             let prepared = preview(model.pin_mut());
             let revision = model.row_target("7:1").unwrap().source_revision;
             match replacement {
@@ -642,6 +698,15 @@ mod tests {
                         "8.8.8.8",
                     );
                     assert!(model.row_target("7:1").is_err());
+                    apply(
+                        connections.pin_mut(),
+                        Some(7),
+                        "insertConnectionRows",
+                        "7:1",
+                        "8.8.8.8",
+                    );
+                }
+                "replaced" => {
                     apply(
                         connections.pin_mut(),
                         Some(7),
@@ -689,6 +754,112 @@ mod tests {
             assert_eq!(result["ok"], false, "{replacement}: {result}");
             assert_eq!(result["url"], "");
         }
+        // Exercise the actual grouped buffer, without a timer or live bridge.
+        // Both preparation and flush use the same explicit fixture session.
+        std::env::set_var(crate::demo::ENV_DEMO, "1");
+        apply(
+            connections.pin_mut(),
+            None,
+            "updateConnectionRows",
+            "7:2",
+            "9.9.9.9",
+        );
+        for change in ["unrelated", "removed", "snapshot"] {
+            let snapshot = change == "snapshot";
+            // Match production prepare: capture the current fixture session,
+            // not the authenticated session watched by the preceding cases.
+            model
+                .pin_mut()
+                .rust_mut()
+                .source
+                .pin_mut()
+                .watch(&QString::from("7:1"));
+            let row = model.row_target("7:1").unwrap();
+            let mut pending = ResearchState::default();
+            let captured = pending.prepare(Ok(row.clone()), "hurricane-electric", &settings(), 0);
+            let prepared = model.pin_mut().rust_mut().state.prepare(
+                Ok(row),
+                "hurricane-electric",
+                &settings(),
+                0,
+            );
+            assert_eq!(captured["ok"], true, "{captured}");
+            assert_eq!(prepared["ok"], true, "{prepared}");
+            let revision = model.row_target("7:1").unwrap().source_revision;
+            crate::connections_model::buffer_research_test_message(
+                connections.pin_mut(),
+                if snapshot {
+                    snitchwatch_bridge::ws_messages::ServerMessage::ClearConnectionRows
+                } else {
+                    snitchwatch_bridge::ws_messages::ServerMessage::RemoveConnectionRows {
+                        ids: vec![if change == "unrelated" { "7:2" } else { "7:1" }.into()],
+                    }
+                },
+            );
+            if snapshot {
+                crate::connections_model::buffer_research_test_message(
+                    connections.pin_mut(),
+                    serde_json::from_value(json!({"action": "insertConnectionRows", "rows": [{
+                        "id": "7:1", "process": "7:1", "processPath": "/usr/bin/7:1",
+                        "dstHost": "display.example", "dstIp": "8.8.8.8", "dstPort": 443,
+                        "protocol": "tcp", "direction": "outgoing", "action": "allow",
+                        "bytesSent": 0, "bytesReceived": 0, "startedAtMs": 1
+                    }]}))
+                    .unwrap(),
+                );
+            }
+            // It still exists in the stale projection before confirmation.
+            assert_eq!(model.row_target("7:1").unwrap().source_revision, revision);
+            let rejected = confirm(model.pin_mut(), &prepared);
+            assert_eq!(rejected["ok"], false);
+            assert_eq!(rejected["url"], "");
+            let rejected = pending.confirm(
+                captured["preparationId"].as_str().unwrap(),
+                model.row_target("7:1"),
+                &settings(),
+                0,
+            );
+            if change == "unrelated" {
+                assert!(model.row_target("7:2").is_err(), "control delta must flush");
+                assert_eq!(model.row_target("7:1").unwrap().source_revision, revision);
+                assert_eq!(
+                    rejected["ok"], true,
+                    "unrelated grouped reset preserves preview"
+                );
+                assert_eq!(rejected["url"], captured["url"]);
+                continue;
+            }
+            assert_eq!(
+                rejected["ok"], false,
+                "same settings must still reject stale row"
+            );
+            assert_eq!(rejected["url"], "");
+            if snapshot {
+                assert_eq!(model.row_target("7:1").unwrap().ip.to_string(), "8.8.8.8");
+                assert!(model.row_target("7:1").unwrap().source_revision > revision);
+            } else {
+                assert!(
+                    model.row_target("7:1").is_err(),
+                    "confirmation must flush removal"
+                );
+                apply(
+                    connections.pin_mut(),
+                    None,
+                    "insertConnectionRows",
+                    "7:1",
+                    "8.8.8.8",
+                );
+            }
+        }
+        std::env::remove_var(crate::demo::ENV_DEMO);
+        apply(
+            connections.pin_mut(),
+            Some(7),
+            "updateConnectionRows",
+            "7:1",
+            "8.8.8.8",
+        );
+
         // A stored row with another session prefix must not become eligible.
         apply(
             connections.pin_mut(),

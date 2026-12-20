@@ -97,3 +97,33 @@ pub mod tray_health;
 pub mod tray_session;
 pub mod wizard;
 pub mod wizard_controller;
+
+// Include the constructor once per library test binary.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/common/mod.rs"]
+pub(crate) mod test_common;
+
+#[cfg(test)]
+#[test]
+fn test_common_constructor_preserves_original_home() {
+    const MARKER: &str = "SNITCHWATCH_TEST_EXPECT_ORIGINAL_HOME";
+    if let Some(expected) = std::env::var_os(MARKER) {
+        let (original, isolated) = test_common::home_isolation();
+        assert_eq!(original, Some(expected));
+        assert_ne!(original.as_deref(), Some(isolated.as_os_str()));
+        return;
+    }
+    let original = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "test_common_constructor_preserves_original_home",
+            "--nocapture",
+        ])
+        .env("HOME", original.path())
+        .env(MARKER, original.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
