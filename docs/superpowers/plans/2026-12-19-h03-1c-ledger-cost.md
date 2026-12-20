@@ -28,8 +28,17 @@ what they were (existing reader tests pass unmodified). No GUI change.
 
 - OD7: gaps under a filter are shown for the scanned window, labelled
   `gapsScope: "window"`, never filtered.
-- OD3: no index, no schema change. If test 3b shows the caps unsafe they are
-  tightened in this PR instead (see Risks and the PR body for numbers).
+- OD3: no index, no schema change.
+- Caps kept (OD2). Measured worst case is 1.3 to 2.1 ms per row, so the
+  trigger "milliseconds per row" fired and this is a decision, not an
+  omission. What matters is the longest single statement: the budget (100 ms)
+  is read at ticks of 1,000 VM operations (about 23 worst-case rows, 25 to 55
+  ms), so a statement ends at about 150 ms, against the writer's 250 ms busy
+  timeout. That is about 1.7x headroom on this machine, less on slow hardware,
+  and only for rows built to hit it (ordinary rows cost about 5 microseconds).
+  Tightening `SUBSTRING_CHARS_MAX` to 64 halves the cost (measured) and stays
+  available as an owner call; it would change the OD2 numbers, so it is not
+  done silently here.
 
 ## Design
 
@@ -73,12 +82,20 @@ Unfiltered pages (`scan == None`) take the same code path as today.
 - `RangeStart` window starts at `fromMs`; a ranged head window ends at `toMs`
   (or now when sooner).
 - Unfiltered pages carry no `gapsScope`; a range-only page does.
-- 3b: rows with 4096-character paths, 253-character hosts and 45-character
+- 3b (measures thread CPU time, `CLOCK_THREAD_CPUTIME_ID`, not process time: the
+  reader runs on the calling thread and a parallel test run would inflate the
+  process figure): rows with 4096-character paths, 253-character hosts and 45-character
   IPs, a filter with 4 x 128-character values per substring field that nearly
   matches and matches nothing. Wall clock and process CPU time are measured.
   Gate: the request ends in the deadline plus a margin; a page that ends cut
   with zero matches has stepped at least one row and its cursor is exactly the
   last row stepped; a cut before any row is `TooExpensive`.
+- Not verified end to end: "a first window cut before any row ends
+  `TooExpensive` after one identical retry". The budget is read only at
+  progress ticks of 1,000 VM operations, so a window statement is never cut
+  before it steps about 23 rows; the branch is unreachable from a store. Its
+  only coverage is the 1b unit test of `retry_first`. The 3b tests assert the
+  reachable side: a cut window with zero matches always moves the frontier.
 - VM-step cost at depth with a range was added in 1b
   (`reader_frontier_cost_tests`); this PR does not repeat it.
 

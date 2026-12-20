@@ -350,7 +350,7 @@ const DURABLE_MODULES: [&str; 10] = [
 ];
 
 /// The files that implement and test the durable half.
-const DURABLE_OWNERS: [&str; 62] = [
+const DURABLE_OWNERS: [&str; 63] = [
     "timeline.rs",
     "timeline_tests.rs",
     "gap_counts.rs",
@@ -367,6 +367,7 @@ const DURABLE_OWNERS: [&str; 62] = [
     "reader_progress_tests.rs",
     "reader_limits_tests.rs",
     "reader_coverage_tests.rs",
+    "reader_ledger_scope_tests.rs",
     "reader_stage_tests.rs",
     "reader_fit_tests.rs",
     "reader_loss_tests.rs",

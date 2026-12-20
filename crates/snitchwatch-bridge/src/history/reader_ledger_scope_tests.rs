@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use super::ledger::GapCause;
 use super::reader::*;
 use super::reader_filter::Scope;
 use super::reader_fixture::Fx;
@@ -13,9 +14,10 @@ use super::timeline::Kind;
 /// in the middle of the stretch a short scan reaches.
 fn outage_store(fx: &mut Fx) {
     fx.now_ms = 100;
-    fx.recording_since(1);
+    fx.live_session_start_ms = Some(1);
+    fx.session(1);
     rows(fx, (1..=40).map(|t| (t, false)));
-    fx.lost(10, 20, 3);
+    fx.gap(10, 20, GapCause::UpstreamLoss, 3);
 }
 
 fn miss_scope() -> Scope {
@@ -52,9 +54,7 @@ fn a_zero_match_page_across_an_outage_carries_its_gap_rows_for_the_scanned_windo
         .collect();
     assert!(!under.is_empty());
     assert!(
-        under
-            .iter()
-            .all(|s| s.kind != Kind::Recorded && !s.gaps.is_empty()),
+        under.iter().all(|s| s.kind == Kind::Gap && s.session),
         "{under:?}"
     );
 }
@@ -125,9 +125,10 @@ fn a_page_the_scan_outran_starts_its_window_at_the_frontier_not_at_the_last_even
 fn a_range_start_window_begins_at_the_range_start_and_carries_the_gap_before_the_first_event() {
     let mut fx = Fx::new();
     fx.now_ms = 100;
-    fx.recording_since(1);
+    fx.live_session_start_ms = Some(1);
+    fx.session(1);
     rows(&fx, (10..=20).map(|t| (t, false)));
-    fx.lost(6, 8, 2);
+    fx.gap(6, 8, GapCause::UpstreamLoss, 2);
     let scope = scope_with(host_filter(&["hit"]), Some((5, 18)));
     let page = fx.page_scoped(&scope, None, 10);
     assert_eq!(page.end, End::RangeStart);
@@ -143,7 +144,8 @@ fn a_range_start_window_begins_at_the_range_start_and_carries_the_gap_before_the
 fn a_range_that_ends_after_the_clock_does_not_claim_the_future() {
     let mut fx = Fx::new();
     fx.now_ms = 100;
-    fx.recording_since(1);
+    fx.live_session_start_ms = Some(1);
+    fx.session(1);
     rows(&fx, (10..=20).map(|t| (t, false)));
     let scope = scope_with(host_filter(&["hit"]), Some((5, 100 + 3_600_000)));
     let page = fx.page_scoped(&scope, None, 10);
@@ -154,9 +156,10 @@ fn a_range_that_ends_after_the_clock_does_not_claim_the_future() {
 fn an_unranged_filtered_read_that_reaches_the_oldest_row_keeps_the_unfiltered_end_window() {
     let mut fx = Fx::new();
     fx.now_ms = 100;
-    fx.recording_since(1);
+    fx.live_session_start_ms = Some(1);
+    fx.session(1);
     rows(&fx, (10..=20).map(|t| (t, false)));
-    fx.lost(3, 5, 1);
+    fx.gap(3, 5, GapCause::UpstreamLoss, 1);
     let page = fx.page_scoped(&miss_scope(), None, 10);
     assert_eq!(page.end, End::OldestRecorded);
     assert_eq!(

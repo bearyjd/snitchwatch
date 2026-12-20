@@ -425,9 +425,18 @@ and `tests/mock_opensnitchd` to generate events.
   and `example.org.attacker.net`. The GUI labels the term "contains", and a
   block or allow decision must never be derived from a history filter.
 - **Predicate cost per row** (a 4096-character `process_path` against four
-  128-character patterns, and the same for host and IP) is estimated at
-  milliseconds per row in the worst case, not measured. One `LIKE` cannot be
-  interrupted, so the caps and the worst-case test (test 3b) are the defence.
+  128-character patterns, and the same for host and IP). Measured in H03-1c
+  (test 3b, SQLite as bundled): 1.3 to 2.1 ms per row in the worst case, against
+  about 5 microseconds for ordinary rows. One `LIKE` cannot be interrupted, and
+  the statement budget is only read at the progress handler's ticks (1,000 VM
+  operations, about 23 worst-case rows, 25 to 55 ms), so the longest statement
+  is the 100 ms budget plus one tick: about 150 ms, against the writer's 250 ms
+  busy timeout. That is kept (OD2 numbers unchanged). It leaves about 1.7 times
+  headroom on the measuring machine, and less on slower hardware, and only
+  adversarial rows reach it. Halving the pattern length to 64 halves the per-row
+  cost (measured 0.8 to 0.9 ms), which is the lever if a slower host needs it.
+  The same rows make a request step about 70 rows (not 512), so a worst-case
+  store takes many requests to cross; the cursor still advances every time.
 - **Ledger semantics** for filtered pages are new. Reviewers must check
   `coverage` labels against the learning: `Unexplained` must never be shown as
   "recorded".

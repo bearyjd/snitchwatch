@@ -91,17 +91,6 @@ impl Fx {
         self.gap(start, end, GapCause::Uncertain, 1);
     }
 
-    /// Upstream loss of at least `count` items between `start` and `end`.
-    pub fn lost(&self, start: i64, end: i64, count: u64) {
-        self.gap(start, end, GapCause::UpstreamLoss, count);
-    }
-
-    /// A recording session that began at `start` and is still running.
-    pub fn recording_since(&mut self, start: i64) {
-        self.session(start);
-        self.live_session_start_ms = Some(start);
-    }
-
     pub fn session(&self, start: i64) {
         let limits = LedgerLimits::from_budget(self.rig.engine.budget());
         start_session(self.conn(), &limits, start, start).unwrap();
