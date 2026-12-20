@@ -31,6 +31,9 @@ use std::fmt;
 /// The problem on a `country:` chip: history stores no country.
 pub const COUNTRY_NOT_AVAILABLE: &str = "country: is not available in history.";
 
+/// The problem on a token whose quote was never closed.
+const UNCLOSED_QUOTE: &str = "The quote is not closed, so this took the rest of the text.";
+
 /// The bridge's bounds (`reader_filter`), mirrored; tests probe the bridge so
 /// the two cannot drift apart unnoticed.
 const SUBSTRING_VALUES_MAX: usize = 4;
@@ -126,9 +129,12 @@ impl HistoryTerms {
         !self.chips.iter().any(|c| c.blocks)
     }
 
-    /// The `filter` to send, or `None` when it holds no field.
+    /// The `filter` to send, or `None` when it holds no field **or** when
+    /// [`Self::sendable`] is false: a partly dropped query must never leave as
+    /// a wider search than was typed. The partial filter stays in
+    /// [`Self::filter`] for display only.
     pub fn wire_json(&self) -> Option<serde_json::Value> {
-        if self.filter == Filter::default() {
+        if !self.sendable() || self.filter == Filter::default() {
             return None;
         }
         serde_json::to_value(&self.filter).ok()
@@ -207,7 +213,7 @@ fn push<T>(
 /// "Matching verdict: in the GUI"). `pending` and `blocklist` name none that
 /// the History page filters on.
 fn verdict_actions(value: &str) -> Option<Vec<String>> {
-    let actions: &[&str] = match value.to_lowercase().as_str() {
+    let actions: &[&str] = match value.to_ascii_lowercase().as_str() {
         "allow" | "allowed" => &["allow", "default-allow"],
         "deny" | "denied" => &["deny", "default-deny", "blocklist"],
         _ => return None,
@@ -224,24 +230,27 @@ pub fn parse_history_terms(query: &str) -> HistoryTerms {
             None
         } else {
             token.text.split_once(':').and_then(|(prefix, value)| {
-                let prefix = prefix.to_lowercase();
+                let prefix = prefix.to_ascii_lowercase();
                 (SHARED_PREFIXES.contains(&prefix.as_str())
                     || HISTORY_PREFIXES.contains(&prefix.as_str()))
                 .then(|| (prefix, value.to_string()))
             })
         };
         let Some((prefix, value)) = split else {
-            if token.text.is_empty() {
+            // A lone `"` is an empty token, but it still swallowed the rest.
+            if token.text.is_empty() && !token.unterminated {
                 continue;
             }
+            let problem = if token.unterminated {
+                UNCLOSED_QUOTE
+            } else {
+                "Search text is not used in history; use app:, host:, port:, verdict:, \
+                 answered:, proto: or rule:."
+            };
             chips.push(HistoryChip {
                 kind: HistoryChipKind::Text,
                 value: token.text,
-                problem: Some(
-                    "Search text is not used in history; use app:, host:, port:, verdict:, \
-                     answered:, proto: or rule:."
-                        .into(),
-                ),
+                problem: Some(problem.into()),
                 blocks: true,
             });
             continue;
@@ -258,12 +267,9 @@ pub fn parse_history_terms(query: &str) -> HistoryTerms {
         };
         let total = values_in(&filter);
         // A quote left open swallowed the rest of the text, probably more
-        // terms: nothing of it is sent.
-        let outcome = if token.unterminated && kind != HistoryChipKind::Country {
-            Err((
-                "The quote is not closed, so this took the rest of the text.".to_string(),
-                true,
-            ))
+        // terms: nothing of it is sent, whatever the kind (`country:` too).
+        let outcome = if token.unterminated {
+            Err((UNCLOSED_QUOTE.to_string(), true))
         } else {
             add(&mut filter, kind, &value, total)
         };
@@ -300,6 +306,12 @@ fn add(
         ));
     }
     let fail = |text: &str| Err((text.to_string(), true));
+    // SQLite's LIKE stops reading a pattern at a NUL, which would turn a
+    // substring into match-all; no control character is a search term.
+    if matches!(kind, K::App | K::Host | K::Proto | K::Rule) && value.chars().any(char::is_control)
+    {
+        return fail("A value cannot hold control characters.");
+    }
     let refused = |r: Refused| r.problem(kind);
     match kind {
         K::App | K::Host => {
@@ -321,7 +333,12 @@ fn add(
             .map_err(refused)
         }
         K::Port => {
-            let Ok(port) = value.parse::<u16>() else {
+            let Some(port) = value
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| value.parse::<u16>().ok())
+                .flatten()
+            else {
                 return fail("Not a port number (0 to 65535).");
             };
             push(
@@ -347,7 +364,7 @@ fn add(
             .map_err(refused)
         }
         K::Answered => {
-            let value = value.to_lowercase();
+            let value = value.to_ascii_lowercase();
             if !ANSWERED_BY.contains(&value.as_str()) {
                 return fail(
                     "Not a known source of the answer (rule, default, filter-paused, \
@@ -364,7 +381,7 @@ fn add(
             .map_err(refused)
         }
         K::Proto => {
-            let value = value.to_lowercase();
+            let value = value.to_ascii_lowercase();
             if value.chars().count() > PROTOCOL_CHARS_MAX {
                 return fail("A protocol is at most 16 characters.");
             }

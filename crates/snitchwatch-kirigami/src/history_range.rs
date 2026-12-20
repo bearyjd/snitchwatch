@@ -38,12 +38,16 @@ pub enum RangeChoice {
 pub enum RangeProblem {
     /// The start is not before the end (after clamping).
     Order,
+    /// The start is at or past the latest end the bridge takes (a day past the
+    /// clock), though the span was ordered as typed.
+    TooFarAhead,
 }
 
 impl fmt::Display for RangeProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Order => f.write_str("The range must start before it ends."),
+            Self::TooFarAhead => f.write_str("The range starts too far in the future."),
         }
     }
 }
@@ -88,7 +92,11 @@ pub fn resolve(choice: RangeChoice, now_ms: i64) -> Result<Resolved, RangeProble
     let latest = now_ms.saturating_add(AHEAD_MS);
     let (from, to) = (from_ms.max(0), to_ms.min(latest));
     if from >= to {
-        return Err(RangeProblem::Order);
+        return Err(if custom && from_ms < to_ms && from_ms >= latest {
+            RangeProblem::TooFarAhead
+        } else {
+            RangeProblem::Order
+        });
     }
     Ok(Resolved {
         range: Some(Range {

@@ -224,6 +224,147 @@ fn an_unclosed_quote_is_flagged_rather_than_swallowed() {
 }
 
 #[test]
+fn an_unclosed_quote_blocks_for_every_kind_including_country() {
+    for q in [
+        "country:\"DE app:firefox",
+        "country:\"DE verdict:deny",
+        "app:x country:\"y host:z",
+        "app:firefox country:\"x host:evil",
+        "port:\"443 app:x",
+        "verdict:\"deny app:x",
+        "answered:\"gui app:x",
+        "proto:\"tcp app:x",
+        "rule:\"a app:x",
+        // A lone quote has no text but still swallowed the rest.
+        "\"",
+        "app:fox \" host:x",
+        "foo\"bar app:x",
+    ] {
+        let t = parse(q);
+        assert!(!t.sendable(), "{q}");
+        assert_eq!(t.wire_json(), None, "{q}");
+        assert!(
+            t.chips
+                .iter()
+                .any(|c| c.blocks && c.problem.as_deref().is_some_and(|p| p.contains("quote"))),
+            "{q}"
+        );
+    }
+}
+
+#[test]
+fn control_characters_in_a_value_block_the_search() {
+    // LIKE reads a pattern only up to a NUL, so `%\0fox%` would match all.
+    for kind in ["app", "host", "proto", "rule"] {
+        for bad in ["x\u{0}y", "\u{0}", "a\tb", "a\u{7f}b", "a\u{85}b"] {
+            let t = parse(&format!("{kind}:\"{bad}\""));
+            assert!(!t.sendable(), "{kind} {bad:?}");
+            assert_eq!(t.filter, Filter::default(), "{kind} {bad:?}");
+            assert!(t.chips[0].blocks, "{kind} {bad:?}");
+        }
+    }
+    assert!(parse("app:\"a b\"").sendable());
+}
+
+#[test]
+fn a_sendable_query_holds_every_value_that_was_typed() {
+    // Property over every ordered triple of fragments, quote breakers included:
+    // if it may be sent, nothing but `country:` and repeats is missing.
+    let frags = [
+        "app:fox",
+        "host:ex.org",
+        "port:443",
+        "port:abc",
+        "country:\"DE",
+        "country:DE",
+        "\"",
+        "rule:\"a b\"",
+        "proto:TCP",
+        "answered:GUI",
+        "verdict:deny",
+        "app:\"x",
+        "app:FOX",
+        "foo",
+    ];
+    let mut sendable = 0;
+    for a in frags {
+        for b in frags {
+            for c in frags {
+                let q = format!("{a} {b} {c}");
+                let t = parse(&q);
+                if !t.sendable() {
+                    assert_eq!(t.wire_json(), None, "{q}");
+                    continue;
+                }
+                sendable += 1;
+                for chip in t
+                    .chips
+                    .iter()
+                    .filter(|c| c.kind != HistoryChipKind::Country)
+                {
+                    let f = &t.filter;
+                    let v = chip.value.as_str();
+                    let held = match chip.kind {
+                        HistoryChipKind::App => {
+                            f.apps.iter().flatten().any(|x| x.eq_ignore_ascii_case(v))
+                        }
+                        HistoryChipKind::Host => {
+                            f.hosts.iter().flatten().any(|x| x.eq_ignore_ascii_case(v))
+                        }
+                        HistoryChipKind::Port => f
+                            .ports
+                            .iter()
+                            .flatten()
+                            .any(|x| Some(*x) == v.parse::<i64>().ok()),
+                        HistoryChipKind::Rule => f.rules.iter().flatten().any(|x| x == v),
+                        HistoryChipKind::Proto => f
+                            .protocols
+                            .iter()
+                            .flatten()
+                            .any(|x| x.eq_ignore_ascii_case(v)),
+                        HistoryChipKind::Answered => f
+                            .answered_by
+                            .iter()
+                            .flatten()
+                            .any(|x| x.eq_ignore_ascii_case(v)),
+                        HistoryChipKind::Verdict => f.actions.as_ref().is_some_and(|a| {
+                            verdict_actions(v).is_some_and(|w| w.iter().all(|x| a.contains(x)))
+                        }),
+                        HistoryChipKind::Text | HistoryChipKind::Country => false,
+                    };
+                    assert!(held, "{q}: {:?} is missing", chip.kind);
+                }
+            }
+        }
+    }
+    assert!(sendable > 100, "the corpus must exercise the sendable path");
+}
+
+#[test]
+fn only_ascii_case_folding_is_applied_to_enumerated_values() {
+    // Kelvin sign is not `k`: no known source of the answer is spelled so.
+    assert!(!parse("answered:un\u{212A}nown").sendable());
+    assert!(!parse("verdict:\u{212A}").sendable());
+    // 9 dotted capitals would lowercase to 18 characters; ASCII folding keeps
+    // them 9, so the length message is not shown for a short value.
+    let t = parse(&format!("proto:{}", "\u{130}".repeat(9)));
+    assert!(t.sendable() && bridge_accepts(&t));
+    assert_eq!(
+        t.filter.protocols.as_ref().map(|p| p[0].chars().count()),
+        Some(9)
+    );
+}
+
+#[test]
+fn a_port_is_digits_only() {
+    for v in ["+443", "+0", "٤٤٣"] {
+        let t = parse(&format!("port:\"{v}\""));
+        assert!(!t.sendable(), "{v}");
+        assert_eq!(t.filter.ports, None, "{v}");
+    }
+}
+
+#[test]
 fn bad_ports_are_blocking_problems() {
     for v in ["abc", "65536", "99999", "-1", "+", "8 0", "0x50"] {
         let t = parse(&format!("port:\"{v}\""));
@@ -253,10 +394,19 @@ fn substring_values_are_one_to_128_characters_counted_as_characters() {
 
 #[test]
 fn proto_and_rule_length_bounds() {
-    assert!(parse(&format!("proto:{}", "p".repeat(16))).sendable());
+    let t = parse(&format!("proto:{}", "p".repeat(16)));
+    assert!(t.sendable() && bridge_accepts(&t));
     assert!(!parse(&format!("proto:{}", "p".repeat(17))).sendable());
-    assert!(parse(&format!("rule:{}", "r".repeat(256))).sendable());
+    let t = parse(&format!("rule:{}", "r".repeat(256)));
+    assert!(t.sendable() && bridge_accepts(&t));
     assert!(!parse(&format!("rule:{}", "r".repeat(257))).sendable());
+    // Multi-byte characters count as characters, as on the bridge.
+    let t = parse(&format!(
+        "proto:{} rule:{}",
+        "é".repeat(16),
+        "é".repeat(256)
+    ));
+    assert!(t.sendable() && bridge_accepts(&t));
 }
 
 #[test]
@@ -271,6 +421,14 @@ fn at_most_four_substring_values_and_eight_of_the_rest() {
     assert!(problem(&t, 8).is_some() && !t.sendable());
     let t = parse("rule:a rule:b rule:c rule:d rule:e rule:f rule:g rule:h rule:i");
     assert!(problem(&t, 8).is_some() && !t.sendable());
+    let t = parse("proto:a proto:b proto:c proto:d proto:e proto:f proto:g proto:h proto:i");
+    assert_eq!(t.filter.protocols.as_ref().map(Vec::len), Some(8));
+    assert!(problem(&t, 8).is_some() && t.chips[8].blocks && !t.sendable());
+    assert!(bridge_accepts(&t));
+    let t = parse("proto:a proto:b proto:c proto:d proto:e proto:f proto:g proto:h");
+    assert!(t.sendable() && bridge_accepts(&t));
+    let t = parse("rule:a rule:b rule:c rule:d rule:e rule:f rule:g rule:h");
+    assert!(t.sendable() && bridge_accepts(&t));
     // Exactly at each cap is fine.
     let t = parse("app:a app:b app:c app:d");
     assert!(t.sendable() && bridge_accepts(&t));
@@ -339,13 +497,13 @@ fn case_folding_is_ascii_only_and_rules_are_case_sensitive() {
 }
 
 #[test]
-fn a_dropped_term_never_reaches_the_filter_and_the_rest_still_does() {
+fn a_dropped_term_leaves_no_wire_filter_but_the_rest_stays_for_display() {
     let t = parse("app:fox port:abc host:ex.org");
-    assert_eq!(
-        t.wire_json(),
-        Some(json!({"apps":["fox"],"hosts":["ex.org"]}))
-    );
     assert!(!t.sendable());
+    // Nothing partial can be sent: that would search wider than typed.
+    assert_eq!(t.wire_json(), None);
+    assert_eq!(t.filter.apps, Some(vec!["fox".to_string()]));
+    assert_eq!(t.filter.hosts, Some(vec!["ex.org".to_string()]));
 }
 
 #[test]
@@ -378,6 +536,42 @@ fn the_bridge_refuses_what_the_parser_drops() {
         ..Filter::default()
     };
     assert!(ReadScope::new(over, None, None, NOW).is_err());
+    let refused = |f: Filter| ReadScope::new(f, None, None, NOW).is_err();
+    let many = |n: usize| (0..n).map(|i| format!("v{i}")).collect::<Vec<_>>();
+    // One past each edge the parser mirrors.
+    assert!(refused(Filter {
+        protocols: Some(vec!["p".repeat(17)]),
+        ..Filter::default()
+    }));
+    assert!(refused(Filter {
+        rules: Some(vec!["r".repeat(257)]),
+        ..Filter::default()
+    }));
+    assert!(refused(Filter {
+        protocols: Some(many(9)),
+        ..Filter::default()
+    }));
+    assert!(refused(Filter {
+        rules: Some(many(9)),
+        ..Filter::default()
+    }));
+    assert!(refused(Filter {
+        apps: Some(vec!["a".repeat(129)]),
+        ..Filter::default()
+    }));
+    // 4 + 4 + 8 + 8 = 24 is the last total the bridge takes; 25 is refused.
+    let full = Filter {
+        apps: Some(many(4)),
+        hosts: Some(many(4)),
+        ports: Some((1..=8).collect()),
+        rules: Some(many(8)),
+        ..Filter::default()
+    };
+    assert!(!refused(full.clone()));
+    assert!(refused(Filter {
+        protocols: Some(many(1)),
+        ..full
+    }));
 }
 
 // ---- chips for QML ----
@@ -404,7 +598,12 @@ fn debug_output_never_holds_a_filter_value() {
     let t = parse(&format!(
         "app:{canary} host:{canary} port:443 rule:{canary} proto:{canary} country:{canary} {canary}"
     ));
-    let text = format!("{t:?} {:?} {:#?}", t.chips, t.chips[0]);
+    let text = format!(
+        "{t:?} {:?} {:#?} {:?}",
+        t.chips,
+        t.chips[0],
+        crate::chip_grammar::tokenize(&format!("app:{canary} \"{canary}"))
+    );
     assert!(!text.contains(canary), "{text}");
     assert!(!text.contains("443"), "{text}");
     for c in &t.chips {

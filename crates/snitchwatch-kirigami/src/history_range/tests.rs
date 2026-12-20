@@ -142,13 +142,24 @@ fn custom_entirely_beyond_the_limit_is_an_error_after_clamping() {
             },
             NOW
         ),
-        Err(RangeProblem::Order)
+        Err(RangeProblem::TooFarAhead)
     );
     assert_eq!(
         resolve(
             RangeChoice::Custom {
                 from_ms: latest,
                 to_ms: latest + 20
+            },
+            NOW
+        ),
+        Err(RangeProblem::TooFarAhead)
+    );
+    // Backwards as typed stays an order problem, wherever it sits.
+    assert_eq!(
+        resolve(
+            RangeChoice::Custom {
+                from_ms: latest + 20,
+                to_ms: latest + 10
             },
             NOW
         ),
@@ -218,6 +229,12 @@ fn the_ahead_limit_matches_the_bridges_by_probing_it() {
 
 #[test]
 fn the_error_text_names_no_value() {
-    let text = RangeProblem::Order.to_string();
-    assert!(!text.chars().any(|c| c.is_ascii_digit()), "{text}");
+    for p in [RangeProblem::Order, RangeProblem::TooFarAhead] {
+        let text = p.to_string();
+        assert!(!text.chars().any(|c| c.is_ascii_digit()), "{text}");
+    }
+    assert_ne!(
+        RangeProblem::Order.to_string(),
+        RangeProblem::TooFarAhead.to_string()
+    );
 }

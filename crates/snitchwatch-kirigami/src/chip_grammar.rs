@@ -15,7 +15,9 @@ pub const SHARED_PREFIXES: [&str; 5] = ["verdict", "app", "host", "port", "count
 pub const HISTORY_PREFIXES: [&str; 3] = ["answered", "proto", "rule"];
 
 /// One whitespace-separated token of a query, with where it sits in the text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` shows the shape, never the text: a token can be a path or a host.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Token {
     /// The token with its quote characters removed.
     pub text: String,
@@ -30,8 +32,23 @@ pub struct Token {
     pub unterminated: bool,
 }
 
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Token")
+            .field("len", &self.text.len())
+            .field("phrase", &self.phrase)
+            .field("unterminated", &self.unterminated)
+            .finish()
+    }
+}
+
 /// Split `query` on whitespace, keeping a double-quoted phrase together with
 /// its quotes stripped. An unterminated quote takes the rest of the string.
+///
+/// Known limitation: there is no escape for a literal `"` inside a value, so a
+/// value holding one (a rule named `a"b`) cannot be searched exactly; it fails
+/// closed (a blocking unclosed-quote chip, or `"a""b"` reads as `ab`).
+///
 /// The spans let the chips (`chips.rs`) cut one token out of the original
 /// text without rewriting the rest.
 pub fn tokenize(query: &str) -> Vec<Token> {
