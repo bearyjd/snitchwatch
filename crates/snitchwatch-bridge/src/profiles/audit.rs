@@ -321,6 +321,11 @@ impl Ring {
         self.records.drain(..excess);
     }
 
+    /// Keeps only the records `keep` accepts.
+    pub fn retain(&mut self, keep: impl FnMut(&Record) -> bool) {
+        self.records.retain(keep);
+    }
+
     /// Blanks `network` on every record.
     pub fn strip_network_all(&mut self) {
         for record in &mut self.records {
@@ -453,6 +458,12 @@ impl AuditStore {
 
     pub fn persistent(&self) -> bool {
         self.persistent
+    }
+
+    /// The file could not be read at load and has not been replaced since,
+    /// so plain saves write nothing.
+    pub fn read_blocked(&self) -> bool {
+        self.read_blocked
     }
 
     pub fn reason(&self) -> Option<&'static str> {
