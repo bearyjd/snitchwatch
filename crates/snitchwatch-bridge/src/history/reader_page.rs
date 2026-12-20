@@ -120,8 +120,22 @@ impl Loaded {
     }
 
     /// Window low edge when `n` events are kept.
+    ///
+    /// A filtered or ranged page's window is the span the scan covered, which
+    /// the events kept do not say (there may be none): it reaches down to the
+    /// range's start when that was reached, else to the frontier. A page cut
+    /// short of its events ends at its last kept one, as any page does.
     fn lo_for(&self, n: usize) -> i64 {
         let end_of_history = n == self.events.len() && !self.more;
+        if let (true, Some(scan)) = (n == self.events.len(), &self.scan) {
+            if !self.more {
+                if let Some(from) = scan.range_from_ms {
+                    return from.min(self.hi_ms);
+                }
+            } else {
+                return scan.frontier.map_or(self.hi_ms, |(ts, _)| ts.min(self.hi_ms));
+            }
+        }
         if end_of_history {
             let oldest = [self.floor_ms, self.ledger_start_ms]
                 .into_iter()
@@ -397,7 +411,7 @@ pub(super) fn assemble(
         .or(loaded.partial);
     let more = loaded.more || shrunk;
     let end = match &loaded.scan {
-        Some(scan) if !more && scan.range_reached => End::RangeStart,
+        Some(scan) if !more && scan.range_from_ms.is_some() => End::RangeStart,
         _ => end_state(more, evicted),
     };
     let next_cursor = more
