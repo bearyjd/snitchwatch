@@ -300,7 +300,13 @@ same code. Each stage is a pure function, and stages run in order.
      carry a **command string** and not an argv, and that string goes through
      the shell-string rule below: `su -c STRING` and `runuser -c STRING`, `ssh
      HOST STRING…` (every word after the host, joined, and also as an argv),
-     and `env -S STRING` (which splits its string itself).
+     and `env -S STRING` (which splits its string itself: white space and `\_` end a word, quotes group, and `;` `&` `|` `<` `>` are ordinary characters, so C06-1b reads it with that grammar **and** as a shell string, and the trailing argv words are literal arguments). C06-1b: one word after
+     the `ssh` host is a command string; two or more are processed **joined by
+     spaces** as one command string (the range from the first to the last word,
+     a `\n` between argv elements read as a space), and they are also words of
+     the outer argv, so the table rows and the every-row fallback see them as
+     such. They are not processed one by one: a lone `-p22` would look like an
+     unidentified program (review round 6 of PR #498).
    - *The table applies wherever the program appears, from each place.* The
      stage 6 rows apply from **every word whose basename is in the table**,
      wherever it sits, not only when the wrapper list identified it, and each
@@ -312,7 +318,11 @@ same code. Each stage is a pure function, and stages run in order.
      `nsenter`, `strace`, `watch`, `distrobox-enter`, `podman exec`) still
      reaches the row. If **no** word is in the table and the program cannot be
      identified, apply **every** row of the stage 6 table to every word
-     (over-redaction rather than a miss).
+     (over-redaction rather than a miss). *Identified* (C06-1b): after the
+     wrappers, their options and `NAME=value` words, a program word is left and it
+     does not start with `-`; the fallback starts at that point, so a wrapper's own
+     option values (`ssh -p 22 host`) are never touched. A wrapper cap hit starts
+     it at the over-deep wrapper.
    - *Leftover elements with whitespace.* Any other argv element that still
      contains whitespace (`watch 'curl -u me:S3cret x'`, `script -c 'mysql
      -pS3cret'`, whose `-c` takes a command string that no wrapper row names)
@@ -336,6 +346,33 @@ same code. Each stage is a pure function, and stages run in order.
      to the whole argv: the string that would have been entered is scanned as
      free text (stages 4, 5, 6 every row, 7, 8 and 9) and is not parsed any
      deeper, and the surrounding levels carry on as normal.
+   - *Uncertainty fails closed (C06-1b, review round 11 of PR #498).* The
+     walk above models a fixed set of shapes, and per-shape patching did not
+     converge (six rounds each found a new leaking shell shape). When it meets
+     anything it cannot model with certainty it does not guess: from the first
+     such place **to the end of the argv** (all the text after `argv[0]`) the
+     text is read as free text with **every row** of stage 6, over the quote-aware
+     words, the plain whitespace words and the words with the command
+     separators cut out, in **one pass** however many triggers fired, and with
+     short-option clusters read as if no letter took a value. This overrides
+     "never the every-row fallback" of the leftover rule **only when a trigger
+     fires**. Triggers: a command or process substitution (`$(`, `<(`, `>(`), a
+     backtick, `${`, a here-doc (`<<`); an element with a quote that is never
+     closed; `eval`; a variable used as a word (`$m -p…`); a program glued to a
+     short option (`-esshpass`) or a shell or wrapper starting the value of an
+     option (`--command=bash -c …`); an element holding several words after a
+     table program (`env -S mysql '-uroot -pS3cret'`); a short-option cluster in
+     which a value option comes before the flag letter (`-oumask`, `-dp`); and
+     the existing cases (a wrapper or shell nesting cap, no program that can be
+     identified). Stages 4, 5, 7, 8 and 9 already hide the token after a
+     credential-looking flag, header or assignment and any high-entropy token in
+     every argument, so an unknown program loses nothing it did not already
+     lose. The every-row scan can over-redact (a port after `-p`, the value
+     after `-a`) and still depends on recognized credential patterns. If a
+     recognized shell command string, including a remote SSH command, contains
+     substitution, parameter expansion or here-document syntax, redact the
+     whole command range even when its values have no recognized labels.
+     Arguments outside that range still go through the usual scan.
    - *Shell strings.* The rule applies **wherever a word's basename is `sh`,
      `bash`, `dash`, `zsh`, `ksh` or `fish`**, not only for the program the
      wrapper list identified (`firejail bash -c '…'`, `podman exec c sh -c
@@ -343,8 +380,11 @@ same code. Each stage is a pure function, and stages run in order.
      shell's options **fully**, starting at the word after it: a short-option
      cluster (`-lc`, `-ec`, `-xc`, `-ic`, and the `+` forms) may contain `c`;
      `-o`, `-O`, `+o`, `+O`, `--rcfile` and `--init-file` consume the **next
-     word** as their value; `--` ends the options; any other option takes no
-     value. **`-c` takes no argument of its own**, so the command string is the
+     word** as their value, and so does a **cluster that ends in `o` or `O`**
+     (`bash -eo pipefail -c STRING`); `--` ends the options; any other option
+     takes no value. **`-c` takes no argument of its own** (**`fish -c` does**:
+     for `fish` the word after `-c`, even one that looks like an option, is the
+     command string), so for the other shells the command string is the
      **first operand** after the options (`bash -c -e 'echo ok'`, `bash -c --
      '…'`, `sh -c -e '…'` all give `echo ok` or `…`, and `bash -o pipefail -c
      STRING` gives STRING). Later operands are `$0` and the positional
@@ -376,7 +416,7 @@ same code. Each stage is a pure function, and stages run in order.
 
    | Program | Flags |
    |---|---|
-   | `mysql`, `mariadb`, `mysqldump`, `mysqladmin` | attached `-p<pw>` (a separated `-p` is a prompt, not a password) |
+   | `mysql`, `mariadb`, `mysqldump`, `mysqladmin`, and the rest of the client family: `mariadb-dump`, `mariadb-admin`, `mysqlimport`, `mariadb-import`, `mysqlcheck`, `mariadb-check`, `mysqlshow`, `mariadb-show`, `mysqlsh`, `mysqlbinlog`, `mariadb-binlog`, `mysqlslap`, `mariadb-slap` (C06-1b round 9) | attached `-p<pw>`, also at the end of a short cluster (`-vp<pw>`, `-sNp<pw>`); a separated `-p` is a prompt, not a password. A cluster ends only at a letter that takes a value in **every** program of the family (`u h P S`): `-r`, `-w`, `-T` and `-e` take none in some of them (`mysql -rp<pw>`) |
    | `sshpass` | `-p <pw>` and attached `-p<pw>` |
    | `redis-cli` | `-a <pw>` |
    | `ldapsearch`, `ldapmodify`, `ldapadd`, `ldapdelete`, `ldapwhoami`, `ldappasswd` | `-w <pw>` and attached `-w<pw>` |
@@ -389,6 +429,14 @@ same code. Each stage is a pure function, and stages run in order.
 
    Generic `-p` is **not** redacted: it is a port for `ssh`, `scp`, `nc` and
    others.
+
+   The getopt programs (`sshpass`, `redis-cli`, `ldap*`, `smbclient` and its
+   family, `curl`) also read a **short-option cluster**: `-xwSECRET`, `-vpSECRET`,
+   `-sSu me:pw`, `-sume:pw`. The cluster is walked up to the first flag of the
+   row; an option that takes a value before it ends the cluster (`curl -oumask`
+   is an output file). When two rows share a flag (`strace -o /tmp/curl
+   smbclient -U a%pw`) both apply and the hidden spans are merged. (Review
+   round 6 of PR #498.)
 7. **Assignments and option lists.** Redact the value when the name is
    sensitive, for:
    - `NAME=value` words (from `env`, `sudo` or shell wrappers);
@@ -412,6 +460,11 @@ same code. Each stage is a pure function, and stages run in order.
      values of sensitive names, whether the value is a string, a number, a bare
      token, or a whole array or object (matched with an integer depth counter,
      never past the end of the line). Amended in the PR #493 review.
+   - **Across argv words (issue #485).** An argv element that ends in a sensitive
+     header name and a colon (`echo Authorization: Bearer tok` is the elements
+     `Authorization:`, `Bearer`, `tok`) hides the following words of the same
+     command, to its end or the next separator word. A header with its value in
+     the same element still ends at the element.
    - **Auth scheme words.** When the hidden value of an assignment, a spaced
      assignment or a separated flag is only an auth scheme word (`Bearer`,
      `Basic`, `Digest`, `Token`, `Negotiate`, `NTLM`, `AWS4-HMAC-SHA256`,
@@ -539,7 +592,7 @@ on `_`, `-`, `.` and camelCase boundaries (`awsSecretAccessKey` gives `aws`,
 **Output.** Each argument becomes a string with `[redacted]` markers.
 `redactions` counts the replacements, and `rulesVersion` names the rule set
 (`"redact-v1"`). The pipeline **fails closed**: if a stage returns an error,
-the field is omitted and `withheld` gains `"redactionFailed"`. The pipeline
+the field is omitted and `withheld` gains `"args:redactionFailed"`. The pipeline
 never panics on any input (fuzz test). Its cost is linear in the bounded input:
 literal matching and simple scanners, with no backtracking regex.
 
@@ -858,8 +911,9 @@ Other outcomes carry no `details`:
 | PR | Scope | Files | Conflict hotspots |
 |---|---|---|---|
 | C06-1a / C06-1b | **Split in two (issue #485).** **1a**: `redact_text`, the leaf rules (stages 1, 2 step 1, 4, 5, 7, 8, 9, 10), the quote-aware splitter with the M2 union, the output types and the `DepthBudget` type (M3), plan `2026-12-19-c06-1a-redactor-core.md`. **1b**: `redact_argv`, the stage 3 splitter that consumes `DepthBudget`, the stage 6 table and the argv corpus. The row below is the combined scope |
+| C06-1c | The canary property test and the fuzz/robustness test (test plan items 2 and 3), moved out of 1b because that PR was far over 1200 lines | new `crates/snitchwatch-bridge/src/redact/argv_robust_tests.rs` | none |
 | C06-1 | Redactor only: pure module with **two entry points**, `redact_argv(argv, owner_home)` and `redact_text(line, owner_home)` (O04 uses the second; `owner_home: Option<&str>` is a parameter), corpus with the shape, separator, `redact_text` and known-miss tables, property and fuzz tests. No wiring | new `crates/snitchwatch-bridge/src/redact.rs`, `redact_tests.rs`; `lib.rs` (one `pub mod`) | `lib.rs` module list (trivial) |
-| C06-2 | Intake, store, setting file, wire, capability, protocol tests | `translator/connection.rs`; `grpc_server.rs` (around `:370`, `:463`); `cache/connections.rs` (eviction hook); new `process_details/{mod,store,settings}.rs`; **`cache/rules_sync.rs` (`:349-392`: the non-awaiting home lookup, sharing the batch loop with `learn_account_names`)**; new `ws_messages/process_details_wire.rs`; `ws_messages.rs` (client/server enums, decode routing, fixed-string `Debug` arms at `:807-866`); `ws_server.rs` (uid stamping in `stamp_sender`, reply stamping in `stamp_reply`); **`accounts.rs` (the cached home directory and the `AccountLookup` type change, `:21`, `:70-74`, `:149`, `:255`) with its callers and fakes: `grpc_server.rs:130,197`, `bridge-cli/src/running.rs:105`, `bridge-cli/src/lib.rs:203,284`, `curated/manager_resolver.rs:143`, and the test fakes in `accounts/tests.rs`, `cache/rules_accounts_tests.rs`, `grpc_server/tests/daemon_redial.rs`, `grpc_server/tests/rules_snapshot.rs`, `curated/manager_resolver_tests.rs`**; `crates/snitchwatch-bridge-cli/src/lib.rs` (route the new messages in the `try_route` chain); `bridge_capabilities.rs` and its pinned list test (`:125-145`); new `tests/bridge_protocol_test/process_details.rs` | `ws_messages.rs` enums and `bridge_capabilities.rs` are touched by P07, H03 and O04 too. Land them one after another and rebase. `grpc_server.rs` is shared with any history capture work |
+| C06-2 (depends on C06-1c: the redactor's property and fuzz tests must land first) | Intake, store, setting file, wire, capability, protocol tests | `translator/connection.rs`; `grpc_server.rs` (around `:370`, `:463`); `cache/connections.rs` (eviction hook); new `process_details/{mod,store,settings}.rs`; **`cache/rules_sync.rs` (`:349-392`: the non-awaiting home lookup, sharing the batch loop with `learn_account_names`)**; new `ws_messages/process_details_wire.rs`; `ws_messages.rs` (client/server enums, decode routing, fixed-string `Debug` arms at `:807-866`); `ws_server.rs` (uid stamping in `stamp_sender`, reply stamping in `stamp_reply`); **`accounts.rs` (the cached home directory and the `AccountLookup` type change, `:21`, `:70-74`, `:149`, `:255`) with its callers and fakes: `grpc_server.rs:130,197`, `bridge-cli/src/running.rs:105`, `bridge-cli/src/lib.rs:203,284`, `curated/manager_resolver.rs:143`, and the test fakes in `accounts/tests.rs`, `cache/rules_accounts_tests.rs`, `grpc_server/tests/daemon_redial.rs`, `grpc_server/tests/rules_snapshot.rs`, `curated/manager_resolver_tests.rs`**; `crates/snitchwatch-bridge-cli/src/lib.rs` (route the new messages in the `try_route` chain); `bridge_capabilities.rs` and its pinned list test (`:125-145`); new `tests/bridge_protocol_test/process_details.rs` | `ws_messages.rs` enums and `bridge_capabilities.rs` are touched by P07, H03 and O04 too. Land them one after another and rebase. `grpc_server.rs` is shared with any history capture work |
 | C06-3 | GUI: inspector section, settings switch, consent sheet, demo data | `qml/InspectorPanel.qml`; new `qml/ProcessDetailsSection.qml`; `src/bridge_dispatch*`; a small controller; settings page QML; `src/demo.rs` | `InspectorPanel.qml` (recent C04/D01 work); `bridge_dispatch` |
 
 Each PR gets the repo's adversarial review on its exact head. C06-1 and C06-2
@@ -875,7 +929,7 @@ touch input handling and secrets, so they also get the Codex second review
 | OD3 | Forward the cwd at all | **Yes, owner-scoped, the owner's home shortened to `~`** (from the cached home directory; generic `/home/[user]` until it is cached). It answers "which project ran this?" |
 | OD4 | Entropy heuristic | **On**, at 24 or more characters and 4.0 bits/char, **plus a fixed rule for hex runs of 32 or more characters** (hex cannot exceed 4.0 bits/char). It hides some hashes and ids, which is accepted for a security tool |
 | OD5 | Retention bounds | **512 entries / 2 MiB / 15 minutes**, memory only |
-| OD6 | Per-program short-flag table and wrapper list | **Yes, small and fixed** (the stage 6 table, the stage 3 wrapper list and the rule that stage 6 applies from the first listed program wherever it appears). No user-editable rules in v1 |
+| OD6 | Per-program short-flag table and wrapper list | **Yes, small and fixed** (the stage 6 table, the stage 3 wrapper list and the rule that stage 6 applies from **every** word whose basename is in the table, wherever it sits, each occurrence with its own row; amended in C06-1b, the text said "the first listed program", which contradicted stage 3). No user-editable rules in v1 |
 | OD7 | Who may toggle the setting | **Any authenticated session.** Every detail is owner-scoped, so enabling it shows nobody else's data. It does mean one user's choice makes the bridge hold everyone's redacted details in memory. The consent text says so, and the setting records the accepting uid (`acceptedByUid`), shown to other users' GUIs. Alternative: only the bridge admin (a new privilege model, not recommended) |
 | OD8 | Root-owned processes | **No exception.** Shown only to a session whose peer uid is `Some(0)`, so effectively never in the GUI. Their chain is withheld too (OD2) |
 | OD9 | Shared redactor for O04 | **Yes.** `snitchwatch_bridge::redact` is the single pipeline, with `redact_argv` for argv and `redact_text` for free text. O04 adds no second scrubber |

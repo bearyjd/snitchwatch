@@ -156,6 +156,7 @@ fn a_feed_with_only_comments_or_a_footer_is_a_valid_empty_list() {
         &b"# only comments\n"[..],
         b"# Feodo\r\n; none today\r\n",
         b"# x\n\n",
+        b";",
     ] {
         assert_eq!(parse(IpText, body), Ok(vec![]), "{body:?}");
     }
@@ -276,7 +277,9 @@ proptest! {
     fn arbitrary_bytes_never_panic(body in proptest::collection::vec(any::<u8>(), 0..2048)) {
         for format in [IpText, DropNdjson] {
             if let Ok(entries) = parse(format, &body) {
-                prop_assert!(!entries.is_empty() && entries.len() <= MAX_ENTRIES_PER_FEED);
+                // A body of comments or a footer only (`;`) is a valid empty
+                // list (`a_feed_with_only_comments_or_a_footer_is_a_valid_empty_list`).
+                prop_assert!(entries.len() <= MAX_ENTRIES_PER_FEED);
                 for e in entries {
                     let max = if e.addr.is_ipv4() { 32 } else { 128 };
                     prop_assert!(e.prefix <= max);
