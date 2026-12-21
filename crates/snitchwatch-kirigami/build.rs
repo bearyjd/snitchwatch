@@ -102,6 +102,7 @@ fn main() {
                 "qml/RulesPage.qml",
                 "qml/RulesInspectorSheet.qml",
                 "qml/RulesInsightsText.qml",
+                "qml/RuleHealthSheet.qml",
                 "qml/RuleOverlapNote.qml",
                 "qml/RulesEmptyPlaceholder.qml",
                 "qml/RuleSimulatorSheet.qml",

@@ -13,6 +13,12 @@
 
 const PAGES: &[(&str, &str, &[&str], usize)] = &[
     (
+        "RuleHealthSheet.qml",
+        include_str!("../qml/RuleHealthSheet.qml"),
+        &["modelData", "wording.hits"],
+        6,
+    ),
+    (
         "ChangesPage.qml",
         include_str!("../qml/ChangesPage.qml"),
         &[

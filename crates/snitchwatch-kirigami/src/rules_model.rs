@@ -202,6 +202,11 @@ pub mod qobject {
         #[qinvokable]
         fn analyze(self: Pin<&mut RulesModel>);
 
+        /// Current, read-only Rule Health findings.
+        #[qinvokable]
+        #[cxx_name = "healthJson"]
+        fn health_json(self: &RulesModel) -> QString;
+
         /// Rule-match simulator (Little-Snitch-parity "Simulate" panel on
         /// `RulesPage.qml`): evaluate a candidate connection against the
         /// currently cached rules the way opensnitchd v1.8.0 does (see
@@ -677,6 +682,20 @@ impl qobject::RulesModel {
             roles.append(role);
         }
         self.as_mut().data_changed(&first, &last, &roles);
+    }
+
+    fn health_json(&self) -> QString {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        let rules = if self.listed { self.store.rules() } else { &[] };
+        QString::from(&crate::rules::insights::health::health_json(
+            rules,
+            &self.hits,
+            &self.analysis,
+            now_ms,
+        ))
     }
 
     fn analyze(mut self: Pin<&mut Self>) {

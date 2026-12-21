@@ -189,6 +189,27 @@ you when an app was installed, whether it was updated or why its behavior
 changed. Read the coverage warnings before drawing conclusions. The comparison
 runs locally, writes no additional history and needs no external lookup.
 
+### Rule Health Inspector
+
+In a desktop build from main, open **Rules → Analyze rules**. Filter the
+findings and open a named rule to inspect its conditions. The inspector
+only reads the rule list and existing hit counts. It never changes a rule.
+
+For example, an earlier deny rule may cover every connection matched by
+a later allow rule. The inspector shows the opposing actions and names
+both rules. A third rule might still decide a particular connection.
+Use **Simulate** to check an example before editing your policy.
+
+The inspector also groups duplicate rules, broad allows that take precedence
+over narrower rules, and other shadowed rules. Possible matches rely on
+regular expressions that the daemon may interpret differently. Analysis
+covers at most 2,000 enabled rules and only conditions it can compare.
+
+An **Unused** finding requires zero counted hits and at least 14 days
+of eligible, persistent counting. A recent gap or an unknown creation time
+can prevent this finding. A rarely needed rule may still be important.
+Run the analysis again after the rule list changes.
+
 ### Autostart
 
 Snitchwatch can launch at login automatically. Toggle from

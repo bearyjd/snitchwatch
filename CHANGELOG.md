@@ -13,6 +13,13 @@ with a separate Kirigami GUI build.
 [Changes through the Tower pin](https://github.com/bearyjd/snitchwatch/compare/r16.2...468425c1) ·
 [Tower pin](https://github.com/bearyjd/bazzite-tower/commit/7e81ad4e1f9e40b2e50fcd4bc78dcaa0d9388a34)
 
+### Rule Health Inspector
+
+- **Rules → Analyze rules** opens a filterable review of duplicate, broad,
+  shadowed and unused rules. Conflicts identify opposing actions in a
+  shadowing pair. Open either rule to compare its conditions. The inspector
+  discards outdated findings when the rules change.
+
 ### What’s Changed
 
 - Compare 24 hours, 7 days or 30 days of opt-in history with the previous

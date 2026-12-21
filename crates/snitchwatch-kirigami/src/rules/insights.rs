@@ -14,6 +14,7 @@
 //! about them, says that a rule was or will be removed or changed.
 
 pub mod atoms;
+pub(crate) mod health;
 pub mod hit_badge;
 pub mod overlap;
 pub mod row;

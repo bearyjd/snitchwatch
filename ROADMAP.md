@@ -96,6 +96,13 @@ run the same desktop release.
   refresh interval, and a download from the real hosts. Check the installed
   bridge's capability before enabling the feature.
 
+## Rule review
+
+- The [Rule Health Inspector](README.md#rule-health-inspector) in main groups
+  opposing actions, duplicates, broad allows, shadowed rules and unused rules.
+  Open a finding to inspect the rules involved. This desktop feature does
+  not require recording connection history.
+
 ## Profiles and diagnostics
 
 - **Recent changes** shows a paged profile audit through `profileAuditV1`. It
@@ -160,7 +167,7 @@ describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/sni
   observations without reconstructing the investigation.
 - **Activity digest.** Summarize notable connection and policy changes over
   a chosen period.
-- **Policy health and rollback.** Review orphaned, duplicate and broad rules
+- **Orphaned rules and rollback.** Identify rules for removed applications
   and preview what restoring a known configuration would change.
 - **Gaming mode.** Reduce interruptions for a play session and show when
   normal prompt handling resumes.
