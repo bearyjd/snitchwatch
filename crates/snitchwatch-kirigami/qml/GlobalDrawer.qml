@@ -134,6 +134,11 @@ Kirigami.GlobalDrawer {
             onTriggered: drawer.openPage("history")
         },
         Kirigami.Action {
+            text: "What's Changed"
+            icon.name: "view-refresh"
+            onTriggered: drawer.openPage("changes")
+        },
+        Kirigami.Action {
             text: "Threat Feeds"
             icon.name: "security-medium"
             onTriggered: drawer.openPage("threatFeeds")

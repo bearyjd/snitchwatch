@@ -110,6 +110,7 @@ fn main() {
                 "qml/ProfilesPage.qml",
                 "qml/ProfileAuditSection.qml",
                 "qml/HistoryPage.qml",
+                "qml/ChangesPage.qml",
                 "qml/HistoryRuleEvidence.qml",
                 "qml/HistorySearchBar.qml",
                 "qml/HistoryRangeBar.qml",
@@ -183,6 +184,7 @@ fn main() {
     .file("src/scanner_controller.rs")
     .file("src/firewall_controller.rs")
     .file("src/history_controller.rs")
+    .file("src/changes_controller.rs")
     .file("src/process_details_controller.rs")
     .file("src/threat_feeds_controller.rs")
     .file("src/learning_review_controller.rs")
