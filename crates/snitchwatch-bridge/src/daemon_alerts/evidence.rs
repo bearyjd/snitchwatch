@@ -25,28 +25,55 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
-    pub(super) fn accept(&mut self, source: Option<Instance>, alert: &StoredAlert) -> bool {
-        if let Some(id) = source {
-            if self.active != Some(id) {
+    pub(super) fn accept(
+        &mut self,
+        source: Option<Instance>,
+        stream_owner: Option<Instance>,
+        alert: &StoredAlert,
+    ) -> bool {
+        match source {
+            Some(id) if self.active != Some(id) || stream_owner != Some(id) => {
                 self.park(id, alert.clone());
                 return false;
             }
+            None if self.active.is_some() || stream_owner.is_some() => return false,
+            _ => {}
         }
         self.fallback_source = source;
         true
     }
 
     fn park(&mut self, id: Instance, alert: StoredAlert) {
-        // Bound out-of-order startup reports and disconnect/reconnect races.
-        self.pending.retain(|(key, _)| *key != id);
+        // A newer report may already be parked while stream selection catches up.
+        if let Some(pos) = self.pending.iter().position(|(key, _)| *key == id) {
+            if self.pending[pos].1.recorded_at >= alert.recorded_at {
+                return;
+            }
+            self.pending.remove(pos);
+        }
         if self.pending.len() >= 4 {
             self.pending.pop_front();
         }
         self.pending.push_back((id, alert));
     }
 
+    fn hide_fallback(
+        &mut self,
+        topics: &mut std::collections::HashMap<GenericTopic, StoredAlert>,
+    ) -> bool {
+        let source = self.fallback_source.take();
+        let Some(alert) = topics.remove(&GenericTopic::MonitorFallback) else {
+            return false;
+        };
+        if let Some(id) = source {
+            self.park(id, alert);
+        }
+        true
+    }
+
     pub(super) fn clear_pending(&mut self) {
         self.pending.clear();
+        self.fallback_source = None;
     }
 
     pub(super) fn outage(
@@ -59,17 +86,10 @@ impl Evidence {
         }
         self.active = None;
         self.lists = None;
-        let key = GenericTopic::MonitorFallback;
-        if topics
-            .get(&key)
-            .is_some_and(|a| a.recorded_at <= sampled_at)
-        {
-            if let (Some(id), Some(alert)) = (self.fallback_source, topics.remove(&key)) {
-                self.park(id, alert);
-            }
-            return true;
-        }
-        false
+        topics
+            .get(&GenericTopic::MonitorFallback)
+            .is_some_and(|alert| alert.recorded_at <= sampled_at)
+            && self.hide_fallback(topics)
     }
 
     fn failures(&self) -> Option<ListFailures> {
@@ -94,22 +114,29 @@ impl DaemonAlertStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let key = GenericTopic::MonitorFallback;
-        if let Some(pos) = state.pending.iter().position(|(id, _)| Some(*id) == source) {
-            if let Some((_, alert)) = state.pending.remove(pos) {
-                state.fallback_source = source;
-                topics.insert(key, alert);
-                return true;
-            }
+        let incoming = state
+            .pending
+            .iter()
+            .position(|(id, _)| Some(*id) == source)
+            .and_then(|pos| state.pending.remove(pos));
+        if topics.get(&key).is_some_and(|alert| {
+            source != state.fallback_source
+                || (source.is_none()
+                    && now.saturating_duration_since(alert.recorded_at) > FALLBACK_SUBSCRIBE_GRACE)
+        }) {
+            // Tagged daemons can have overlapping streams. If the current
+            // stream is replaced, its process may own the stream again.
+            changed |= state.hide_fallback(&mut topics);
         }
-        if topics
-            .get(&key)
-            .is_some_and(|alert| match (source, state.fallback_source) {
-                (Some(new), Some(old)) => old != new,
-                _ => now.saturating_duration_since(alert.recorded_at) > FALLBACK_SUBSCRIBE_GRACE,
-            })
-        {
-            topics.remove(&key);
-            changed = true;
+        if let Some((id, alert)) = incoming {
+            if topics
+                .get(&key)
+                .is_none_or(|visible| visible.recorded_at < alert.recorded_at)
+            {
+                state.fallback_source = Some(id);
+                topics.insert(key, alert);
+                changed = true;
+            }
         }
         changed
     }
@@ -143,7 +170,7 @@ impl DaemonAlertStore {
             return self.subscribed(id, now);
         }
         let mut state = self.evidence.lock().unwrap_or_else(|e| e.into_inner());
-        if state.active.is_none() {
+        if state.active.is_none() && state.fallback_source.is_none() {
             return false;
         }
         let had_failure = state.failures().is_some();
