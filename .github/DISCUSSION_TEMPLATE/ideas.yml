@@ -1,0 +1,29 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **What would make Snitchwatch more useful to you?**
+
+        [Check the roadmap](https://github.com/bearyjd/snitchwatch/blob/main/ROADMAP.md) and [browse existing ideas](https://github.com/bearyjd/snitchwatch/discussions/categories/ideas) first. If someone has already suggested your idea, upvote it and add your example there.
+
+        This discussion is public. Use fictional names and destinations. Leave out connection logs, screenshots of real traffic, account names and support bundles.
+  - type: textarea
+    id: situation
+    attributes:
+      label: What were you trying to do?
+      description: Describe one situation and what made it hard.
+      placeholder: I was reviewing connections after updating an app and couldn't tell which destinations were new.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would help you decide what to do next?
+      placeholder: Let me compare this week's destinations with last week's and see where history has gaps.
+    validations:
+      required: true
+  - type: textarea
+    id: limits
+    attributes:
+      label: What should stay under your control?
+      description: For example, what information should be optional or what actions should need confirmation?

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Snitchwatch is an open-source desktop interface for OpenSnitch. See outbound Linux connections and decide what your apps can reach.">
+  <meta name="theme-color" content="#f3f2ed">
+  <title>Snitchwatch — See what your Linux apps connect to</title>
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Snitchwatch — See what your Linux apps connect to">
+  <meta property="og:description" content="Watch outbound connections and manage OpenSnitch rules from your Linux desktop.">
+  <meta property="og:url" content="https://bearyjd.github.io/snitchwatch/">
+  <meta property="og:image" content="https://bearyjd.github.io/snitchwatch/media/connections.png">
+  <meta property="og:image:alt" content="Outbound connections shown in the Snitchwatch desktop app">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="./eye.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="header shell">
+    <a class="wordmark" href="./" aria-label="Snitchwatch home"><img src="./eye.svg" width="34" height="34" alt="">Snitchwatch</a>
+    <nav aria-label="Main navigation">
+      <a href="#tour">Tour</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="#install">Install</a>
+    </nav>
+    <a class="github" href="https://github.com/bearyjd/snitchwatch">GitHub <span aria-hidden="true">↗</span></a>
+  </header>
+
+  <main id="main">
+    <section class="hero shell" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="label"><span class="signal"></span> Open-source Linux firewall GUI · Pre-alpha</p>
+        <h1 id="hero-title"><span>See what</span> <span>your Linux apps</span> <em>connect to.</em></h1>
+        <p class="intro">Snitchwatch puts outbound connections, allow and deny prompts, and OpenSnitch rules in one desktop app.</p>
+        <div class="actions">
+          <a class="button primary" href="#install">Get Snitchwatch <span aria-hidden="true">↗</span></a>
+          <a class="button outline" href="#tour">Watch the tour <span aria-hidden="true">↓</span></a>
+        </div>
+        <a class="release-line" href="https://github.com/bearyjd/snitchwatch/releases/tag/r16.2">r16.2 stable GUI release <span aria-hidden="true">↗</span></a>
+      </div>
+      <figure class="hero-figure">
+        <div class="desktop">
+          <div class="window-bar"><span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>SNITCHWATCH / CONNECTIONS</span></div>
+          <a href="#gallery" aria-label="Explore the desktop screenshots">
+            <img src="./media/connections.png" width="1120" height="820" fetchpriority="high" alt="The Snitchwatch desktop app with app names, destinations, and actions in the Connections table.">
+          </a>
+        </div>
+        <figcaption><span>Connections view</span><span>DESKTOP DEMO · DEVELOPMENT BUILD</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="benefits shell" aria-label="What you can do">
+      <article><span aria-hidden="true">◎</span><h2>Read your traffic</h2><p>See which process opened a connection and where it went. Group activity by application or destination.</p></article>
+      <article><span aria-hidden="true">↳</span><h2>Answer with context</h2><p>Allow or deny a connection from a prompt, then revisit the rules that shape future traffic.</p></article>
+      <article><span aria-hidden="true">◫</span><h2>Keep evidence local</h2><p>Opt in to connection history on a compatible bridge, then search stored events and inspect their recorded rule evidence.</p></article>
+    </section>
+
+    <section id="tour" class="tour">
+      <div class="shell">
+        <div class="section-heading"><div><p class="label">Desktop tour</p><h2>Follow a connection.</h2></div><p>Explore the Connections, Rules, and Blocklists views with demo data from a development build.</p></div>
+        <div class="tour-grid">
+          <div class="video">
+            <video controls playsinline preload="none" poster="./media/connections.png" aria-label="Snitchwatch desktop walkthrough">
+              <source src="./media/tour.mp4" type="video/mp4">
+              <a href="./media/tour.mp4">Download the walkthrough</a>
+            </video>
+            <p><a href="./media/tour.txt">Read the walkthrough transcript <span aria-hidden="true">↗</span></a><a href="./media/tour.mp4" download>Download video <span aria-hidden="true">↓</span></a></p>
+          </div>
+          <div id="gallery" class="gallery">
+            <div class="gallery-controls" data-gallery-controls hidden role="group" aria-label="Choose screenshot">
+              <button type="button" aria-pressed="true" aria-controls="shot-connections">Connections</button>
+              <button type="button" aria-pressed="false" aria-controls="shot-rules">Rules</button>
+              <button type="button" aria-pressed="false" aria-controls="shot-blocklists">Blocklists</button>
+            </div>
+            <figure id="shot-connections" data-shot><a href="./media/connections.png"><img src="./media/connections.png" width="1120" height="820" loading="lazy" alt="Connections table showing applications, hosts, and verdicts."></a><figcaption>See which apps are making connections and where they go.</figcaption></figure>
+            <figure id="shot-rules" data-shot><a href="./media/rules.png"><img src="./media/rules.png" width="1120" height="410" loading="lazy" alt="Rules page listing five allow or deny rules with destination host or executable criteria."></a><figcaption>Review the rules behind firewall decisions.</figcaption></figure>
+            <figure id="shot-blocklists" data-shot><a href="./media/blocklists.png"><img src="./media/blocklists.png" width="1120" height="410" loading="lazy" alt="Blocklists view listing subscriptions and their status."></a><figcaption>Manage subscriptions and inspect reported load warnings.</figcaption></figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="architecture shell" aria-labelledby="architecture-title">
+      <div><p class="label">Architecture &amp; privacy</p><h2 id="architecture-title">The desktop and the firewall.</h2><p>The system Flatpak has no network permission. It talks to the host bridge over a Unix socket. OpenSnitch observes traffic and enforces rules on the host.</p><p>Connection history is opt-in and stored on the host. On the development branch, public IPv4 research previews the URL before you choose whether to open it in your browser.</p><a class="text-link" href="https://github.com/bearyjd/snitchwatch#privacy">Read the privacy notes <span aria-hidden="true">↗</span></a></div>
+      <ol class="stack" aria-label="Components from desktop to host">
+        <li><span>DESKTOP</span><strong>Snitchwatch Flatpak</strong><small>Connections, prompts, and rules</small></li>
+        <li><span>HOST SERVICE</span><strong>Snitchwatch bridge</strong><small>Local sockets and authorized routing</small></li>
+        <li><span>FIREWALL</span><strong>OpenSnitch daemon</strong><small>Traffic decisions and enforcement</small></li>
+      </ol>
+    </section>
+
+    <section id="roadmap" class="roadmap shell" aria-labelledby="roadmap-title">
+      <div class="section-heading"><div><p class="label">Release status</p><h2 id="roadmap-title">What’s available.</h2></div><p>The Flatpak, the Tower bridge pin, and main follow separate release timelines.</p></div>
+      <div class="filters" data-filters hidden role="group" aria-label="Filter roadmap by status">
+        <button type="button" aria-pressed="true" data-filter="all">All</button>
+        <button type="button" aria-pressed="false" data-filter="released">Released</button>
+        <button type="button" aria-pressed="false" data-filter="candidate">Candidate</button>
+        <button type="button" aria-pressed="false" data-filter="main">Main</button>
+        <button type="button" aria-pressed="false" data-filter="proposal">Proposals</button>
+      </div>
+      <p class="visually-hidden" role="status" data-filter-result></p>
+      <ul class="roadmap-list">
+        <li data-status="released"><span class="status released">Released</span><h3>r16.2 desktop Flatpak</h3><p>See outbound app activity, answer prompts, and manage rules with a compatible host bridge and daemon.</p><a href="https://github.com/bearyjd/snitchwatch/releases/tag/r16.2">Release notes ↗</a></li>
+        <li data-status="released"><span class="status released">Released</span><h3>Local system transport</h3><p>The deployed Tower system bridge uses a root-only daemon socket. The Flatpak connects over a separate GUI socket.</p><a href="https://github.com/bearyjd/snitchwatch/issues/178">Deployment history ↗</a></li>
+        <li data-status="candidate"><span class="status candidate">r17 candidate</span><h3>Host Firewall</h3><p>See firewalld zones and bindings, compare Live and Saved, and preview service or port edits where the host supports it.</p><a href="https://github.com/bearyjd/snitchwatch/releases/tag/r17-candidate">Candidate notes ↗</a></li>
+        <li data-status="candidate"><span class="status candidate">r17 candidate</span><h3>Threat Feeds</h3><p>See known-malware IP matches and review a suggested deny rule. Nothing is blocked automatically.</p><a href="https://github.com/bearyjd/snitchwatch/releases/tag/r17-candidate">Candidate notes ↗</a></li>
+        <li data-status="candidate"><span class="status candidate">r17 candidate</span><h3>Connection History</h3><p>Opt in to local recording, filter stored connections, and inspect recorded rule evidence when the bridge offers history.</p><a href="https://github.com/bearyjd/snitchwatch/releases/tag/r17-candidate">Candidate notes ↗</a></li>
+        <li data-status="main"><span class="status main">Main</span><h3>Blocklist load warnings</h3><p>A matching Tower daemon can report aggregate failures in Blocklists and Daemon Health.</p><a href="https://github.com/bearyjd/snitchwatch/blob/main/CHANGELOG.md">Changelog ↗</a></li>
+        <li data-status="main"><span class="status main">Main</span><h3>Public IPv4 research</h3><p>Preview the provider and exact browser URL before opening a lookup. Providers start off.</p><a href="https://github.com/bearyjd/snitchwatch#privacy">Privacy notes ↗</a></li>
+        <li data-status="proposal"><span class="status proposal">r18 proposal</span><h3>What’s Changed</h3><p>Spot newly seen applications and destinations so you can focus on activity that differs from your usual traffic.</p></li>
+        <li data-status="proposal"><span class="status proposal">r18 proposal</span><h3>Rule health inspector</h3><p>Explain which rules look stale, overlap other rules, or merit a closer look before you edit them.</p></li>
+        <li data-status="proposal"><span class="status proposal">r18 proposal</span><h3>Gaming mode</h3><p>Explore ways to handle distracting connection prompts during play while keeping firewall decisions visible afterward.</p></li>
+        <li data-status="proposal"><span class="status proposal">r18 research</span><h3>Bandwidth</h3><p>Test whether the host can supply reliable per-app byte counts before designing usage views around them.</p></li>
+      </ul>
+      <a class="text-link" href="https://github.com/bearyjd/snitchwatch/blob/main/ROADMAP.md">Full roadmap <span aria-hidden="true">↗</span></a>
+      <a class="text-link roadmap-feedback" href="https://github.com/bearyjd/snitchwatch/discussions/categories/ideas">Suggest a priority <span aria-hidden="true">↗</span></a>
+    </section>
+
+    <section id="install" class="install">
+      <div class="shell install-grid">
+        <div><p class="label">Install on Linux</p><h2>Start with a compatible host.</h2><p>Use the custom Bazzite Tower image or configure a compatible Universal Blue host with the Snitchwatch system bridge and OpenSnitch daemon. Install the system GUI Flatpak separately, using the instructions for your release.</p><p>The packaged daemon starts with a default allow policy. Review your rules before changing the default.</p>
+          <div class="actions"><a class="button primary" href="https://github.com/bearyjd/snitchwatch/releases/tag/r16.2">Get r16.2 <span aria-hidden="true">↗</span></a><a class="button outline" href="https://github.com/bearyjd/snitchwatch#install-on-bazzite-m5--phase-2-packaging">Host setup <span aria-hidden="true">↗</span></a></div>
+        </div>
+        <div class="requirements"><h3>Before you install</h3><ul><li>A Linux host set up with the system bridge and a compatible OpenSnitch daemon.</li><li>Flatpak for the desktop app and access to the authorized GUI socket on the host.</li><li>Disable the upstream <code>opensnitch-ui</code> autostart so the GUIs do not contend for the daemon channel.</li></ul><a class="text-link" href="https://github.com/bearyjd/snitchwatch/blob/main/docs/packaging/system-bridge-integration.md">System bridge integration guide ↗</a></div>
+      </div>
+    </section>
+
+    <section class="feedback shell">
+      <div><p class="label">Early feedback</p><h2>Tell us how it works on your desktop.</h2><p>Share your distro, build, and what you were trying to do. Remove private connection details from logs or screenshots before posting.</p></div>
+      <a class="button primary" href="https://github.com/bearyjd/snitchwatch/discussions/categories/general">GitHub Discussions <span aria-hidden="true">↗</span></a>
+    </section>
+  </main>
+
+  <footer class="shell footer">
+    <a class="wordmark" href="./"><img src="./eye.svg" width="28" height="28" alt="">Snitchwatch</a>
+    <nav aria-label="Project links"><a href="https://github.com/bearyjd/snitchwatch/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/bearyjd/snitchwatch/blob/main/LICENSE">GPL-3.0</a><a href="https://github.com/bearyjd/snitchwatch">Source ↗</a></nav>
+  </footer>
+</body>
+</html>

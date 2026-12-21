@@ -1,0 +1,27 @@
+Snitchwatch desktop tour
+
+Silent video with on-screen captions. All connection records, rules, and blocklist entries shown are synthetic.
+
+00:00–00:12  Connections
+The flat Connections list shows eight sample records. The browser’s allowed connection to docs.example.org is selected. Its inspector shows TCP port 443, TEST-NET IP 192.0.2.10, and the matched rule allow-docs.
+Caption: Review recorded connections and their verdicts. The destination and the matched rule appear in the inspector.
+
+00:12–00:24  Filter the list
+The search box contains verdict:deny. The browser’s telemetry.example.net record and sample-agent’s api.example.net record remain visible.
+Caption: Search with verdict:deny to narrow the list. Only the two denied connections remain in this example.
+
+00:24–00:36  Review rules
+Five synthetic rules are listed with their action and order. Match criteria include destination hosts and one application executable. Analyze rules and Simulate are available in the toolbar.
+Caption: Rules shows allow and deny actions alongside their match criteria. Use Simulate to test a hypothetical connection.
+
+00:36–00:48  Read a rule
+The highlighted Deny sample telemetry row shows a destination-host match and a deny action.
+Caption: The condition is below each rule name. The action is at right. This sample rule denies telemetry.example.net.
+
+00:48–01:00  Manage blocklists
+Five fictional subscriptions on lists.example.org show example host counts, download status, and rule installation status.
+Caption: Blocklists shows subscriptions, downloads, and rule status. The sample lists match hosts by exact name.
+
+01:00–01:12  Read blocklist status
+The tour highlights the Downloaded and Rule installed columns. These statuses describe separate steps.
+Caption: Rule installed means the daemon accepted the rule. The daemon loads the list contents separately.
