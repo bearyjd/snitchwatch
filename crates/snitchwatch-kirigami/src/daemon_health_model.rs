@@ -5,6 +5,7 @@
 //! a fixed four-check summary, not a growing collection.
 
 use core::pin::Pin;
+use cxx_qt::CxxQtType;
 use cxx_qt::Threading;
 use cxx_qt_lib::QString;
 use snitchwatch_bridge::ws_messages::{CheckKind, CheckStatus, DiagnosticCheck, ServerMessage};
