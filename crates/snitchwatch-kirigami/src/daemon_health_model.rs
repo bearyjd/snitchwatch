@@ -69,19 +69,24 @@ fn status_summary(checks: &[DiagnosticCheck]) -> String {
     }
 }
 
-fn report_status(
-    checks: &[DiagnosticCheck],
-    failures: Option<snitchwatch_bridge::ws_messages::ListFailures>,
-) -> (bool, String, String) {
+fn list_load_warning(failures: Option<snitchwatch_bridge::ws_messages::ListFailures>) -> String {
+    failures
+        .filter(|failure| failure.budget != 0 || failure.other != 0)
+        .map_or_else(String::new, |failure| {
+            format!(
+                "Blocklist files the daemon could not load. Memory budget exceeded: {}. Other load failures: {}. Previous entries may still be active. Check the daemon log for affected lists.",
+                failure.budget, failure.other
+            )
+        })
+}
+
+fn report_status(checks: &[DiagnosticCheck], list_warning: &str) -> (bool, String, String) {
     let mut detail = troubleshooting_text(checks);
-    if let Some(f) = failures.filter(|f| f.budget != 0 || f.other != 0) {
+    if !list_warning.is_empty() {
         if !detail.is_empty() {
             detail.push_str("\n\n");
         }
-        detail.push_str(&format!(
-            "Blocklist files the daemon could not load — memory budget exceeded: {}, other load failures: {}. Previous entries may still be active. Check the daemon log for affected lists.",
-            f.budget, f.other
-        ));
+        detail.push_str(list_warning);
         return (true, SUMMARY_PROBLEM.to_string(), detail);
     }
     (has_problem(checks), status_summary(checks), detail)
@@ -120,6 +125,8 @@ pub mod qobject {
         /// Joined troubleshooting detail for every failed check, empty when
         /// healthy.
         #[qproperty(QString, troubleshooting_text, cxx_name = "troubleshootingText")]
+        /// Aggregate confined-list load warning, empty without current failures.
+        #[qproperty(QString, list_load_warning, cxx_name = "listLoadWarning")]
         /// Q04: `tray_health::MONITOR_NOT_REPORTED`, unless the report
         /// carries opensnitchd's own fallback-to-/proc alert (E3,
         /// `tray_health::monitor_line`).
@@ -153,6 +160,7 @@ pub struct DaemonHealthModelRust {
     daemon_down: bool,
     status_summary: QString,
     troubleshooting_text: QString,
+    list_load_warning: QString,
     monitor_status: QString,
 }
 
@@ -163,6 +171,7 @@ impl Default for DaemonHealthModelRust {
             daemon_down: false,
             status_summary: QString::from(SUMMARY_PENDING),
             troubleshooting_text: QString::default(),
+            list_load_warning: QString::default(),
             monitor_status: QString::from(crate::tray_health::MONITOR_NOT_REPORTED),
         }
     }
@@ -191,7 +200,8 @@ impl qobject::DaemonHealthModel {
             return;
         };
         let mut this = self;
-        let (problem, summary, detail) = report_status(&checks, list_failures);
+        let list_warning = list_load_warning(list_failures);
+        let (problem, summary, detail) = report_status(&checks, &list_warning);
         let down = daemon_down(&checks);
         // Summary strings are fixed sentences (never check detail), so this
         // is safe to log.
@@ -213,6 +223,8 @@ impl qobject::DaemonHealthModel {
         this.as_mut().set_status_summary(QString::from(&summary));
         this.as_mut()
             .set_troubleshooting_text(QString::from(&detail));
+        this.as_mut()
+            .set_list_load_warning(QString::from(&list_warning));
         let monitor = crate::tray_health::monitor_line(
             process_monitor.as_ref(),
             crate::tray_controller::local_hh_mm_secs_ago,
@@ -227,7 +239,7 @@ impl qobject::DaemonHealthModel {
         };
         let qt_thread = self.qt_thread();
         let session_handles = handles.clone();
-        // Which bridge session supplied the monitor line now shown.
+        // Which bridge session supplied the current monitor and list evidence.
         let shown_from: std::sync::Arc<std::sync::Mutex<Option<u64>>> = Default::default();
         let feed_shown_from = shown_from.clone();
         crate::bridge_dispatch::spawn_feed(
@@ -262,6 +274,7 @@ impl qobject::DaemonHealthModel {
                     let mut shown = shown_from.lock().unwrap_or_else(|p| p.into_inner());
                     if monitor_line_is_stale(handles.live_session(), *shown) {
                         *shown = None;
+                        qobject.as_mut().set_list_load_warning(QString::default());
                         qobject.as_mut().set_monitor_status(QString::from(
                             crate::tray_health::MONITOR_NOT_REPORTED,
                         ));
@@ -301,14 +314,15 @@ mod tests {
             budget: 2,
             other: 1,
         };
-        let (problem, summary, detail) = report_status(&[], Some(failures));
+        let warning = list_load_warning(Some(failures));
+        let (problem, summary, detail) = report_status(&[], &warning);
         assert!(problem);
         assert_eq!(summary, SUMMARY_PROBLEM);
         assert!(detail.contains("budget exceeded: 2"));
-        assert!(detail.contains("other load failures: 1"));
+        assert!(detail.contains("Other load failures: 1"));
         assert!(!daemon_down(&[]));
         assert_eq!(
-            report_status(&[], None),
+            report_status(&[], &list_load_warning(None)),
             (false, SUMMARY_PENDING.to_string(), String::new())
         );
     }

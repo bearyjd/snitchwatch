@@ -565,6 +565,7 @@ Kirigami.ApplicationWindow {
         BlocklistsPage {
             model: blocklistsModel
             entriesModel: blocklistEntriesModel
+            listLoadWarning: daemonHealthModel.listLoadWarning
         }
     }
     Component {

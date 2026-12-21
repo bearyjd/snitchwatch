@@ -155,6 +155,73 @@ async fn refresh_updates_current_snapshot_without_a_second_hello() {
 }
 
 #[tokio::test]
+async fn same_count_rule_edit_broadcasts_between_list_failure_and_recovery() {
+    use crate::diagnostics::{kernel_probe::testing::FakeKernelProbe, DiagnosticsCtx};
+
+    let (svc, _, mut rx) = rules_service(DaemonTransport::Unix);
+    svc.set_diagnostics_ctx(Arc::new(DiagnosticsCtx::new(
+        svc.liveness_handle(),
+        svc.firewall_status_handle(),
+        Arc::new(FakeKernelProbe::all_ok()),
+        svc.alert_store_handle(),
+    )));
+    let req = tagged(with_rules(vec![daemon_rule("same-name")]), A);
+    let instance = svc.instance(&req);
+    svc.subscribe(req).await.unwrap();
+    let commands = svc.daemon_commands();
+    let (stream, _requests) = commands.open_stream_with_instance(None, instance);
+    assert!(commands.on_reply(stream.id(), &hello()));
+    svc.sync_evidence(false);
+    assert_eq!(set_rules_names(rx.try_recv().unwrap()), vec!["same-name"]);
+    while rx.try_recv().is_ok() {}
+
+    let reply = svc.ping(sample(A, "4:1:1")).await.unwrap();
+    let mut edited = daemon_rule("same-name");
+    edited.action = "deny".into();
+    let mut req = tagged(with_rules(vec![edited]), A);
+    req.metadata_mut().insert(REFRESH, "1".parse().unwrap());
+    req.metadata_mut()
+        .insert(REVISION, reply.metadata().get(REVISION).unwrap().clone());
+    let ack = svc.subscribe(req).await.unwrap();
+    assert_eq!(ack.metadata().get(REFRESH).unwrap(), "1");
+    assert_eq!(cached(&svc).rules().unwrap()["same-name"].action, "deny");
+    svc.ping(sample(A, "5:0:0")).await.unwrap();
+
+    // Each handler publishes synchronously before returning. Collect only
+    // the rule snapshots and diagnostics, and require the observed order.
+    let mut broadcasts = Vec::new();
+    while let Ok(message) = rx.try_recv() {
+        if matches!(
+            message,
+            ServerMessage::SetRules { .. } | ServerMessage::DiagnosticsReport { .. }
+        ) {
+            broadcasts.push(message);
+        }
+    }
+    assert!(
+        matches!(
+            broadcasts.as_slice(),
+            [
+                ServerMessage::DiagnosticsReport {
+                    list_failures: Some(counts),
+                    ..
+                },
+                ServerMessage::SetRules { rules },
+                ServerMessage::DiagnosticsReport {
+                    list_failures: None,
+                    ..
+                },
+            ] if (counts.budget, counts.other) == (1, 1)
+                && rules.len() == 1
+                && rules[0]["name"] == "same-name"
+                && rules[0]["action"] == "deny"
+        ),
+        "unexpected broadcasts: {}",
+        serde_json::to_string(&broadcasts).unwrap()
+    );
+}
+
+#[tokio::test]
 async fn metadata_is_not_authority_on_dev_or_user_sockets() {
     for transport in [DaemonTransport::Tcp, DaemonTransport::UnixUser] {
         let (svc, _, _) = rules_service(transport);
