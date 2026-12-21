@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
+use snitchwatch_bridge::ws_messages::ListFailures;
 use tokio::net::UnixListener;
 
 #[allow(unused_imports)]
@@ -18,7 +19,7 @@ use snitchwatch_kirigami::tray_controller as _;
 mod common;
 #[path = "support/tray_bridge_fixture.rs"]
 mod tray_bridge_fixture;
-use tray_bridge_fixture::{firewall_alert, serve_session, ALERT, TOKEN};
+use tray_bridge_fixture::{firewall_alert, serve_session_with_list_failures, ALERT, TOKEN};
 
 #[test]
 fn tray_and_health_started_while_connected_send_no_diagnostics_recheck() {
@@ -37,12 +38,16 @@ fn tray_and_health_started_while_connected_send_no_diagnostics_recheck() {
     let server = runtime.spawn({
         let rechecks = rechecks.clone();
         async move {
-            serve_session(
+            serve_session_with_list_failures(
                 &listener,
                 firewall_alert(),
                 None,
-                Duration::from_secs(30),
+                Duration::from_secs(4),
                 &rechecks,
+                Some(ListFailures {
+                    budget: 1,
+                    other: 0,
+                }),
             )
             .await;
         }
@@ -102,7 +107,9 @@ Window {
 
     TrayController { id: controller }
     DaemonHealthModel { id: health }
+    BlocklistsPage { id: lists; listLoadWarning: health.listLoadWarning }
     property real started: Date.now()
+    property bool sawWarning: false
 
     Component.onCompleted: {
         controller.startBridgeFeed();
@@ -114,13 +121,18 @@ Window {
         running: true
         repeat: true
         onTriggered: {
-            if (controller.tooltip.indexOf("Firewall issue reported by opensnitchd") >= 0
-                    && health.hasProblem && health.troubleshootingText.indexOf("ALERT_TEXT") >= 0) {
+            const firewallReported = health.hasProblem && health.troubleshootingText.includes("ALERT_TEXT");
+            if (!sawWarning && controller.tooltip.includes("Firewall issue reported by opensnitchd") && firewallReported
+                    && lists.listLoadWarning.includes("budget exceeded: 1")
+                    && health.troubleshootingText.includes(lists.listLoadWarning)) {
+                sawWarning = true;
+            } else if (sawWarning && lists.listLoadWarning === "" && firewallReported
+                       && !health.troubleshootingText.includes("budget exceeded")) {
                 console.warn("TRAY_DIAGNOSTICS_OK");
                 Qt.quit();
             } else if (Date.now() - started > 10000) {
-                console.warn("Error: no stored alert from the snapshot: " + controller.tooltip
-                             + " / " + health.troubleshootingText);
+                console.warn("Error: expected fresh list warning then disconnect with remaining firewall alert: "
+                             + controller.tooltip + " / " + health.troubleshootingText);
                 Qt.quit();
             }
         }

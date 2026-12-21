@@ -156,6 +156,7 @@ pub mod qobject {
 
 /// Rust-side state for [`qobject::DaemonHealthModel`].
 pub struct DaemonHealthModelRust {
+    checks: Vec<DiagnosticCheck>,
     has_problem: bool,
     daemon_down: bool,
     status_summary: QString,
@@ -167,6 +168,7 @@ pub struct DaemonHealthModelRust {
 impl Default for DaemonHealthModelRust {
     fn default() -> Self {
         Self {
+            checks: Vec::new(),
             has_problem: false,
             daemon_down: false,
             status_summary: QString::from(SUMMARY_PENDING),
@@ -200,36 +202,40 @@ impl qobject::DaemonHealthModel {
             return;
         };
         let mut this = self;
+        this.as_mut().rust_mut().checks = checks;
         let list_warning = list_load_warning(list_failures);
-        let (problem, summary, detail) = report_status(&checks, &list_warning);
-        let down = daemon_down(&checks);
+        this.as_mut().apply_health_status(&list_warning);
+        let monitor = crate::tray_health::monitor_line(
+            process_monitor.as_ref(),
+            crate::tray_controller::local_hh_mm_secs_ago,
+        );
+        this.set_monitor_status(QString::from(&monitor));
+    }
+
+    fn apply_health_status(mut self: Pin<&mut Self>, list_warning: &str) {
+        let (problem, summary, detail) = report_status(&self.checks, list_warning);
+        let down = daemon_down(&self.checks);
         // Summary strings are fixed sentences (never check detail), so this
         // is safe to log.
-        if *this.has_problem() != problem
-            || *this.daemon_down() != down
-            || this.status_summary().to_string() != summary
+        if *self.has_problem() != problem
+            || *self.daemon_down() != down
+            || self.status_summary().to_string() != summary
         {
             tracing::debug!(
                 target: "snitchwatch_kirigami::health",
                 t_ms = %monotonic_ms(),
                 "health changed: hasProblem {} -> {problem}, daemonDown {} -> {down}, summary {:?} -> {summary:?}",
-                this.has_problem(),
-                this.daemon_down(),
-                this.status_summary().to_string(),
+                self.has_problem(),
+                self.daemon_down(),
+                self.status_summary().to_string(),
             );
         }
-        this.as_mut().set_has_problem(problem);
-        this.as_mut().set_daemon_down(down);
-        this.as_mut().set_status_summary(QString::from(&summary));
-        this.as_mut()
+        self.as_mut().set_has_problem(problem);
+        self.as_mut().set_daemon_down(down);
+        self.as_mut().set_status_summary(QString::from(&summary));
+        self.as_mut()
             .set_troubleshooting_text(QString::from(&detail));
-        this.as_mut()
-            .set_list_load_warning(QString::from(&list_warning));
-        let monitor = crate::tray_health::monitor_line(
-            process_monitor.as_ref(),
-            crate::tray_controller::local_hh_mm_secs_ago,
-        );
-        this.as_mut().set_monitor_status(QString::from(&monitor));
+        self.set_list_load_warning(QString::from(list_warning));
     }
 
     fn start_bridge_feed(self: Pin<&mut Self>) {
@@ -274,7 +280,7 @@ impl qobject::DaemonHealthModel {
                     let mut shown = shown_from.lock().unwrap_or_else(|p| p.into_inner());
                     if monitor_line_is_stale(handles.live_session(), *shown) {
                         *shown = None;
-                        qobject.as_mut().set_list_load_warning(QString::default());
+                        qobject.as_mut().apply_health_status("");
                         qobject.as_mut().set_monitor_status(QString::from(
                             crate::tray_health::MONITOR_NOT_REPORTED,
                         ));
