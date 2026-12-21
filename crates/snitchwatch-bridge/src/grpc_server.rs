@@ -797,8 +797,13 @@ impl Ui for UiService {
             None => None,
         };
         if let Some(text) = text {
-            self.alert_store
-                .record_from(instance, what, alert.r#type, text);
+            let recorded = self.commands.with_current_instance(|current| {
+                self.alert_store
+                    .record_from(instance, current, what, alert.r#type, text)
+            });
+            if !recorded {
+                return Ok(Response::new(MsgResponse { id: alert.id }));
+            }
             // Push a fresh report immediately so the GUI's diagnostics
             // banner reacts without waiting for a manual recheck. Recording
             // above already happened even if no `DiagnosticsCtx` is wired up

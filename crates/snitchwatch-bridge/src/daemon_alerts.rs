@@ -180,18 +180,19 @@ impl DaemonAlertStore {
     /// doesn't decode to a known severity) — only ERROR/WARNING are stored.
     /// `text` is truncated to [`MAX_ALERT_TEXT_BYTES`] if longer.
     pub fn record(&self, what: alert::What, raw_type: i32, text: String) {
-        self.record_from(None, what, raw_type, text);
+        self.record_from(None, None, what, raw_type, text);
     }
 
     pub(crate) fn record_from(
         &self,
         source: Option<Instance>,
+        stream_owner: Option<Instance>,
         what: alert::What,
         raw_type: i32,
         text: String,
-    ) {
+    ) -> bool {
         let Some(severity) = AlertSeverity::from_proto(raw_type) else {
-            return;
+            return false;
         };
         let text = truncate_alert_text(text);
         let stored = StoredAlert {
@@ -202,8 +203,10 @@ impl DaemonAlertStore {
         if what == alert::What::Generic {
             let topic = GenericTopic::classify(&stored.text);
             let mut evidence = self.evidence.lock().unwrap_or_else(|e| e.into_inner());
-            if topic == GenericTopic::MonitorFallback && !evidence.accept(source, &stored) {
-                return;
+            if topic == GenericTopic::MonitorFallback
+                && !evidence.accept(source, stream_owner, &stored)
+            {
+                return false;
             }
             self.generic_by_topic
                 .lock()
@@ -214,6 +217,7 @@ impl DaemonAlertStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(what, stored);
+        true
     }
 
     /// The most recently stored `GENERIC` alert about `topic`, if any.

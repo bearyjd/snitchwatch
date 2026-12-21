@@ -198,6 +198,7 @@ fn cached(svc: &UiService) -> RulesCache {
 
 mod alerts_lifecycle;
 mod evidence;
+mod fallback_evidence;
 mod ask_rule_verdicts;
 mod daemon_redial;
 mod pause;
