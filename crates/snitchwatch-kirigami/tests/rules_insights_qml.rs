@@ -41,7 +41,7 @@ fn the_analyze_button_asks_the_model_and_waits_while_it_runs() {
         .expect("RulesPage.qml has an Analyze rules button");
     assert!(button.contains("text: \"Analyze rules\""), "{button}");
     assert!(
-        button.contains("onClicked: page.model.analyze()"),
+        button.contains("page.model.analyze()") && button.contains("ruleHealth.open()"),
         "{button}"
     );
     assert!(button.contains("state !== \"running\""), "{button}");

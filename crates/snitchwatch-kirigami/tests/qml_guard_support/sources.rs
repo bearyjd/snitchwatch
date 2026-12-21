@@ -460,6 +460,7 @@ pub const ALL_QML: &[(&str, &str)] = &[
         "RulesInsightsText.qml",
         include_str!("../../qml/RulesInsightsText.qml"),
     ),
+    ("RuleHealthSheet.qml", include_str!("../../qml/RuleHealthSheet.qml")),
     ("RulesPage.qml", RULES_PAGE),
     (
         "RulesInspectorSheet.qml",

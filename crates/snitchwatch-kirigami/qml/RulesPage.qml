@@ -115,6 +115,7 @@ Kirigami.ScrollablePage {
     property string inspectNotEditable: ""
     // Exposed for the headless inspector probe (tests/rules_inspector_qml.rs).
     property alias inspectorSheet: inspector
+    property alias healthSheet: ruleHealth
     property alias inspectorEnabledSwitch: inspector.enabledSwitch
     property alias inspectorDeleteButton: inspector.deleteButton
     property alias rulesList: list
@@ -338,7 +339,10 @@ Kirigami.ScrollablePage {
             icon.name: "dialog-scripts"
             enabled: !!page.model && !!page.analysisInfo ? page.analysisInfo.state !== "running"
                                                           : !!page.model
-            onClicked: page.model.analyze()
+            onClicked: {
+                page.model.analyze();
+                ruleHealth.open();
+            }
         }
         RoundedButton {
             objectName: "exportRules"
@@ -789,6 +793,12 @@ Kirigami.ScrollablePage {
     RulesInspectorSheet {
         id: inspector
         host: page
+    }
+
+    RuleHealthSheet {
+        id: ruleHealth
+        host: page
+        onRuleRequested: name => page.openRuleByName(name)
     }
 
     // Rule editor (P2.1): "New rule…", the inspector's Edit, and
