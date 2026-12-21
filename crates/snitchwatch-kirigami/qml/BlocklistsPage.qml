@@ -33,6 +33,7 @@ Kirigami.ScrollablePage {
     // Injected by the caller (main.qml) so the models' lifetime is owned there.
     property BlocklistsModel model
     property BlocklistEntriesModel entriesModel
+    property string listLoadWarning: ""
 
     // Snapshot of the subscription currently shown in the detail sheet.
     property string inspectId: ""
@@ -272,13 +273,24 @@ Kirigami.ScrollablePage {
                 + "example on logout or reboot)."
         }
         SelectableText {
+            objectName: "listLoadWarning"
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing
+            visible: page.listLoadWarning.length > 0
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: Kirigami.Theme.neutralTextColor
+            text: page.listLoadWarning
+        }
+        SelectableText {
             objectName: "exactMatchNote"
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.smallSpacing
             visible: page.model && page.model.count > 0
             wrapMode: Text.Wrap
             opacity: 0.7
-            text: "Hosts are matched by exact name, not subdomains."
+            text: "Hosts are matched by exact name, not subdomains. Rule installed means the daemon accepted the rule. "
+                + "The daemon loads the list contents separately."
         }
         SelectableText {
             Layout.fillWidth: true

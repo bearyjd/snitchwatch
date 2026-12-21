@@ -9,16 +9,16 @@ use futures_util::{SinkExt, StreamExt};
 use snitchwatch_bridge::diagnostics::FIREWALL_NOT_RUNNING_TROUBLESHOOTING;
 use snitchwatch_bridge::tray_state::TrayState;
 use snitchwatch_bridge::ws_messages::{
-    CheckKind, CheckStatus, ClientMessage, DiagnosticCheck, ServerMessage,
+    CheckKind, CheckStatus, ClientMessage, DiagnosticCheck, ListFailures, ServerMessage,
 };
 use tokio::net::UnixListener;
 use tokio_tungstenite::tungstenite::Message;
 
 pub const TOKEN: &str = "tray-lifecycle-token";
 
-pub fn report(firewall: CheckStatus) -> String {
+fn report(firewall: CheckStatus, list_failures: Option<ListFailures>) -> String {
     serde_json::to_string(&ServerMessage::DiagnosticsReport {
-        list_failures: None,
+        list_failures,
         checks: vec![
             DiagnosticCheck {
                 kind: CheckKind::DaemonReachable,
@@ -62,6 +62,17 @@ pub async fn serve_session(
     hold: Duration,
     rechecks: &AtomicUsize,
 ) {
+    serve_session_with_list_failures(listener, first, later, hold, rechecks, None).await;
+}
+
+pub async fn serve_session_with_list_failures(
+    listener: &UnixListener,
+    first: CheckStatus,
+    later: Option<CheckStatus>,
+    hold: Duration,
+    rechecks: &AtomicUsize,
+    list_failures: Option<ListFailures>,
+) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
     assert!(matches!(ws.next().await, Some(Ok(Message::Text(t))) if t == TOKEN));
@@ -93,13 +104,13 @@ pub async fn serve_session(
                         expires_at_unix_ms: None,
                     })
                     .unwrap(),
-                    report(current.clone()),
+                    report(current.clone(), list_failures),
                 ] {
                     ws.send(Message::Text(message)).await.unwrap();
                 }
                 if let Some(status) = later.take() {
                     tokio::time::sleep(Duration::from_millis(600)).await;
-                    ws.send(Message::Text(report(status.clone())))
+                    ws.send(Message::Text(report(status.clone(), list_failures)))
                         .await
                         .unwrap();
                     current = status;

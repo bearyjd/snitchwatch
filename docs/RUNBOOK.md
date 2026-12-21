@@ -114,10 +114,14 @@ source revisions. The legacy daemon cannot report these results.
 - Change an existing test rule on disk without changing the rule count. Verify
   the daemon accepted the file and the Rules page shows the new action without
   restarting the bridge. Check creation and removal as well.
-- Exercise a refused confined-list update using test data in the VM. Confirm
-  the daemon log records the refusal and Daemon Health reports the failure.
-  Check recovery after a successful reload. The counts describe the last
-  observed attempts and cannot prove that any particular list is enforced.
+- Exercise a refused confined-list update in the VM. Confirm the daemon log
+  records the refusal and that Blocklists and Daemon Health both report the
+  aggregate warning. While it is visible, change the action of an existing test
+  rule on disk without changing the rule count. The new action should appear in
+  Rules while the list warning remains. Reload valid list contents and check
+  that both warnings clear. “Rule installed” confirms that the daemon accepted
+  the rule. The aggregate counts describe recent load outcomes across active
+  list paths and cannot confirm the contents of any particular list.
 - With a reported monitor fallback, reconnect the same daemon after more
   than three seconds. The alert should return when its notification stream
   becomes current. Replace the process and confirm the old alert disappears.

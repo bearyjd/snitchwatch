@@ -17,7 +17,7 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
     (
         "BlocklistsPage.qml",
         include_str!("../qml/BlocklistsPage.qml"),
-        16,
+        17,
         &[
             // Row delegate (class C): the row's RowCopyMenu copies them.
             "text: row.displayName",
@@ -61,6 +61,7 @@ const WRAPS: &[(&str, &[(&str, &str)])] = &[
             ("\"leftoverConfirmText\"", "Text.Wrap"),
             ("page.leftoverReason", "Text.Wrap"),
             ("page.leftoverFilesLeft", "Text.Wrap"),
+            ("objectName: \"listLoadWarning\"", "Text.Wrap"),
             ("exact name, not subdomains", "Text.Wrap"),
             ("page.storageReason", "Text.Wrap"),
             ("page.inspectUrl", "Text.WrapAnywhere"),
