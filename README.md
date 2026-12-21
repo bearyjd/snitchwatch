@@ -1,29 +1,39 @@
 # Snitchwatch
 
-A Little Snitch–style network firewall GUI for Linux, on top of OpenSnitch.
+See which Linux apps connect to the network and decide which connections to
+allow. Snitchwatch is an open-source desktop firewall interface for OpenSnitch,
+built with KDE Kirigami.
 
-## Status
+[Project site](https://bearyjd.github.io/snitchwatch/) ·
+[Get the desktop app](https://github.com/bearyjd/snitchwatch/releases) ·
+[Ask a question or share feedback](https://github.com/bearyjd/snitchwatch/discussions)
 
-Snitchwatch is pre-alpha. The desktop app, host bridge, and OpenSnitch daemon
-work together, and the Bazzite scanner is a separate workspace component.
+![Snitchwatch Connections view, showing outbound app and destination activity](site/media/connections.png)
 
-| Feature | Status |
+- Inspect live outbound connections by app and destination.
+- Answer prompts and manage the rules that OpenSnitch enforces.
+- Keep the desktop app sandboxed. The Flatpak has no network permission and
+  talks to the host bridge over a local Unix socket.
+
+## Try Snitchwatch
+
+Snitchwatch is pre-alpha. The desktop app needs a compatible OpenSnitch daemon
+and Snitchwatch system bridge on the host. The system image ships with a default
+action of **allow**. For setup, start with [Install on Bazzite](#install-on-bazzite-m5--phase-2-packaging)
+or the [system bridge integration guide](docs/packaging/system-bridge-integration.md).
+The Bazzite scanner is a separate workspace component.
+
+| Track | What you can try |
 | --- | --- |
-| Outbound app activity, prompts, and rules | Available in the published desktop Flatpak with a compatible OpenSnitch daemon and Snitchwatch system bridge. |
-| Host Firewall | Merged into the desktop source. See firewalld zones and bindings, compare Live and Saved configuration, and preview service or port edits. The published r16.2 Flatpak predates this page. |
-| Persistent connection history | The r17 source adds a desktop opt-in, paged history, app and destination filters, and recorded rule evidence. It needs a compatible host bridge that advertises `historyV1`. |
-| IP research | Source builds add a Research… action for concrete public IPv4 connections, with a provider chooser and mandatory browser preview. All providers start off. |
+| [Published r16.2 GUI](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2) | Live outbound activity, prompts and rules. The release page supplies the bundle and installation instructions. |
+| [r17 GUI candidate](https://github.com/bearyjd/snitchwatch/releases/tag/r17-candidate) | Pre-release with Host Firewall, connection history and Threat Feeds where supported by the host. Runtime acceptance is pending. |
+| [Current source](https://github.com/bearyjd/snitchwatch/tree/main) | Additional work beyond the candidate, including browser handoff for verified IP research providers and new diagnostics. Check the [roadmap](ROADMAP.md) for capability and deployment details. |
 
-The latest stable GUI bundle is [r16.2](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2),
-built from `552eb6f8`. It predates the Host Firewall page added to main.
-Bazzite Tower builds its system bridge from a separate source pin. The current
-accepted pin, `468425c1`, includes authenticated history control and `historyV1`.
-[Tower source pin](https://github.com/bearyjd/bazzite-tower/commit/7e81ad4e1f9e40b2e50fcd4bc78dcaa0d9388a34)
-
-The GUI Flatpak has its own release process. Candidate bundles appear in
-[GitHub Releases](https://github.com/bearyjd/snitchwatch/releases) as prereleases. See the
-[changelog](CHANGELOG.md) for the release history and the
-[roadmap](ROADMAP.md) for the current feature and deployment status.
+Bazzite Tower builds its system bridge and daemon independently of the GUI
+release. Use its [installation and readiness guide](https://github.com/bearyjd/bazzite-tower#opensnitch-application-firewall)
+and check the capabilities reported by the installed bridge. See the
+[changelog](CHANGELOG.md) for changes and the [candidate guide](docs/packaging/r13-candidate-gui-ci.md)
+for verification, installation and rollback.
 
 The [original design](docs/superpowers/specs/2026-04-10-snitchwatch-design.md)
 and [phase plan](IMPLEMENTATION_PROMPT.md) record how the project began.

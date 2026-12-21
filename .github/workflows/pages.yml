@@ -1,0 +1,107 @@
+name: Project site
+
+on:
+  pull_request:
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  validate:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check static links and assets
+        run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import unquote, urlsplit
+
+          class Page(HTMLParser):
+              def __init__(self, file):
+                  super().__init__()
+                  self.links = []
+                  self.anchors = set()
+                  self.feed(file.read_text(encoding="utf-8"))
+                  self.close()
+
+              def handle_starttag(self, tag, attrs):
+                  for name, value in attrs:
+                      if value and (name == "id" or (tag == "a" and name == "name")):
+                          self.anchors.add(value)
+                      if value and name in {"href", "src", "poster"}:
+                          self.links.append(value)
+
+          site = Path("site").resolve()
+          required = ("index.html", "media/connections.png", "media/tour.mp4")
+          errors = [
+              f"{asset}: missing or empty"
+              for asset in required
+              if not (site / asset).is_file() or not (site / asset).stat().st_size
+          ]
+          pages = {file: Page(file) for file in sorted(site.rglob("*.html"))}
+          for file, page in pages.items():
+              for link in page.links:
+                  url = urlsplit(link)
+                  if url.scheme or url.netloc:
+                      continue
+                  path = unquote(url.path)
+                  if path.startswith("/"):
+                      prefix = "/snitchwatch/"
+                      target = (
+                          (site / path.removeprefix(prefix)).resolve()
+                          if path.startswith(prefix) else None
+                      )
+                  else:
+                      target = (file.parent / path).resolve() if path else file
+                  if target is not None and target.is_dir():
+                      target = (target / "index.html").resolve()
+                  valid = (
+                      target is not None and target.is_relative_to(site)
+                      and target.is_file() and target.stat().st_size
+                  )
+                  if valid and url.fragment and target in pages:
+                      valid = unquote(url.fragment) in pages[target].anchors
+                  if not valid:
+                      errors.append(f"{file.relative_to(site)}: missing or invalid local link {link}")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          print(f"Checked local links in {len(pages)} HTML page(s).")
+          PY
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

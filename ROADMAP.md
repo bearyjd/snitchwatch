@@ -1,25 +1,33 @@
 # Snitchwatch roadmap
 
-The 2026-12-20 source snapshot covers main through [`5e036ecd`](https://github.com/bearyjd/snitchwatch/commit/5e036ecd17ef3a0078c2e86d0fe539418c610e4a).
-The Connections section also covers IP research in the r17 source.
-See the [changelog](CHANGELOG.md) for published release history.
+See the [changelog](CHANGELOG.md) for changes and
+[GitHub Releases](https://github.com/bearyjd/snitchwatch/releases) for bundles.
+Source builds and a host image can expose different capabilities even when both
+run the same desktop release.
 
 ## Publication and deployment
 
-- The latest [stable GUI](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
-  is the r16.2 Flatpak from `552eb6f8`. It raises the existing window on a
-  second launch and follows the connected daemon's policy for source-network rules.
-- Source on main includes the [Host Firewall page](https://github.com/bearyjd/snitchwatch/pull/452).
-  A native build or a newer Flatpak built from that source can show firewalld
-  zones and preview and apply service and port edits to Live or Saved settings.
-  Availability and authorization come from the host's firewalld.
-- The Bazzite Tower system image uses a separately reviewed source pin for
-  the bridge. The accepted pin is `468425c1`. The GUI Flatpak has its own
-  build and release process. [Tower source pin](https://github.com/bearyjd/bazzite-tower/commit/7e81ad4e1f9e40b2e50fcd4bc78dcaa0d9388a34)
-- The root-only daemon socket is deployed and verified. Loopback TCP remains
-  available for local development behind `SNITCHWATCH_DEV_TCP=1`. [#35](https://github.com/bearyjd/snitchwatch/issues/35)
+- **Published GUI.** [r16.2](https://github.com/bearyjd/snitchwatch/releases/tag/r16.2)
+  is the latest regular GUI release. It raises the existing window on a second
+  launch and follows the connected daemon's policy for source-network rules.
+- **Candidate GUI.** [r17-candidate](https://github.com/bearyjd/snitchwatch/releases/tag/r17-candidate)
+  is available for evaluation with runtime acceptance pending. It includes
+  the Host Firewall page and adds opt-in history and Threat Feeds when the
+  bridge advertises support. Built-in IP research providers in this candidate
+  are preview-only.
+- **Current source.** Main has additional work beyond the r17 candidate,
+  including verified browser handoff for selected IP research providers,
+  profile audit, a process details inspector and support bundle preview.
+- **Tower image.** Tower reviews and pins its bridge and OpenSnitch daemon
+  separately from the GUI. Consult the
+  [current source manifest](https://github.com/bearyjd/bazzite-tower/blob/main/build_files/firewall/snitchwatch-system-pins.json)
+  and [deployment runbook](https://github.com/bearyjd/bazzite-tower/blob/main/docs/RUNBOOK.md#opensnitch--snitchwatch-deployment-status).
+  A source pin alone gives no assurance about the image currently booted.
+- **Daemon socket.** The verified Tower system deployment uses a root-only
+  socket. Local development can opt in to loopback TCP with
+  `SNITCHWATCH_DEV_TCP=1`. [#35](https://github.com/bearyjd/snitchwatch/issues/35)
 
-## Connections in r17 source
+## Connections and Host Firewall in source
 
 - In grouped results, collapsing a group keeps it closed while the filter
   stays the same. Changing the filter can expand matching groups. A matching
@@ -29,6 +37,10 @@ See the [changelog](CHANGELOG.md) for published release history.
   All providers start off. Hurricane Electric, rdap.org, and custom providers
   require an explicit **Open in browser** click in the preview. AbuseIPDB
   remains preview-only pending manual verification. [IP research](README.md#privacy)
+
+- Host Firewall reads firewalld zones and bindings, compares Live and
+  explicitly loaded Saved snapshots, and previews supported service and
+  port edits. Authorization follows the host's firewalld policy.
 
 ## Connection history
 
@@ -45,7 +57,9 @@ See the [changelog](CHANGELOG.md) for published release history.
   preview and then a confirm, advertised as `historyScopedDeleteV1`
   ([#477](https://github.com/bearyjd/snitchwatch/pull/477), hardened in
   [#481](https://github.com/bearyjd/snitchwatch/pull/481)). The desktop does
-  not use these requests yet, and reducing the storage budget stays refused.
+  not use these requests yet. Range deletion refuses to remove every stored
+  event, which requires Clear. Reducing the storage budget stays refused.
+  [#519](https://github.com/bearyjd/snitchwatch/pull/519)
 - The History page uses `historyFilterV1` for server-side filtering and time
   ranges. It shows parsed search chips, a range picker and the time span
   actually scanned, even when a page finds no matches. Older bridges keep
@@ -53,16 +67,14 @@ See the [changelog](CHANGELOG.md) for published release history.
   [Protocol #499](https://github.com/bearyjd/snitchwatch/pull/499) ·
   [Controller #501](https://github.com/bearyjd/snitchwatch/pull/501) ·
   [History search bar #502](https://github.com/bearyjd/snitchwatch/pull/502)
-- The r17 source adds `historyV1` status, consent, paging, and selected-event rule
+- The desktop uses `historyV1` for status, consent, paging, and selected-event rule
   evidence. The desktop shows redacted recorded and current rule snapshots,
   supports page filters and bounded older-page search, and labels gap loss
   totals as estimates. Plain-language gap-cause labels, a Clear action with a
   preview, and a raise-only retention picker are also in the source; shortening
-  retention stays in the bridge interface. Tower's accepted pin supports
-  `historyV1`. Scoped deletion and server-side filtering need a later pin.
+  retention stays in the bridge interface. Check the installed bridge's
+  capability flags for server-side filtering and scoped deletion.
   [Connection-history implementation plan](docs/superpowers/plans/2026-10-28-connection-history-implementation.md)
-- The r17 Host Firewall comparison uses the Live and explicitly loaded Saved
-  snapshots to show differences in services, ports, and one-sided zones.
 
 ## Known-malware IP feeds
 
@@ -77,8 +89,8 @@ See the [changelog](CHANGELOG.md) for published release history.
   Changing the set of feeds requires renewed consent. Lists expire
   after three days. [#489](https://github.com/bearyjd/snitchwatch/pull/489)
 - Not yet decided or verified: the Spamhaus terms for this use and the 6 hour
-  refresh interval, and a download from the real hosts. Tower needs a new
-  bridge pin to ship it.
+  refresh interval, and a download from the real hosts. Check the installed
+  bridge's capability before enabling the feature.
 
 ## Profiles and diagnostics
 
@@ -110,12 +122,51 @@ See the [changelog](CHANGELOG.md) for published release history.
 ## Work that depends on the daemon or Tower
 
 - The system bridge supports refreshed rule snapshots and blocklist failure
-  counts from a matching Tower daemon. Older daemons still provide only the
-  rule-count hint. Verify both features on the target image. The OS updater
-  already has a reserved rule. Confirm chronyd traffic and capture fwupd
-  prompts before changing the recommendations.
+  counts from a matching Tower daemon. The bridge surfaces failures
+  and clears stale warnings when the daemon reports recovery. Older daemons
+  provide the rule-count hint. Verify the paired features on the target image.
+  Tower already reserves a rule for OS updates, and Snitchwatch ships a
+  chronyd recommendation. Confirm its real prompt coverage and collect fwupd
+  evidence before expanding the recommendations.
+  [Bridge evidence #520](https://github.com/bearyjd/snitchwatch/pull/520) ·
+  [Blocklist Status #522](https://github.com/bearyjd/snitchwatch/pull/522)
   [#178](https://github.com/bearyjd/snitchwatch/issues/178)
 - A matching daemon identifies its process across connections. Legacy peers
   keep the three-second fallback grace period. The upstream request and
   patch remain separate from the Tower implementation.
   [#356](https://github.com/bearyjd/snitchwatch/issues/356) · [Upstream request](https://github.com/evilsocket/opensnitch/issues/1713) · [Upstream patch](https://github.com/evilsocket/opensnitch/pull/1714)
+
+## Release work
+
+- Complete r17 runtime acceptance and document a repeatable setup and rollback
+  for the supported Tower profile. Test the GUI and host bridge as a pair.
+- Improve onboarding when the bridge is missing or exposes an older
+  capability set. Use early-adopter reports to decide which other Linux hosts
+  are practical to document.
+- Assess Flathub eligibility with a reproducible candidate and a clear
+  explanation of the host dependency.
+  [Launch and distribution notes](docs/launch.md)
+
+## Proposed r18 ideas
+
+These are proposals with no release dates. Upvote ideas you would use and
+describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/snitchwatch/discussions/categories/ideas).
+
+- **Network change detection.** Compare newly observed apps, destinations
+  and ports with prior opt-in history. Show gaps that limit the comparison.
+- **Saved investigations.** Reopen a useful filter or set of connection
+  observations without reconstructing the investigation.
+- **Activity digest.** Summarize notable connection and policy changes over
+  a chosen period.
+- **Policy health and rollback.** Review orphaned, duplicate and broad rules
+  and preview what restoring a known configuration would change.
+- **Gaming mode.** Reduce interruptions for a play session and show when
+  normal prompt handling resumes.
+- **Schedules.** Let users review when a profile or rule is active and what
+  happens at the next scheduled change.
+- **Per-app traffic research.** Explore sent and received bandwidth counters
+  with attribution to the application.
+- **Application identity changes.** Review changes to an application's
+  identity that could affect its existing rules.
+- **Scoped history controls.** Explore a desktop workflow for retention
+  reduction and range deletion with preview and confirmation.
