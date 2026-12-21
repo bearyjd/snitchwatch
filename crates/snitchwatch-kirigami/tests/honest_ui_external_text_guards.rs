@@ -13,6 +13,16 @@
 
 const PAGES: &[(&str, &str, &[&str], usize)] = &[
     (
+        "ChangesPage.qml",
+        include_str!("../qml/ChangesPage.qml"),
+        &[
+            "history.notice",
+            "page.message",
+            "modelData",
+        ],
+        6,
+    ),
+    (
         "ConnectionActions.qml",
         include_str!("../qml/ConnectionActions.qml"),
         &["parent.text"],

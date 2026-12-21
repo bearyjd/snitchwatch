@@ -165,6 +165,30 @@ compare its stored rule snapshot with the current daemon rule. Stopping
 recording keeps the database and hides past pages until recording resumes.
 Delete uses a separate preview and confirmation.
 
+### What’s Changed
+
+In a desktop build from main, open **What’s Changed** after opting in to
+**Connection History**. Choose 24 hours, 7 days or 30 days and select
+**Compare periods**. The page compares
+that period with the same length of time immediately before it. For example,
+a seven-day comparison needs fourteen days of history for full coverage.
+
+Look for executable paths, destinations and ports that appear only in the
+recent records, or apps with at least three denied connections. Denials include default
+denials and blocklist matches. One stored record can represent several
+connections. Use **Show sample connections** to see up to three examples
+per finding. For a usable app and destination, **Draft a rule…** opens the
+rule editor. Check the proposed conditions and action before saving. The
+draft may cover more than one protocol.
+
+Marking a finding reviewed changes only this comparison. Refreshing, changing
+the period or leaving the page clears those marks.
+
+A difference describes the records available to Snitchwatch. It cannot tell
+you when an app was installed, whether it was updated or why its behavior
+changed. Read the coverage warnings before drawing conclusions. The comparison
+runs locally, writes no additional history and needs no external lookup.
+
 ### Autostart
 
 Snitchwatch can launch at login automatically. Toggle from

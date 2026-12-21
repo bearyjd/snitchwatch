@@ -75,6 +75,10 @@ run the same desktop release.
   retention stays in the bridge interface. Check the installed bridge's
   capability flags for server-side filtering and scoped deletion.
   [Connection-history implementation plan](docs/superpowers/plans/2026-10-28-connection-history-implementation.md)
+- [What’s Changed](README.md#whats-changed) is available in desktop source.
+  Compare opt-in history across adjacent periods, inspect example connections
+  and open an editable rule draft. Missing history limits the comparison.
+  The published r16.2 and r17 candidate bundles predate this page.
 
 ## Known-malware IP feeds
 
@@ -152,8 +156,6 @@ run the same desktop release.
 These are proposals with no release dates. Upvote ideas you would use and
 describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/snitchwatch/discussions/categories/ideas).
 
-- **Network change detection.** Compare newly observed apps, destinations
-  and ports with prior opt-in history. Show gaps that limit the comparison.
 - **Saved investigations.** Reopen a useful filter or set of connection
   observations without reconstructing the investigation.
 - **Activity digest.** Summarize notable connection and policy changes over

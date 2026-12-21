@@ -280,6 +280,7 @@ Kirigami.ApplicationWindow {
             about: aboutPageComponent,
             silentMode: silentModePageComponent,
             history: historyPageComponent,
+            changes: changesPageComponent,
             profiles: profilesPageComponent
         })
     }
@@ -583,8 +584,19 @@ Kirigami.ApplicationWindow {
         }
     }
     FirewallController { id: hostFirewallController }
-
     HistoryController { id: historyController }
+    HistoryController { id: changesHistoryController }
+    Component {
+        id: changesPageComponent
+        ChangesPage {
+            id: changesPage
+            routeActive: root.pageStack.currentItem === changesPage
+            history: changesHistoryController
+            bridgeConnected: bridgeFeed.ok
+            onHistoryRequested: nav.replaceMain(historyPageComponent)
+            onDraftRequested: prefillJson => root.openRuleEditor(prefillJson)
+        }
+    }
 
     Component {
         id: historyPageComponent
@@ -769,6 +781,7 @@ Kirigami.ApplicationWindow {
             rules: rulesPageComponent,
             hostFirewall: hostFirewallPageComponent,
             history: historyPageComponent,
+            changes: changesPageComponent,
             threatFeeds: threatFeedsPageComponent,
             blocklists: blocklistsPageComponent,
             traffic: trafficPageComponent,

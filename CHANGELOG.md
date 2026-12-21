@@ -13,6 +13,13 @@ with a separate Kirigami GUI build.
 [Changes through the Tower pin](https://github.com/bearyjd/snitchwatch/compare/r16.2...468425c1) ·
 [Tower pin](https://github.com/bearyjd/bazzite-tower/commit/7e81ad4e1f9e40b2e50fcd4bc78dcaa0d9388a34)
 
+### What’s Changed
+
+- Compare 24 hours, 7 days or 30 days of opt-in history with the previous
+  period. The desktop highlights newly observed apps, destinations and ports,
+  and repeated denials. Review examples or start a rule draft from one.
+  The page uses the existing history reader and reports limited coverage.
+
 ### IP research
 
 - Concrete public IPv4 connections gain **Research…**, a provider chooser, and

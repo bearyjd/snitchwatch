@@ -22,6 +22,8 @@ pub mod bridge_dispatch;
 pub mod bridge_feed;
 pub mod bridge_runtime;
 pub mod bulk_rules;
+pub mod changes;
+pub mod changes_controller;
 pub mod chip_grammar;
 pub mod clipboard;
 pub mod coexistence;
