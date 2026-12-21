@@ -6,6 +6,7 @@
         { name: "Geography", title: "Geography", first: "QQuickListView 'Countries by connections'" },
         { name: "Rules", title: "Rules", first: "QQuickListView" },
         { name: "Connection History", title: "Connection History", first: "GuardedButton 'Refresh'", loadingFocus: "ScrollView" },
+        { name: "What's Changed", title: "What's Changed", first: "Button 'Open Connection History'", loadingFocus: "ScrollView" },
         { name: "Threat Feeds", title: "Threat Feeds", first: "ScrollView" },
         { name: "Host Firewall", title: "Host Firewall", first: "GuardedRadioButton 'Live'", loadingFocus: "ScrollView" },
         { name: "Blocklists", title: "Blocklists", first: "FocusOrderListView" },
