@@ -110,6 +110,9 @@ pub const SUPPORT_BUNDLE_V1: &str = "supportBundleV1";
 /// Host executable evidence from a bounded set of current rules.
 pub const RULE_EXECUTABLE_EVIDENCE_V1: &str = "ruleExecutableEvidenceV1";
 
+/// Connection-local executable identity baselines.
+pub const RULE_EXECUTABLE_IDENTITY_V1: &str = "ruleExecutableIdentityV1";
+
 pub fn for_services(history_controls: bool, threat_feeds: bool) -> Vec<String> {
     let mut capabilities = advertised();
     if history_controls {
@@ -125,6 +128,7 @@ pub fn for_services(history_controls: bool, threat_feeds: bool) -> Vec<String> {
 pub fn advertised() -> Vec<String> {
     vec![
         RULE_EXECUTABLE_EVIDENCE_V1.to_string(),
+        RULE_EXECUTABLE_IDENTITY_V1.to_string(),
         APP_BOUND_RULES.to_string(),
         PROMPT_SLOT.to_string(),
         PAUSE_ANSWERS_WAITING.to_string(),
@@ -181,6 +185,7 @@ mod tests {
                 "action": "authenticated",
                 "capabilities": [
                     "ruleExecutableEvidenceV1",
+                    "ruleExecutableIdentityV1",
                     "appBoundRules",
                     "promptSlot",
                     "pauseAnswersWaiting",

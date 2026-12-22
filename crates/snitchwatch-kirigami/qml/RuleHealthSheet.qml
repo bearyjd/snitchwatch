@@ -33,6 +33,26 @@ SizedOverlaySheet {
         ? report.findings.filter(item => selectedCategory === "all" || item.kind === selectedCategory)
         : []
 
+    function identityStatus(identity) {
+        switch (identity?.state) {
+        case "recorded":
+            return "Recorded a baseline for " + identity.recorded + " executable paths in this bridge connection.";
+        case "noIdentities":
+            return "No reliable executable identities were available to record. Any earlier baseline was kept.";
+        case "baselineBudgetExhausted":
+            return "The bridge has reached its executable baseline limit. Try again after another baseline session ends.";
+        case "noBaseline":
+            return "Record an executable baseline in this bridge connection before comparing.";
+        case "directoryChanged":
+            return "The host directory identity changed. Record a new baseline to compare future checks.";
+        case "compared":
+            return "Compared " + identity.compared + " of " + identity.recorded + " baseline paths. "
+                + identity.changes.length + " had file identity or metadata differences. Other paths remain unknown.";
+        default:
+            return "";
+        }
+    }
+
     function clearReport() {
         snapshotJson = "";
         snapshot = null;
@@ -168,6 +188,28 @@ SizedOverlaySheet {
                 text: "Check host executable paths"
                 onClicked: executableEvidence.checkExecutables()
             }
+            Flow {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                Controls.Button {
+                    objectName: "healthRecordExecutableBaseline"
+                    enabled: sheet.listed && !executableEvidence.busy
+                    text: "Record executable baseline"
+                    onClicked: executableEvidence.recordExecutableBaseline()
+                }
+                Controls.Button {
+                    objectName: "healthCompareExecutableBaseline"
+                    enabled: sheet.listed && !executableEvidence.busy
+                    text: "Compare with baseline"
+                    onClicked: executableEvidence.compareExecutableBaseline()
+                }
+            }
+            Controls.Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: "The executable baseline lasts until the bridge disconnects. File identity and metadata changes cannot tell whether an app was updated."
+            }
             Controls.Label {
                 objectName: "healthExecutableStatus"
                 Layout.fillWidth: true
@@ -190,6 +232,26 @@ SizedOverlaySheet {
                         ? "Resolved " + hostPaths.evidence.checked + " of " + hostPaths.evidence.eligible
                           + " rules with eligible exact paths in the system bridge’s /usr/bin. Other paths are unknown. Container and sandbox paths may differ."
                         : ""
+                }
+                Controls.Label {
+                    objectName: "healthExecutableIdentityStatus"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: sheet.identityStatus(hostPaths.evidence?.identity)
+                }
+                Repeater {
+                    model: hostPaths.evidence?.identity?.changes || []
+                    delegate: Controls.Label {
+                        required property var modelData
+                        objectName: "healthExecutableIdentityChange"
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        text: modelData.path + (modelData.kind === "differentFile"
+                            ? " — file identity changed" : " — file metadata changed")
+                    }
                 }
                 Repeater {
                     model: hostPaths.evidence?.missing || []

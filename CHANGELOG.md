@@ -41,6 +41,8 @@ with a separate Kirigami GUI build.
   discards outdated findings when the rules change.
 - **Check host executable paths** reports exact rule paths missing from the
   system bridge's `/usr/bin` and shows how many eligible rules it could check.
+- Record and compare an executable baseline for the current bridge connection.
+  The inspector reports file identity and metadata changes for comparable paths.
 - The rules import preview lists current rules absent from a saved file.
   Applying the import leaves these rules in place.
 
