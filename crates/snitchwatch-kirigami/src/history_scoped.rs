@@ -1,7 +1,9 @@
 //! The scoped History preview and confirmation protocol.
 use serde_json::{json, Value};
-use snitchwatch_bridge::{history::settings::RETENTION_DAYS, ws_messages::HistoryControlToken};
+use snitchwatch_bridge::ws_messages::HistoryControlToken;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::history_clear::RETENTION_DAYS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -20,7 +22,7 @@ impl Scope {
         let current = current["retentionDays"].as_u64()?;
         let target = u16::try_from(days)
             .ok()
-            .filter(|d| RETENTION_DAYS.contains(d))?;
+            .filter(|d| RETENTION_DAYS.contains(&i64::from(*d)))?;
         let target_days = u64::from(target);
         (target_days < current || (days == continuation && target_days == current))
             .then_some(Self::Retention { days: target })

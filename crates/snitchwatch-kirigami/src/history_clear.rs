@@ -1,6 +1,6 @@
 //! The History page's Clear and retention rules, kept free of Qt so they can
 //! be tested directly: the preview-token store, the text for each reply kind
-//! of a clear, and the one retention change the page may request.
+//! of a clear, and retention requests.
 use serde_json::{json, Value};
 
 use crate::history_scoped::{Scope, UNCONFIRMED};
@@ -167,10 +167,10 @@ pub(crate) fn clear_result(reply: &Value) -> ClearResult {
 }
 
 /// The retention values the bridge accepts (`history::settings`).
-const RETENTION_DAYS: [i64; 3] = [7, 30, 90];
+pub(crate) const RETENTION_DAYS: [i64; 3] = [7, 30, 90];
 
 /// `historyRetention` for a raise only; the budget is sent as it stands.
-/// Shortening is the bridge's scoped eviction, which this page does not offer.
+/// Shortening uses the separate scoped preview and confirmation flow.
 pub(crate) fn retention_request(status: &Value, days: i32) -> Result<Value, &'static str> {
     let (Some(current), Some(budget)) = (
         status["retentionDays"].as_i64(),
