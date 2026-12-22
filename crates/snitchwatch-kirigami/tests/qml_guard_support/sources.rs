@@ -163,6 +163,10 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/GuardedMenuItem.qml"),
     ),
     ("AlertHost.qml", include_str!("../../qml/AlertHost.qml")),
+    (
+        "GamingModeDialog.qml",
+        include_str!("../../qml/GamingModeDialog.qml"),
+    ),
     ("AlertWindow.qml", include_str!("../../qml/AlertWindow.qml")),
     (
         "AnalysisExportSheet.qml",

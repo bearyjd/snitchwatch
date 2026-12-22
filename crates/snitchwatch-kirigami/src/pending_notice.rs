@@ -73,6 +73,8 @@ impl PendingTarget {
 pub(crate) enum NoticeEnd {
     /// It was never shown.
     NotShown,
+    /// Gaming Mode started before the notification was sent.
+    GamingQuiet,
     /// The user acted through it.
     Answered,
     /// Its buttons were voided by a new server.
@@ -120,8 +122,18 @@ pub(crate) async fn show_and_answer(
         (DENY_ACTION, "Deny"),
         (REVIEW_ACTION, "Review"),
     ];
-    let mut notice = match Notice::show(conn, SUMMARY, &body, &actions).await {
-        Ok(notice) => notice,
+    // The desktop decision may have queued this before Gaming Mode was
+    // started, while connecting to D-Bus or reading the Settings duration.
+    if crate::gaming_session::quiet() {
+        return NoticeEnd::GamingQuiet;
+    }
+    let mut notice = match Notice::show_if(conn, SUMMARY, &body, &actions, || {
+        !crate::gaming_session::quiet()
+    })
+    .await
+    {
+        Ok(Some(notice)) => notice,
+        Ok(None) => return NoticeEnd::GamingQuiet,
         Err(error) => {
             tracing::warn!(%error, "pending notification not shown");
             return NoticeEnd::NotShown;

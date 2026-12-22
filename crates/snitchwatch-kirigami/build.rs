@@ -131,6 +131,7 @@ fn main() {
                 "qml/SilentModeChoice.qml",
                 "qml/SilentModePage.qml",
                 "qml/AlertHost.qml",
+                "qml/GamingModeDialog.qml",
                 "qml/ScreenshotRunner.qml",
                 "qml/TextTrace.qml",
                 "qml/SegmentedChoice.qml",
@@ -182,6 +183,7 @@ fn main() {
     .file("src/wizard_controller.rs")
     .file("src/settings_controller.rs")
     .file("src/notification_controller.rs")
+    .file("src/gaming_session.rs")
     .file("src/tray_controller.rs")
     .file("src/prompt_slot_status.rs")
     .file("src/geo_model.rs")

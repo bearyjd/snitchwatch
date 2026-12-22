@@ -31,6 +31,7 @@ Labs.Menu {
     required property TrayController controller
     // The main window, for Show/Hide. Must provide raiseAndActivate().
     required property var window
+    property var gamingHost: null
     // A committed background Save must keep its outcome window available.
     property bool windowDismissalAllowed: true
 
@@ -50,6 +51,21 @@ Labs.Menu {
             if (!trayMenu.window.visible) trayMenu.window.raiseAndActivate();
             else if (trayMenu.windowDismissalAllowed) trayMenu.window.hide();
         }
+    }
+    Labs.MenuItem {
+        objectName: "trayGamingMode"
+        text: trayMenu.gamingHost ? trayMenu.gamingHost.gamingMenuText : "Gaming Mode…"
+        enabled: !!trayMenu.gamingHost
+        onTriggered: {
+            trayMenu.window.raiseAndActivate();
+            Qt.callLater(() => trayMenu.gamingHost.openGamingMode());
+        }
+    }
+    Labs.MenuItem {
+        objectName: "trayReviewGamingPrompt"
+        text: "Review a waiting prompt"
+        enabled: !!trayMenu.gamingHost && trayMenu.gamingHost.canReviewGamingPrompt
+        onTriggered: trayMenu.gamingHost.reviewGamingPrompt()
     }
     Labs.MenuItem {
         separator: true

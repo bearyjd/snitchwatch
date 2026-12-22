@@ -24,12 +24,49 @@ Item {
     signal notice(string text)
 
     property alias alert: alertWindow
+    property alias gamingDialog: gamingDialog
     // The alert is up and has keyboard focus: the user is looking at it.
     // main.qml hands it to NotificationController, which posts a desktop
     // notice for a prompt still waiting if this is false after the grace period.
     readonly property bool alertFocused: alertWindow.visible
         && alertWindow.activeFocusItem !== null
     readonly property string mode: host.settings ? host.settings.silentMode : ""
+
+    // Gaming Mode gates presentation only. Selecting one row from the
+    // tray never re-enables automatic presentation for its successor.
+    readonly property bool gamingQuiet: game.remainingSeconds > 0
+    readonly property bool asks: host.mode === "" || host.mode === "off"
+    readonly property bool canReviewGamingPrompt: gamingQuiet && asks
+        && Boolean(bridgeFeed?.ok) && alertWindow.rowId !== ""
+        && alertWindow.rowId !== alertWindow.handledRowId
+    readonly property string gamingMenuText: gamingQuiet
+        ? "Gaming Mode (" + gamingDialog.remainingText + " left)…" : "Gaming Mode…"
+    property string manualGamingRow: ""
+
+    GamingSession { id: game }
+    GamingModeDialog { id: gamingDialog; session: game }
+
+    Timer {
+        interval: 500
+        repeat: true
+        running: host.gamingQuiet
+        onTriggered: game.tick()
+    }
+
+    function openGamingMode() {
+        gamingDialog.open();
+    }
+
+    function reviewGamingPrompt() {
+        if (!canReviewGamingPrompt)
+            return;
+        alertWindow.dismissedRowId = "";
+        manualGamingRow = alertWindow.rowId;
+        alertWindow.requestActivate();
+    }
+
+    onCanReviewGamingPromptChanged: if (!canReviewGamingPrompt) manualGamingRow = ""
+
 
     Binding {
         target: Durations
@@ -62,7 +99,12 @@ Item {
         id: alertWindow
         model: host.model
         bridgeFeed: host.bridgeFeed
-        active: host.mode === "" || host.mode === "off"
+        active: host.asks && (!host.gamingQuiet || (host.canReviewGamingPrompt
+            && host.manualGamingRow === alertWindow.rowId))
+        onRowIdChanged: {
+            if (host.manualGamingRow !== alertWindow.rowId)
+                host.manualGamingRow = "";
+        }
         onExplained: text => host.notice(text)
     }
 }

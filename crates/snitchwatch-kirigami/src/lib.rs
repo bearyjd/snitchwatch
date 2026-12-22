@@ -44,6 +44,7 @@ pub mod geo;
 pub mod geo_model;
 pub mod gui_lag;
 pub(crate) mod history_clear;
+pub mod gaming_session;
 mod history_scoped;
 pub mod history_controller;
 pub mod process_details_controller;

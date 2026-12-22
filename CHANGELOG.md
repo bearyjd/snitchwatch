@@ -19,6 +19,13 @@ with a separate Kirigami GUI build.
   Reopen a search against current history, or remove it without changing
   recorded events. Save and reopen require a bridge with `historyFilterV1`.
 
+### Gaming Mode
+
+- Start a 15-, 30-, or 60-minute presentation break from the tray. Open an
+  individual waiting prompt on request or end the session early. Automatic
+  prompt windows and new pending-decision notifications resume when the
+  timer expires. Filtering and prompt deadlines stay in effect.
+
 ### Rule Health Inspector
 
 - **Rules → Analyze rules** opens a filterable review of duplicate, broad,

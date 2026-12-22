@@ -255,6 +255,26 @@ an app was uninstalled.
 applying any changes. It lists current rules absent from the file separately.
 Applying the import leaves those rules in place.
 
+### Gaming Mode
+
+In a desktop build from main, use the tray menu’s **Gaming Mode…** to
+start a quiet session for 15, 30, or 60 minutes. The menu and dialog show
+the remaining time. Use **End Gaming Mode now** to return early. **Review
+a waiting prompt** in the tray opens one available prompt without ending
+the session.
+
+Gaming Mode hides automatic prompt windows and holds back new
+pending-decision notifications. Notifications already delivered can
+remain visible, and other daemon notices still appear. Firewall filtering,
+Silent Mode choices, and decision deadlines stay in effect. If a prompt
+goes unanswered, the daemon’s configured default action applies as usual.
+
+Time spent suspended counts toward the duration. Disconnecting or
+reconnecting the bridge leaves the timer running. Quitting and restarting
+the desktop app ends the session. For decisions that were recorded, use
+Connections or opt-in Connection History. Gaming Mode cannot tally every
+unanswered decision because the daemon may omit some default decisions.
+
 ### Autostart
 
 Snitchwatch can launch at login automatically. Toggle from

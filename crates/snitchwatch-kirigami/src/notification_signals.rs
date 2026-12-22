@@ -181,25 +181,35 @@ pub(crate) struct Notice {
 }
 
 impl Notice {
-    /// Show a notification with `actions` (key, label). Listens first, in
-    /// this order: owner changes, the owner, the server's signals, then
-    /// `Notify`. If the reply comes from a different owner, the server
-    /// changed in between: the notification is closed on the server that
-    /// answered, and nothing is returned.
+    #[cfg(test)]
     pub(crate) async fn show(
         conn: &Connection,
         summary: &str,
         body: &str,
         actions: &[(&str, &str)],
     ) -> zbus::Result<Self> {
-        let dbus = DBusProxy::new(conn).await?;
-        let owner_changes = hear_owner_changes(&dbus).await?;
-        Self::show_heard(conn, &dbus, owner_changes, summary, body, actions).await
+        Ok(Self::show_if(conn, summary, body, actions, || true)
+            .await?
+            .expect("unconditional test notification"))
     }
 
-    /// The rest of [`Notice::show`], once `owner_changes` is heard. Apart so
-    /// a test can take the server's name in between, as a server started on
-    /// demand does.
+    /// Subscribe to owner changes and server signals, then check permission
+    /// immediately before Notify. None means no notification was sent.
+    /// If a different owner answers, close the notification on that server.
+    pub(crate) async fn show_if(
+        conn: &Connection,
+        summary: &str,
+        body: &str,
+        actions: &[(&str, &str)],
+        send: impl FnOnce() -> bool,
+    ) -> zbus::Result<Option<Self>> {
+        let dbus = DBusProxy::new(conn).await?;
+        let owner_changes = hear_owner_changes(&dbus).await?;
+        Self::show_heard(conn, &dbus, owner_changes, summary, body, actions, send).await
+    }
+
+    /// Set up the server subscription once owner changes are heard. Kept
+    /// separate so tests can start a server after the first subscription.
     async fn show_heard(
         conn: &Connection,
         dbus: &DBusProxy<'_>,
@@ -207,7 +217,8 @@ impl Notice {
         summary: &str,
         body: &str,
         actions: &[(&str, &str)],
-    ) -> zbus::Result<Self> {
+        send: impl FnOnce() -> bool,
+    ) -> zbus::Result<Option<Self>> {
         // A server that starts on demand (dunst, say) has no owner until
         // something calls it; notify-rust's `Notify` used to start it.
         if let Err(error) = dbus
@@ -228,6 +239,9 @@ impl Notice {
             .iter()
             .flat_map(|(key, label)| [*key, *label])
             .collect();
+        if !send() {
+            return Ok(None);
+        }
         let reply = conn
             .call_method(
                 Some(SERVER),
@@ -268,13 +282,13 @@ impl Notice {
             owner: owner.clone(),
             id,
         });
-        Ok(Self {
+        Ok(Some(Self {
             conn: conn.clone(),
             owner,
             id,
             signals,
             owner_changes,
-        })
+        }))
     }
 
     /// Wait for one of `keys`, the notice closing, the server changing, or

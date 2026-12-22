@@ -382,7 +382,7 @@ fn the_silent_mode_list_matches_rust() {
 /// Closing the window still only hides it to the tray (`main.qml`), and that
 /// changes nothing about prompts: the alert is its own window. `AlertHost`
 /// reports only the silent mode to Rust (never the window's visibility) and
-/// shows the alert whenever silent mode is off.
+/// applies the independent, explicitly timed Gaming Mode presentation gate.
 #[test]
 fn a_hidden_main_window_does_not_change_how_prompts_are_handled() {
     let main = code_lines(MAIN_QML);
@@ -401,8 +401,10 @@ fn a_hidden_main_window_does_not_change_how_prompts_are_handled() {
         "AlertHost must report only the mode to Rust, not the window's visibility"
     );
     assert!(
-        host.contains("active: host.mode === \"\" || host.mode === \"off\""),
-        "the alert must show whenever silent mode is off, whatever the main window does"
+        host.contains("readonly property bool asks: host.mode === \"\" || host.mode === \"off\"")
+            && host.contains("active: host.asks && (!host.gamingQuiet || (host.canReviewGamingPrompt")
+            && host.contains("host.manualGamingRow === alertWindow.rowId"),
+        "alert presentation must depend on Ask, the timed session, and explicit review of the current row"
     );
     assert!(main.contains("AlertHost {"), "main.qml lost the AlertHost");
     assert!(
