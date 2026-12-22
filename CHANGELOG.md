@@ -32,6 +32,9 @@ with a separate Kirigami GUI build.
   period. The desktop highlights newly observed apps, destinations and ports,
   and repeated denials. Review examples or start a rule draft from one.
   The page uses the existing history reader and reports limited coverage.
+- **Activity Digest** summarizes recorded verdict rows, known gaps and
+  uncovered time for the chosen recent period. Different versions of a named
+  rule are shown only when recorded daemon evidence supports them.
 
 ### IP research
 

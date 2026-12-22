@@ -150,7 +150,7 @@ Kirigami.ScrollablePage {
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: "Compare recent recorded connections with the preceding period of the same length."
+            text: "Review an activity digest for the selected period and compare it with the preceding period of the same length."
         }
         Controls.Label {
             Layout.fillWidth: true
@@ -221,6 +221,11 @@ Kirigami.ScrollablePage {
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             text: page.scanning ? "Records checked: " + comparison.scanned : page.message
+        }
+
+        ActivityDigest {
+            Layout.fillWidth: true
+            summary: page.report ? page.report.digest : null
         }
 
         Kirigami.Heading {

@@ -49,10 +49,11 @@ Window {
             Qt.quit();
         }
     }
-    function event(id, ts, host) {
+    function event(id, ts, host, hash = null) {
         return { id: id, ts_ms: ts, process_path: "/usr/bin/demo",
                  dst_host: host, dst_ip: "192.0.2.10", dst_port: 443,
                  protocol: "tcp", action: "allow", rule_name: "<b>literal</b>",
+                 answered_by: "rule", rule_hash: hash,
                  repeat_count: 1, truncated: false, possible_duplicate: false };
     }
 
@@ -97,9 +98,13 @@ Window {
                 window_lo_ms: first ? split : probe.now - 3 * probe.day,
                 window_hi_ms: first ? probe.now : split,
                 end: first ? "More" : "OldestRecorded",
-                next_cursor: first ? { generation: "0123456789abcdef", tsMs: split, id: 2 } : null,
-                coverage: [],
-                events: first ? [probe.event(2, probe.now - 1000, "new.example.org")]
+                next_cursor: first ? { generation: "0123456789abcdef", tsMs: split, id: 3 } : null,
+                coverage: first ? [{ kind: "Recorded", start_ms: split, end_ms: probe.now }] : [],
+                gaps: first ? [{ start_ms: probe.now - 2300, end_ms: probe.now - 2100 }] : [],
+                events: first ? [
+                    probe.event(3, probe.now - 900, "new.example.org", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                    probe.event(2, probe.now - 1000, "new.example.org", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+                ]
                               : [probe.event(1, split - 1000, "old.example.org")]
             });
             canOlder = first;
@@ -152,7 +157,17 @@ Window {
             Qt.callLater(() => safely(() => {
                 const page = comparisonPage;
                 check(!page.scanning && page.report, "comparison failed: " + page.message);
-                check(page.report.recentCount === 1 && page.report.baselineCount === 1, "bad totals");
+                check(page.report.recentCount === 2 && page.report.baselineCount === 1, "bad totals");
+                const digest = page.report.digest;
+                check(digest.allowed === 2 && digest.gapRegions === 1 && digest.gapMs === 200,
+                      "digest did not isolate the selected period and its gap");
+                const counts = find(page, "activityDigestCounts");
+                const coverage = find(page, "activityDigestCoverage");
+                const rule = find(page, "activityDigestRule");
+                check(counts && counts.visible && counts.text.includes("2 allowed"), "digest count missing");
+                check(coverage && coverage.text.includes("Reported gap regions: 1"), "digest coverage missing");
+                check(rule && rule.textFormat === Text.PlainText && rule.text.includes("<b>literal</b>"),
+                      "observed rule versions were missing or rendered as markup");
                 const sampleButton = find(page, "changesSamples");
                 const reviewed = find(page, "changesReviewed");
                 check(sampleButton && reviewed, "finding controls were not created");

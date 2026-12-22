@@ -81,6 +81,9 @@ run the same desktop release.
 - [What’s Changed](README.md#whats-changed) is available in desktop source.
   Compare opt-in history across adjacent periods, inspect example connections
   and open an editable rule draft. Missing history limits the comparison.
+  Activity Digest on the same page summarizes the selected period's recorded
+  verdict counts, coverage and gaps. It cites differences between recorded
+  versions of named rules when the daemon reported them in that window.
   The published r16.2 and r17 candidate bundles predate this page.
 
 ## Known-malware IP feeds
@@ -167,8 +170,6 @@ These are proposals with no release dates. Upvote ideas you would use and
 describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/snitchwatch/discussions/categories/ideas).
 
 - **Saved connection observations.** Reopen a chosen set of records later.
-- **Activity digest.** Summarize notable connection and policy changes over
-  a chosen period.
 - **Orphaned rules and rollback.** Identify rules for removed applications
   and preview what restoring a known configuration would change.
 - **Gaming mode.** Reduce interruptions for a play session and show when
