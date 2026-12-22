@@ -56,9 +56,10 @@ run the same desktop release.
 - The bridge can also shorten retention and delete a time range, each as a
   preview and then a confirm, advertised as `historyScopedDeleteV1`
   ([#477](https://github.com/bearyjd/snitchwatch/pull/477), hardened in
-  [#481](https://github.com/bearyjd/snitchwatch/pull/481)). The desktop does
-  not use these requests yet. Range deletion refuses to remove every stored
-  event, which requires Clear. Reducing the storage budget stays refused.
+  [#481](https://github.com/bearyjd/snitchwatch/pull/481)). Current desktop
+  source exposes both controls, with explicit confirmation of the UTC range
+  or shorter retention. Range deletion refuses to remove every stored event,
+  which requires Clear. Reducing the storage budget stays refused.
   [#519](https://github.com/bearyjd/snitchwatch/pull/519)
 - The History page uses `historyFilterV1` for server-side filtering and time
   ranges. It shows parsed search chips, a range picker and the time span
@@ -74,9 +75,9 @@ run the same desktop release.
   evidence. The desktop shows redacted recorded and current rule snapshots,
   supports page filters and bounded older-page search, and labels gap loss
   totals as estimates. Plain-language gap-cause labels, a Clear action with a
-  preview, and a raise-only retention picker are also in the source; shortening
-  retention stays in the bridge interface. Check the installed bridge's
-  capability flags for server-side filtering and scoped deletion.
+  preview, and a raise-only retention picker are also in the source.
+  Shortening has a separate preview. Check the installed bridge's capability
+  flags for server-side filtering and scoped deletion.
   [Connection-history implementation plan](docs/superpowers/plans/2026-10-28-connection-history-implementation.md)
 - [What’s Changed](README.md#whats-changed) is available in desktop source.
   Compare opt-in history across adjacent periods, inspect example connections
@@ -180,5 +181,3 @@ describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/sni
   with attribution to the application.
 - **Application identity changes.** Review changes to an application's
   identity that could affect its existing rules.
-- **Scoped history controls.** Explore a desktop workflow for retention
-  reduction and range deletion with preview and confirmation.

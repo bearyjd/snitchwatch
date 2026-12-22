@@ -62,8 +62,7 @@ fn every_kind() -> Vec<(Outcome, bool)> {
         Outcome::TooManyCarried,
         Outcome::InvalidRequest,
         Outcome::Deleted,
-        // Replies to the scoped removals (PR 10b), which this GUI does not
-        // send yet: unrecognised here.
+        // These replies belong to scoped removals, not Clear.
         Outcome::Removed { events: 2 },
         Outcome::PartiallyRemoved { events: 2 },
         Outcome::RemovedNotResumed { events: 2 },

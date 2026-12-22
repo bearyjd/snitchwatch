@@ -1,13 +1,16 @@
 //! The History page's Clear and retention rules, kept free of Qt so they can
 //! be tested directly: the preview-token store, the text for each reply kind
-//! of a clear, and the one retention change the page may request.
+//! of a clear, and retention requests.
 use serde_json::{json, Value};
+
+use crate::history_scoped::{Scope, UNCONFIRMED};
 
 /// What a preview was requested for. A token is spent only for that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Purpose {
     Clear,
     Delete,
+    Scoped(Scope),
 }
 
 /// What the one request in flight is, so its reply is read as that.
@@ -18,6 +21,7 @@ pub(crate) enum Op {
     Preview(Purpose),
     Clear,
     Retention(u16),
+    Scoped(Scope),
 }
 
 /// At most one preview token. Tokens belong to one bridge connection, so the
@@ -163,10 +167,10 @@ pub(crate) fn clear_result(reply: &Value) -> ClearResult {
 }
 
 /// The retention values the bridge accepts (`history::settings`).
-const RETENTION_DAYS: [i64; 3] = [7, 30, 90];
+pub(crate) const RETENTION_DAYS: [i64; 3] = [7, 30, 90];
 
 /// `historyRetention` for a raise only; the budget is sent as it stands.
-/// Shortening is the bridge's scoped eviction, which this page does not offer.
+/// Shortening uses the separate scoped preview and confirmation flow.
 pub(crate) fn retention_request(status: &Value, days: i32) -> Result<Value, &'static str> {
     let (Some(current), Some(budget)) = (
         status["retentionDays"].as_i64(),
@@ -200,6 +204,7 @@ pub(crate) fn lost_reply_notice(op: &Op, held: Option<String>) -> Option<String>
              may not have changed; check the status below."
                 .to_owned(),
         ),
+        Op::Scoped(_) => Some(UNCONFIRMED.to_owned()),
         _ => held,
     }
 }
@@ -216,6 +221,7 @@ pub(crate) fn unconfirmed_notice(op: &Op, held: Option<&str>) -> String {
         Op::Retention(_) => {
             "The bridge did not confirm the retention change. Refresh to check the retention."
         }
+        Op::Scoped(_) => UNCONFIRMED,
         _ => "The bridge did not confirm the request. Refresh to check its current state.",
     };
     match held {

@@ -114,18 +114,20 @@ with a separate Kirigami GUI build.
   [#468](https://github.com/bearyjd/snitchwatch/pull/468)
 - History has a Clear action and a retention picker. Clear previews the exact count the bridge reports and
   then confirms with that preview. Recording and settings stay as they were. The picker can only raise
-  retention (7, 30 or 90 days); shortening is shown as unavailable. Both appear only when the bridge
+  retention (7, 30 or 90 days). Both appear only when the bridge
   advertises `historyControlV1`, and older bridges show a single unavailable message. Checked with headless
   Qt tests only, not against a live bridge or on screen.
   [#475](https://github.com/bearyjd/snitchwatch/pull/475)
 - Operator docs cover where history lives on disk, excluding it from backups, multi-user systems, and the
   order to uninstall in. A packaging check keeps the docs in step with the code and the service unit.
   [#469](https://github.com/bearyjd/snitchwatch/pull/469)
+- Connection History now previews and confirms UTC time-range deletion and
+  shorter retention on a compatible bridge. The desktop distinguishes partial
+  removal, failure to resume recording, and an unknown outcome. Reconnect or
+  history invalidation discards an outstanding preview.
 - The bridge can shorten history retention and delete a time range, each as a preview and then a confirm,
   evicting in small chunks and recording each as an eviction gap. It advertises `historyScopedDeleteV1`
-  alongside `historyControlV1`; an older bridge does not, so treat the feature as unavailable there. The
-  desktop does not use these requests yet: its retention picker still only raises retention and there is no
-  range-delete dialog. Reducing the storage budget stays refused. Hardening after review: a refused
+  alongside `historyControlV1`. Reducing the storage budget stays refused. Hardening after review: a refused
   continuation can be previewed again, the checksum binds each row's id and timestamp, a continuation scans
   only the rows frozen at preview, the check against removing every stored event is repeated at confirm, and
   the clock-slew allowance is capped at 3 minutes. Tested against the in-process rig only, not a live daemon

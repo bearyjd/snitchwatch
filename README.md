@@ -156,7 +156,7 @@ services, ports, and zones present in only one scope.
 ### Connection history
 
 The bridge keeps local SQLite history when recording has been enabled. Recording
-is off by default. On an r17 source build with a compatible bridge, open
+is off by default. On a desktop build with a compatible bridge, open
 **Connection History** to review the storage disclosure and opt in. Filter the
 displayed page by application, destination, time, or outcome. **Find older
 match** checks up to eight preceding pages at a time. Coverage markings and
@@ -164,6 +164,15 @@ estimated gaps describe what the bridge could observe. Select a record to
 compare its stored rule snapshot with the current daemon rule. Stopping
 recording keeps the database and hides past pages until recording resumes.
 Delete uses a separate preview and confirmation.
+
+On current source builds, a bridge with `historyScopedDeleteV1` also offers
+**Delete a time range…** and **Preview shorter retention…**. Enter the range
+in UTC. Its start is included and its end is excluded. Deletion includes
+events hidden by filters. Review the count and confirm the specific removal. For shorter retention, the preview
+shows how many events would be removed and the new retention setting.
+Use Clear to remove all stored events. A removal can stop partway or fail
+to restart recording. Check the result and current status before retrying.
+These controls leave the storage budget unchanged.
 
 ### What’s Changed
 

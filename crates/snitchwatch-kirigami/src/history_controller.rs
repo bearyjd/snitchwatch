@@ -14,6 +14,7 @@ use crate::bridge_runtime::ReceivedServerMessage;
 use crate::history_clear::{
     clear_result, lost_reply_notice, retention_request, unconfirmed_notice, Op, Previews, Purpose,
 };
+use crate::history_scoped::{self, Preview as ScopedPreview, Scope};
 use crate::history_search::{event_keys, Applied, Failure, Next, Search, TOO_SLOW_TEXT};
 
 const PAGE_SIZE: usize = 50;
@@ -43,6 +44,9 @@ pub mod qobject {
         #[qproperty(QString, delete_json, cxx_name = "deleteJson")]
         #[qproperty(bool, control_available, cxx_name = "controlAvailable")]
         #[qproperty(QString, clear_json, cxx_name = "clearJson")]
+        #[qproperty(bool, scoped_available, cxx_name = "scopedAvailable")]
+        #[qproperty(QString, scoped_json, cxx_name = "scopedJson")]
+        #[qproperty(i32, retention_continuation, cxx_name = "retentionContinuation")]
         #[qproperty(QString, notice)]
         #[qproperty(bool, filter_available, cxx_name = "filterAvailable")]
         #[qproperty(QString, search_json, cxx_name = "searchJson")]
@@ -83,6 +87,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setRetention"]
         fn raise_retention(self: Pin<&mut HistoryController>, days: i32);
+        #[qinvokable]
+        #[cxx_name = "previewRangeDelete"]
+        fn preview_range_delete(self: Pin<&mut HistoryController>, from_ms: i64, to_ms: i64);
+        #[qinvokable]
+        #[cxx_name = "previewRetentionReduction"]
+        fn preview_retention_reduction(self: Pin<&mut HistoryController>, days: i32);
+        #[qinvokable]
+        #[cxx_name = "confirmScoped"]
+        fn confirm_scoped(self: Pin<&mut HistoryController>);
+        #[qinvokable]
+        #[cxx_name = "cancelScoped"]
+        fn cancel_scoped(self: Pin<&mut HistoryController>);
         #[qinvokable]
         fn evidence(self: Pin<&mut HistoryController>, row: i32);
         #[qinvokable]
@@ -136,6 +152,10 @@ pub struct HistoryControllerRust {
     delete_json: QString,
     control_available: bool,
     clear_json: QString,
+    scoped_available: bool,
+    scoped_json: QString,
+    scoped_preview: Option<ScopedPreview>,
+    retention_continuation: i32,
     evidence_json: QString,
     event_keys: Vec<Value>,
     notice: QString,
@@ -265,8 +285,10 @@ impl qobject::HistoryController {
         this.active = false;
         this.session = None;
         this.pending = None;
+        if matches!(this.pending_op, Op::Scoped(_)) {
+            this.held_notice = Some(history_scoped::UNCONFIRMED.to_owned());
+        }
         this.pending_op = Op::Other;
-        this.held_notice = None;
         this.generation = None;
         this.refresh_needed = false;
         this.search.reset();
@@ -278,6 +300,7 @@ impl qobject::HistoryController {
         self.as_mut().set_notice(QString::default());
         self.as_mut().clear_pages();
         self.as_mut().set_control_available(false);
+        self.as_mut().set_scoped_available(false);
         self.discard_previews();
     }
 
@@ -291,8 +314,12 @@ impl qobject::HistoryController {
             let mut this = self.as_mut().rust_mut();
             this.session = session;
             this.pending = None;
+            let was_scoped = matches!(this.pending_op, Op::Scoped(_));
             this.pending_op = Op::Other;
-            this.held_notice = None;
+            if was_scoped {
+                this.held_notice = Some(history_scoped::UNCONFIRMED.to_owned());
+            }
+            let notice = this.held_notice.clone();
             this.generation = None;
             this.refresh_needed = false;
             self.as_mut().set_busy(false);
@@ -302,6 +329,12 @@ impl qobject::HistoryController {
             let control = session.is_some()
                 && handles.as_ref().and_then(|h| h.history_control_session()) == session;
             self.as_mut().set_control_available(control);
+            let scoped = session.is_some()
+                && handles
+                    .as_ref()
+                    .and_then(|h| h.history_scoped_delete_session())
+                    == session;
+            self.as_mut().set_scoped_available(scoped);
             // `filter` and `range` go only to a bridge that advertised them.
             let filter = session.is_some()
                 && handles.as_ref().and_then(|h| h.history_filter_session()) == session;
@@ -314,6 +347,9 @@ impl qobject::HistoryController {
             if session.is_some() {
                 self.as_mut().refresh();
             }
+            if let Some(notice) = notice {
+                self.as_mut().set_notice(QString::from(notice));
+            }
         } else if self
             .pending
             .as_ref()
@@ -324,8 +360,21 @@ impl qobject::HistoryController {
             let held = this.held_notice.take();
             this.pending = None;
             self.as_mut().set_busy(false);
+            let notice = unconfirmed_notice(&op, held.as_deref());
+            if matches!(op, Op::Scoped(_)) {
+                self.as_mut().refresh_scoped_status(notice);
+            } else {
+                self.as_mut().set_notice(QString::from(notice));
+            }
+        }
+        if self
+            .scoped_preview
+            .as_ref()
+            .is_some_and(|preview| !preview.live())
+        {
+            self.as_mut().cancel_scoped();
             self.as_mut()
-                .set_notice(QString::from(unconfirmed_notice(&op, held.as_deref())));
+                .set_notice(QString::from("The removal preview expired. Preview again."));
         }
         if self.refresh_needed && !self.busy && session.is_some() {
             self.refresh();
@@ -373,7 +422,8 @@ impl qobject::HistoryController {
         sent
     }
 
-    fn refresh(self: Pin<&mut Self>) {
+    fn refresh(mut self: Pin<&mut Self>) {
+        self.as_mut().cancel_scoped();
         self.request_status();
     }
 
@@ -490,7 +540,8 @@ impl qobject::HistoryController {
     fn discard_previews(mut self: Pin<&mut Self>) {
         self.as_mut().rust_mut().previews.discard();
         self.as_mut().set_delete_json(QString::default());
-        self.set_clear_json(QString::default());
+        self.as_mut().set_clear_json(QString::default());
+        self.cancel_scoped();
     }
 
     fn preview_clear(mut self: Pin<&mut Self>) {
@@ -531,8 +582,7 @@ impl qobject::HistoryController {
     }
 
     fn raise_retention(self: Pin<&mut Self>, days: i32) {
-        let status =
-            serde_json::from_str::<Value>(&self.status_json.to_string()).unwrap_or(Value::Null);
+        let status = self.status();
         if !self.control_available {
             self.set_notice(QString::from(
                 "This bridge does not offer history controls. Retention was not changed.",
@@ -546,6 +596,97 @@ impl qobject::HistoryController {
             }
             Err(why) => self.set_notice(QString::from(why)),
         }
+    }
+
+    fn scoped_session_ready(&self) -> bool {
+        self.scoped_available
+            && self.active
+            && self.generation.is_some()
+            && self.session.is_some()
+            && crate::bridge_runtime::handles().and_then(|h| h.history_scoped_delete_session())
+                == self.session
+            && self.status()["enabled"] == true
+    }
+
+    fn status(&self) -> Value {
+        serde_json::from_str(&self.status_json.to_string()).unwrap_or(Value::Null)
+    }
+
+    fn preview_range_delete(mut self: Pin<&mut Self>, from_ms: i64, to_ms: i64) {
+        let Some(scope) = Scope::range(from_ms, to_ms) else {
+            self.as_mut().cancel_scoped();
+            self.set_notice(QString::from(
+                "Enter an increasing UTC range with an end at or before now.",
+            ));
+            return;
+        };
+        self.request_scoped_preview(scope);
+    }
+
+    fn preview_retention_reduction(mut self: Pin<&mut Self>, days: i32) {
+        let Some(scope) = Scope::retention(days, &self.status(), self.retention_continuation)
+        else {
+            self.as_mut().cancel_scoped();
+            self.set_notice(QString::from(
+                "Choose a shorter retention than the current setting.",
+            ));
+            return;
+        };
+        self.request_scoped_preview(scope);
+    }
+
+    fn request_scoped_preview(mut self: Pin<&mut Self>, scope: Scope) {
+        if !self.scoped_session_ready() || self.busy {
+            self.as_mut().cancel_scoped();
+            self.set_notice(QString::from(
+                "Scoped history controls are not ready. Refresh before previewing removal.",
+            ));
+            return;
+        }
+        self.as_mut().discard_previews();
+        self.send_op(scope.preview_request(), Op::Preview(Purpose::Scoped(scope)));
+    }
+
+    fn confirm_scoped(mut self: Pin<&mut Self>) {
+        let preview = self.as_mut().rust_mut().scoped_preview.take();
+        self.as_mut().set_scoped_json(QString::default());
+        let ready = self.scoped_session_ready() && !self.busy;
+        let sent = ready
+            && preview.filter(ScopedPreview::live).is_some_and(|preview| {
+                let sent = self.as_mut().send_op(
+                    preview.scope.confirm_request(preview.token),
+                    Op::Scoped(preview.scope),
+                );
+                if sent {
+                    if let Scope::Retention { days } = preview.scope {
+                        self.as_mut().set_retention_continuation(i32::from(days));
+                    }
+                }
+                sent
+            });
+        if !sent {
+            self.set_notice(QString::from(
+                "No removal was confirmed. Preview again to review the current history.",
+            ));
+        }
+    }
+
+    fn cancel_scoped(mut self: Pin<&mut Self>) {
+        let mut this = self.as_mut().rust_mut();
+        this.scoped_preview = None;
+        if matches!(this.pending_op, Op::Preview(Purpose::Scoped(_))) {
+            this.pending = None;
+            this.pending_op = Op::Other;
+            self.as_mut().set_busy(false);
+        }
+        self.set_scoped_json(QString::default());
+    }
+
+    fn refresh_scoped_status(mut self: Pin<&mut Self>, notice: String) {
+        self.as_mut().invalidate_view();
+        self.as_mut().rust_mut().held_notice = Some(notice.clone());
+        self.as_mut().request_status();
+        self.set_notice(QString::from(notice));
     }
 
     fn evidence(mut self: Pin<&mut Self>, row: i32) {
@@ -583,8 +724,46 @@ impl qobject::HistoryController {
         let was_query =
             self.query_id.as_deref() == self.pending.as_ref().map(|(id, _)| id.as_str());
         let op = std::mem::take(&mut self.as_mut().rust_mut().pending_op);
-        self.as_mut().rust_mut().pending = None;
+        let sent_at = self
+            .as_mut()
+            .rust_mut()
+            .pending
+            .take()
+            .map(|(_, time)| time);
         self.as_mut().set_busy(false);
+        if let Op::Scoped(scope) = op {
+            let result = history_scoped::outcome(&reply);
+            if let Scope::Retention { days } = scope {
+                self.as_mut()
+                    .set_retention_continuation(if result.may_continue {
+                        i32::from(days)
+                    } else {
+                        0
+                    });
+            }
+            self.refresh_scoped_status(result.text);
+            return;
+        }
+        if let Op::Preview(Purpose::Scoped(scope)) = op {
+            if self.scoped_session_ready() && reply["outcome"] == "previewed" {
+                if let Some((preview, shown)) =
+                    sent_at.and_then(|at| ScopedPreview::from_reply(scope, at, &reply))
+                {
+                    self.as_mut().rust_mut().scoped_preview = Some(preview);
+                    self.set_scoped_json(QString::from(shown.to_string()));
+                    return;
+                }
+            }
+            if let Scope::Retention { days } = scope {
+                if self.retention_continuation == i32::from(days)
+                    && reply["outcome"] == "unavailable"
+                {
+                    self.as_mut().set_retention_continuation(0);
+                }
+            }
+            self.set_notice(QString::from(history_scoped::preview_notice(&reply)));
+            return;
+        }
         if op == Op::Clear {
             let result = clear_result(&reply);
             if result.refresh && self.as_mut().request_status() {
