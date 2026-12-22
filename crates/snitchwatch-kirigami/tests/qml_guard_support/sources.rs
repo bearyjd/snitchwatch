@@ -450,6 +450,8 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/ProfileAuditSection.qml"),
     ),
     ("ProfilesPage.qml", PROFILES_PAGE),
+    ("ScheduleSheet.qml", include_str!("../../qml/ScheduleSheet.qml")),
+    ("WeeklySchedule.qml", include_str!("../../qml/WeeklySchedule.qml")),
     (
         "PromptSlotBanner.qml",
         include_str!("../../qml/PromptSlotBanner.qml"),

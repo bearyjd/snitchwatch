@@ -109,6 +109,8 @@ fn main() {
                 "qml/RulesImportSheet.qml",
                 "qml/RuleEditorSheet.qml",
                 "qml/ProfilesPage.qml",
+                "qml/ScheduleSheet.qml",
+                "qml/WeeklySchedule.qml",
                 "qml/ProfileAuditSection.qml",
                 "qml/HistoryPage.qml",
                 "qml/HistoryScopedControls.qml",

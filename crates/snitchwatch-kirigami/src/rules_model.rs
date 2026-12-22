@@ -207,6 +207,10 @@ pub mod qobject {
         #[cxx_name = "healthJson"]
         fn health_json(self: &RulesModel) -> QString;
 
+        #[qinvokable]
+        #[cxx_name = "ruleScheduleJson"]
+        fn rule_schedule_json(self: &RulesModel) -> QString;
+
         /// Rule-match simulator (Little-Snitch-parity "Simulate" panel on
         /// `RulesPage.qml`): evaluate a candidate connection against the
         /// currently cached rules the way opensnitchd v1.8.0 does (see
@@ -267,6 +271,7 @@ pub mod qobject {
 /// Rust-side state for [`qobject::RulesModel`].
 #[derive(Default)]
 pub struct RulesModelRust {
+    schedule_session: Option<u64>,
     store: RulesStore,
     count: i32,
     legacy_host_only_count: i32,
@@ -564,13 +569,17 @@ impl qobject::RulesModel {
             &handles,
             "RulesModel",
             interests_rules_and_results,
-            move |connection_id, _msg, json| {
+            move |connection_id, msg, json| {
+                let snapshot = matches!(msg, ServerMessage::SetRules { .. });
                 let session_handles = session_handles.clone();
                 let _ = qt_thread.queue(move |mut qobject| {
                     if !session_handles.is_current_session(connection_id) {
                         return;
                     }
                     qobject.as_mut().note_session(connection_id);
+                    if snapshot {
+                        qobject.as_mut().rust_mut().schedule_session = Some(connection_id);
+                    }
                     // Kept by the runtime: sent once, maybe before this feed.
                     qobject
                         .as_mut()
@@ -696,6 +705,25 @@ impl qobject::RulesModel {
             &self.analysis,
             now_ms,
         ))
+    }
+
+    fn rule_schedule_json(&self) -> QString {
+        if !self.listed || !crate::policy_schedule::current(self.schedule_session) {
+            return QString::default();
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok());
+        let Some(now) = now else {
+            return QString::default();
+        };
+        let report = crate::policy_schedule::timed_rules(
+            self.store.rules(),
+            now,
+            !self.not_shown_text.to_string().is_empty() || !self.count_hint_text.to_string().is_empty(),
+        );
+        QString::from(&report.to_string())
     }
 
     fn analyze(mut self: Pin<&mut Self>) {

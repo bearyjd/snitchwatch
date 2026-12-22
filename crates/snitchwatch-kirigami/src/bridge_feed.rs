@@ -51,6 +51,9 @@ pub mod qobject {
         /// (`bridge_runtime::LinkState::token`). The banner reads this, never
         /// `statusText`, which carries error text.
         #[qproperty(QString, link_state, cxx_name = "linkState")]
+        /// Authenticated session identity as an opaque QML string. A queued
+        /// wake can observe a new session without ever publishing ok=false.
+        #[qproperty(QString, live_session, cxx_name = "liveSession")]
         type BridgeFeed = super::BridgeFeedRust;
 
         /// Refresh `ok` / `statusText` from the bridge runtime's current state.
@@ -146,6 +149,7 @@ pub struct BridgeFeedRust {
     ok: bool,
     status_text: QString,
     link_state: QString,
+    live_session: QString,
 }
 
 impl Default for BridgeFeedRust {
@@ -154,6 +158,7 @@ impl Default for BridgeFeedRust {
             ok: false,
             status_text: QString::default(),
             link_state: QString::from(LinkState::Connecting.token()),
+            live_session: QString::default(),
         }
     }
 }
@@ -184,6 +189,11 @@ impl qobject::BridgeFeed {
         } else {
             published(crate::bridge_runtime::link_status())
         };
+        let session = crate::bridge_runtime::handles()
+            .and_then(|handles| handles.live_session())
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        self.as_mut().set_live_session(QString::from(&session));
         self.as_mut().set_ok(ok);
         self.as_mut().set_status_text(QString::from(&detail));
         self.as_mut().set_link_state(QString::from(state));

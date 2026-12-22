@@ -180,8 +180,10 @@ These are proposals with no release dates. Upvote ideas you would use and
 describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/snitchwatch/discussions/categories/ideas).
 
 - **Saved connection observations.** Reopen a chosen set of records later.
-- **Schedules.** Let users review when a profile or rule is active and what
-  happens at the next scheduled change.
+- **Recurring enforcement.** The desktop [Schedules sheet](README.md#schedules)
+  shows current profile evidence, estimated rule expiry and a weekly
+  transition preview. Enforcing calendar schedules still needs a bridge
+  design that preserves manual and network precedence.
 - **Per-app traffic research.** Explore sent and received bandwidth counters
   with attribution to the application.
 - **Application identity changes.** Review changes to an application's

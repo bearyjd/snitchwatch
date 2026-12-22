@@ -110,7 +110,6 @@ Kirigami.ApplicationWindow {
     TrafficModel {
         id: trafficModel
     }
-
     // Profiles tab model (switchable "At Home"/"Public Wi-Fi"/"Office"
     // firewall profiles, with network-based auto-activation on the bridge
     // side). Outbound feed started below; profile-change request signal
@@ -118,7 +117,6 @@ Kirigami.ApplicationWindow {
     ProfilesModel {
         id: profilesModel
     }
-
     // Recommended background-service rules (prompt-slot D): opt-in rules the
     // bridge adds and removes; the request signal is routed below.
     CuratedDefaultsModel {
@@ -620,6 +618,8 @@ Kirigami.ApplicationWindow {
         id: profilesPageComponent
         ProfilesPage {
             model: profilesModel
+            scheduleRules: rulesModel
+            scheduleBridge: bridgeFeed
         }
     }
     Component {

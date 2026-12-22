@@ -28,6 +28,8 @@ Kirigami.ScrollablePage {
 
     // Injected by the caller (main.qml) so the model's lifetime is owned there.
     property ProfilesModel model
+    property QtObject scheduleRules
+    property BridgeFeed scheduleBridge
 
     // Snapshot of the profile currently shown in the detail sheet.
     property string inspectId: ""
@@ -41,6 +43,14 @@ Kirigami.ScrollablePage {
     // Reopen the inspector once the rule editor closes.
     property bool returnToInspector: false
     // Exposed for the headless probe (tests/profile_rules_qml.rs).
+    ScheduleSheet {
+        id: schedules
+        profileModel: page.model
+        rulesModel: page.scheduleRules
+        bridgeConnected: page.scheduleBridge?.ok ?? false
+        bridgeSession: page.scheduleBridge?.liveSession ?? ""
+    }
+    property alias scheduleSheet: schedules
     property alias inspectorSheet: inspector
     property alias ruleEditor: ruleEditor
 
@@ -95,6 +105,14 @@ Kirigami.ScrollablePage {
     // (issue #51).
     header: ColumnLayout {
         spacing: 0
+
+        GuardedButton {
+            objectName: "openSchedules"
+            text: "Schedules…"
+            visible: !!page.scheduleRules
+            Layout.alignment: Qt.AlignLeft
+            onClicked: schedules.open()
+        }
 
         Kirigami.InlineMessage {
             objectName: "appliedNote"

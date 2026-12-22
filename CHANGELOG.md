@@ -26,6 +26,13 @@ with a separate Kirigami GUI build.
   prompt windows and new pending-decision notifications resume when the
   timer expires. Filtering and prompt deadlines stay in effect.
 
+### Schedules
+
+- Profiles now opens a read-only Schedules sheet with the active profile,
+  estimated timed-rule expiries, and a weekly transition planner. The planner
+  supports system local time and UTC, skips ambiguous or nonexistent local
+  times, and does not change firewall policy.
+
 ### Rule Health Inspector
 
 - **Rules → Analyze rules** opens a filterable review of duplicate, broad,
