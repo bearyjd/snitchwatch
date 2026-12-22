@@ -76,6 +76,20 @@ Kirigami.Page {
         return parts.join(" ");
     }
 
+    SelectableText {
+        id: counterScope
+        objectName: "trafficCounterScope"
+        property bool textTraceable: true
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: Kirigami.Units.largeSpacing
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: TextEdit.WordWrap
+        textFormat: Text.PlainText
+        text: "The daemon reports connection and rule totals. Bytes sent and received per app are unavailable."
+    }
+
     Kirigami.PlaceholderMessage {
         anchors.centerIn: parent
         width: parent.width - (Kirigami.Units.largeSpacing * 4)
@@ -89,7 +103,10 @@ Kirigami.Page {
     }
 
     ColumnLayout {
-        anchors.fill: parent
+        anchors.top: counterScope.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         anchors.margins: Kirigami.Units.largeSpacing
         spacing: Kirigami.Units.largeSpacing
         visible: page.model && page.model.statsReceived

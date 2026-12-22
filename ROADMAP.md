@@ -186,5 +186,8 @@ describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/sni
   shows current profile evidence, estimated rule expiry and a weekly
   transition preview. Enforcing calendar schedules still needs a bridge
   design that preserves manual and network precedence.
-- **Per-app traffic research.** Explore sent and received bandwidth counters
-  with attribution to the application.
+- **Per-app traffic research.** The daemon feed supplies connection counts.
+  An optional [loopback experiment](docs/traffic-accounting.md) checks
+  systemd user-unit sent and received byte accounting and counter resets on
+  hosts that support it. Upstream systemd documents accounting for system
+  services only. Host validation and application attribution remain open.
