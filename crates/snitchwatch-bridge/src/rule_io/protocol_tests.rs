@@ -208,6 +208,7 @@ fn live_only_is_additive_and_executable_checks_have_no_subject_input() {
         }
     ));
     let request = ClientMessage::CheckRuleExecutables {
+        operation: crate::executable_evidence::Operation::Presence,
         request_id: "r2".into(),
         reply: None,
     };

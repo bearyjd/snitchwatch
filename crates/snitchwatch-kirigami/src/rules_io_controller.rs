@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use crate::bridge_runtime::SendClientMessageError;
 use crate::rules::io_view::Waiting;
 use crate::rules::{io, io_view};
+use snitchwatch_bridge::executable_evidence::Operation;
 use snitchwatch_bridge::rule_io::{Document, OmittedCounts};
 use snitchwatch_bridge::ws_messages::{ClientMessage, ServerMessage};
 
@@ -95,6 +96,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "checkExecutables"]
         fn check_executables(self: Pin<&mut RulesIoController>);
+
+        #[qinvokable]
+        #[cxx_name = "recordExecutableBaseline"]
+        fn record_executable_baseline(self: Pin<&mut RulesIoController>);
+
+        #[qinvokable]
+        #[cxx_name = "compareExecutableBaseline"]
+        fn compare_executable_baseline(self: Pin<&mut RulesIoController>);
 
         #[qinvokable]
         #[cxx_name = "clearExecutableEvidence"]
@@ -224,19 +233,36 @@ impl qobject::RulesIoController {
         }
     }
 
-    fn check_executables(mut self: Pin<&mut Self>) {
+    fn check_executables(self: Pin<&mut Self>) {
+        self.request_executable_evidence(Operation::Presence);
+    }
+
+    fn record_executable_baseline(self: Pin<&mut Self>) {
+        self.request_executable_evidence(Operation::RecordBaseline);
+    }
+
+    fn compare_executable_baseline(self: Pin<&mut Self>) {
+        self.request_executable_evidence(Operation::CompareBaseline);
+    }
+
+    fn request_executable_evidence(mut self: Pin<&mut Self>, operation: Operation) {
         if self.busy {
             return;
         }
         self.as_mut().clear_executable_evidence();
         let Some(session) = crate::bridge_runtime::handles()
-            .and_then(|handles| handles.executable_evidence_session())
+            .and_then(|handles| handles.executable_evidence_session(!operation.is_presence()))
         else {
-            self.set_status("A connected bridge that supports host executable checks is required.");
+            self.set_status(if operation.is_presence() {
+                "A connected bridge that supports host executable checks is required."
+            } else {
+                "A connected bridge that supports executable baselines is required."
+            });
             return;
         };
         let request_id = next_request_id();
         let message = ClientMessage::CheckRuleExecutables {
+            operation,
             request_id: request_id.clone(),
             reply: None,
         };
@@ -375,7 +401,7 @@ impl qobject::RulesIoController {
         }) {
             self.as_mut().clear_executable_evidence();
             self.as_mut()
-                .set_status("The bridge session changed. Check the host paths again.");
+                .set_status("The bridge session changed. Host path results and any executable baseline were cleared.");
         }
     }
 

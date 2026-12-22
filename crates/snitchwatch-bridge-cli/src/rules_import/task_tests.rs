@@ -639,6 +639,7 @@ async fn host_evidence_requires_a_trusted_daemon_and_private_reply() {
     assert!(import
         .try_route(
             ClientMessage::CheckRuleExecutables {
+                operation: Operation::CompareBaseline,
                 request_id: "no-reply".into(),
                 reply: None,
             },
@@ -648,6 +649,7 @@ async fn host_evidence_requires_a_trusted_daemon_and_private_reply() {
     assert!(import
         .try_route(
             ClientMessage::CheckRuleExecutables {
+                operation: Operation::CompareBaseline,
                 request_id: "private".into(),
                 reply: Some(ReplyTo::new(tx)),
             },

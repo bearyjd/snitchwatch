@@ -2,10 +2,11 @@
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use super::ServerMessage;
+use crate::executable_evidence::{IdentitySession, Operation, Report, Snapshot};
 
 const MAX_PROFILE_AUDIT_IN_FLIGHT: usize = 4;
 
@@ -36,6 +37,7 @@ pub struct ReplyTo {
     audit_in_flight: Arc<AtomicUsize>,
     bundle_in_flight: Arc<AtomicUsize>,
     process_details_in_flight: Arc<tokio::sync::Semaphore>,
+    executable_identity: Arc<Mutex<IdentitySession>>,
 }
 
 impl ReplyTo {
@@ -47,7 +49,16 @@ impl ReplyTo {
             audit_in_flight: Arc::default(),
             bundle_in_flight: Arc::default(),
             process_details_in_flight: Arc::new(tokio::sync::Semaphore::new(8)),
+            executable_identity: Arc::default(),
         }
+    }
+
+    /// Store or compare the bridge's evidence on this connection only.
+    pub fn finish_executable_check(&self, snapshot: Snapshot, operation: Operation) -> Report {
+        self.executable_identity
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .finish(snapshot, operation)
     }
 
     /// Deliver `message`, waiting for room; `false` when the connection is

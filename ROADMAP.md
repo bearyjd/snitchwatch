@@ -112,6 +112,8 @@ run the same desktop release.
 - The inspector can check exact executable paths in the system bridge's
   `/usr/bin`. Import preview identifies current rules absent from the
   selected file. Both checks are read-only and the import keeps live-only rules.
+- Record an executable baseline in the inspector and compare file identity and
+  metadata during the same bridge connection. Other paths remain unknown.
 
 ## Profiles and diagnostics
 
@@ -186,5 +188,3 @@ describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/sni
   design that preserves manual and network precedence.
 - **Per-app traffic research.** Explore sent and received bandwidth counters
   with attribution to the application.
-- **Application identity changes.** Review changes to an application's
-  identity that could affect its existing rules.

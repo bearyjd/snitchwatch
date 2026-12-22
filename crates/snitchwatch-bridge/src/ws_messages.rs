@@ -910,6 +910,8 @@ client_message! {
     CheckRuleExecutables {
         #[serde(default)]
         request_id: String,
+        #[serde(default, skip_serializing_if = "crate::executable_evidence::Operation::is_presence")]
+        operation: crate::executable_evidence::Operation,
         #[serde(skip)]
         reply: Option<ReplyTo>,
     },

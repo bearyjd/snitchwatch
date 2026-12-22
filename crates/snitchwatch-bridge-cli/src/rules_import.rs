@@ -24,6 +24,7 @@ use snitchwatch_bridge::auth::Token;
 use snitchwatch_bridge::cache::rules::{RulesCache, SharedRulesCache};
 use snitchwatch_bridge::corr::Corr;
 use snitchwatch_bridge::daemon_commands::DaemonCommands;
+use snitchwatch_bridge::executable_evidence::{HostExecutables, Operation};
 use snitchwatch_bridge::rule_io::{self, ExportUnavailable};
 use snitchwatch_bridge::ws_messages::{ClientMessage, ReplyTo, ServerMessage};
 use snitchwatch_proto::protocol::Rule;
@@ -126,7 +127,9 @@ impl RulesImport {
     pub(crate) fn try_route(&self, msg: ClientMessage, corr: &Corr) -> Option<ClientMessage> {
         let (request_id, reply) = match &msg {
             ClientMessage::ExportRules { request_id, reply }
-            | ClientMessage::CheckRuleExecutables { request_id, reply } => (request_id, reply),
+            | ClientMessage::CheckRuleExecutables {
+                request_id, reply, ..
+            } => (request_id, reply),
             ClientMessage::PreviewRulesImport {
                 request_id, reply, ..
             }
@@ -207,8 +210,12 @@ impl ImportTask {
     async fn run(mut self, mut rx: mpsc::Receiver<(ClientMessage, Corr)>) {
         while let Some((msg, corr)) = rx.recv().await {
             match msg {
-                ClientMessage::CheckRuleExecutables { request_id, reply } => {
-                    self.check_executables(self.replier(reply), usable(request_id))
+                ClientMessage::CheckRuleExecutables {
+                    request_id,
+                    operation,
+                    reply: Some(reply),
+                } => {
+                    self.check_executables(reply, usable(request_id), operation)
                         .await;
                 }
                 ClientMessage::ExportRules { request_id, reply } => {
@@ -251,21 +258,22 @@ impl ImportTask {
         !self.commands.transport().peer_is_trusted_daemon()
     }
 
-    async fn check_executables(&self, replier: Replier, request_id: String) {
-        use snitchwatch_bridge::executable_evidence::HostExecutables;
+    async fn check_executables(&self, reply: ReplyTo, request_id: String, operation: Operation) {
         let report = if self.untrusted_peer() {
             None
         } else {
             let snapshot = lock(&self.rules).clone();
             let revision = snapshot.revision();
             let checked =
-                tokio::task::spawn_blocking(move || HostExecutables::open()?.check(&snapshot))
+                tokio::task::spawn_blocking(move || HostExecutables::open()?.observe(&snapshot))
                     .await
                     .ok()
                     .flatten();
-            checked.filter(|_| lock(&self.rules).revision() == revision)
+            checked
+                .filter(|_| lock(&self.rules).revision() == revision)
+                .map(|snapshot| reply.finish_executable_check(snapshot, operation))
         };
-        replier
+        self.replier(Some(reply))
             .send(ServerMessage::RuleExecutableEvidence { request_id, report })
             .await;
     }

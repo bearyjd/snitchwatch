@@ -251,6 +251,14 @@ describes that host view. Symlinks, other paths, inaccessible files, and
 container or sandbox views may be unknown. The result does not establish that
 an app was uninstalled.
 
+Use **Record executable baseline** and **Compare with baseline** to review
+changes in file identity or metadata for those paths. The bridge compares
+regular, trusted executables from its current rules. It reports how much of
+the baseline it could compare. It never reads the executable contents or
+determines whether an app was updated. A successful recording replaces the baseline.
+The baseline is held in memory for this bridge connection and lost on
+disconnect.
+
 **Rules → Import** compares a saved rules file with current rules before
 applying any changes. It lists current rules absent from the file separately.
 Applying the import leaves those rules in place.
