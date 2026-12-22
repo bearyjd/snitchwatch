@@ -75,6 +75,7 @@ pub mod pending_decision;
 pub mod pending_notice;
 pub mod private_files;
 pub mod profiles;
+mod policy_schedule;
 pub mod profiles_model;
 pub mod prompt_slot_status;
 pub(crate) mod prompt_slot_text;

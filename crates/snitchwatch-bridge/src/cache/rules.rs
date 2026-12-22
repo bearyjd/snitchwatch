@@ -485,6 +485,15 @@ fn timer_from(rule: &Rule, start: i64, clock: Instant) -> Option<Expiry> {
     })
 }
 
+/// Estimate a rule's expiry from a published creation stamp. The daemon
+/// may actually have started the timer at load time or use a monotonic clock.
+pub fn estimated_expiry_secs(created: i64, duration: &str) -> Option<i64> {
+    if created <= 0 {
+        return None;
+    }
+    created.checked_add(parse_duration_secs(duration)?.max(0))
+}
+
 pub(crate) fn parse_duration_secs(duration: &str) -> Option<i64> {
     let mut total: i64 = 0;
     let mut digits = String::new();

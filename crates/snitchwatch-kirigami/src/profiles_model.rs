@@ -110,6 +110,10 @@ pub mod qobject {
         fn start_bridge_feed(self: Pin<&mut ProfilesModel>);
 
         #[qinvokable]
+        #[cxx_name = "profileScheduleJson"]
+        fn profile_schedule_json(self: &ProfilesModel) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "refreshAuditSession"]
         fn refresh_audit_session(self: Pin<&mut ProfilesModel>);
 
@@ -193,6 +197,7 @@ pub mod qobject {
 /// Rust-side state for [`qobject::ProfilesModel`].
 #[derive(Default)]
 pub struct ProfilesModelRust {
+    schedule_session: Option<u64>,
     store: ProfilesStore,
     count: i32,
     storage_persistent: bool,
@@ -342,17 +347,41 @@ impl qobject::ProfilesModel {
             &handles,
             "ProfilesModel",
             crate::bridge_dispatch::interests_profiles,
-            move |connection_id, _msg, json| {
+            move |connection_id, msg, json| {
+                let snapshot = matches!(msg, ServerMessage::SetProfiles { .. });
                 let session_handles = session_handles.clone();
                 let _ = qt_thread.queue(move |mut qobject| {
                     if !session_handles.is_current_session(connection_id) {
                         return;
+                    }
+                    if snapshot {
+                        qobject.as_mut().rust_mut().schedule_session = Some(connection_id);
                     }
                     qobject.as_mut().refresh_audit_session();
                     qobject.apply_server_message_json(&QString::from(&json));
                 });
             },
         );
+    }
+
+    fn profile_schedule_json(&self) -> QString {
+        if !crate::policy_schedule::current(self.schedule_session) {
+            return QString::default();
+        }
+        let rows = (0..self.store.len()).filter_map(|index| self.store.row(index));
+        let active = rows.clone().find(|row| row.active);
+        let choices: Vec<_> = rows.take(64).map(|row| {
+            serde_json::json!({"id": row.id, "name": crate::policy_schedule::display(&row.name)})
+        }).collect();
+        let value = serde_json::json!({
+            "active": active.map(|row| serde_json::json!({
+                "name": crate::policy_schedule::display(&row.name),
+                "hasMatchers": !row.network_matchers.is_empty(),
+            })),
+            "appliesRules": self.store.applies_rules(),
+            "choices": choices,
+        });
+        QString::from(&value.to_string())
     }
 
     fn refresh_audit_session(mut self: Pin<&mut Self>) {

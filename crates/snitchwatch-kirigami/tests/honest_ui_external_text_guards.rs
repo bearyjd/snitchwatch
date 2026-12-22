@@ -25,6 +25,12 @@ const PAGES: &[(&str, &str, &[&str], usize)] = &[
         1,
     ),
     (
+        "ScheduleSheet.qml",
+        include_str!("../qml/ScheduleSheet.qml"),
+        &["sheet.profile", "modelData", "planProfile.displayText", "planProfile.currentText"],
+        5,
+    ),
+    (
         "RuleHealthSheet.qml",
         include_str!("../qml/RuleHealthSheet.qml"),
         &["modelData", "wording.hits"],

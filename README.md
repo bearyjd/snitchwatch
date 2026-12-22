@@ -275,6 +275,23 @@ the desktop app ends the session. For decisions that were recorded, use
 Connections or opt-in Connection History. Gaming Mode cannot tally every
 unanswered decision because the daemon may omit some default decisions.
 
+### Schedules
+
+Open **Profiles → Schedules…** to see the active profile reported by the
+bridge and upcoming estimates for enabled timed rules. The live profile
+list gives no activation reason or next switch time. Rule timestamps come
+from the reported creation time and duration. The daemon can start a timer
+at a different time after a reload, and one-use or until-restart rules have
+no scheduled expiry.
+
+The weekly planner previews the next start and end for one window in
+**System local time** or **UTC**. A window may end the following day.
+Ambiguous or nonexistent local times are skipped, and the preview displays
+the UTC offset of local transitions. The preview is temporary and creates
+no firewall schedule. A manual profile choice holds on its observed network.
+A different settled network clears the override and can trigger a matching
+profile. The planner does not alter either behavior.
+
 ### Autostart
 
 Snitchwatch can launch at login automatically. Toggle from
