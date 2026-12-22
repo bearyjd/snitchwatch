@@ -111,6 +111,10 @@ pub const ALL_QML: &[(&str, &str)] = &[
         include_str!("../../qml/HistoryRuleEvidence.qml"),
     ),
     (
+        "SavedHistorySearches.qml",
+        include_str!("../../qml/SavedHistorySearches.qml"),
+    ),
+    (
         "HistorySearchBar.qml",
         include_str!("../../qml/HistorySearchBar.qml"),
     ),

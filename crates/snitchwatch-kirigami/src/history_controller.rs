@@ -87,6 +87,26 @@ pub mod qobject {
         fn evidence(self: Pin<&mut HistoryController>, row: i32);
         #[qinvokable]
         fn suspend(self: Pin<&mut HistoryController>);
+        #[qinvokable]
+        #[cxx_name = "savedInvestigations"]
+        fn saved_investigations(self: &HistoryController) -> QString;
+        #[qinvokable]
+        #[cxx_name = "saveInvestigation"]
+        fn save_investigation(
+            self: &HistoryController,
+            name: &QString,
+            query: &QString,
+            range: &QString,
+            from_ms: i64,
+            to_ms: i64,
+        ) -> QString;
+        #[qinvokable]
+        #[cxx_name = "removeInvestigation"]
+        fn remove_investigation(self: &HistoryController, name: &QString) -> QString;
+        #[qinvokable]
+        #[cxx_name = "reopenInvestigation"]
+        fn reopen_investigation(self: Pin<&mut HistoryController>, name: &QString) -> QString;
+
         /// Server-side search, only on a bridge with `historyFilterV1`
         /// (`filterAvailable`); a no-op otherwise. `range` is "hour", "day",
         /// "week", "all" or "custom" (then `from_ms`/`to_ms`, to exclusive).
@@ -701,6 +721,7 @@ impl qobject::HistoryController {
     }
 }
 
+mod investigations;
 mod search;
 
 #[cfg(test)]

@@ -24,6 +24,19 @@ ColumnLayout {
     readonly property var kinds: ["app", "host", "port", "verdict", "answered", "proto", "rule"]
     property bool adding: false
     property string addError: ""
+    property bool restoringSaved: false
+    readonly property string query: field.text
+    readonly property string rangeName: range.name
+    readonly property double rangeFromMs: range.fromMs
+    readonly property double rangeToMs: range.toMs
+    readonly property bool validRange: range.problem === ""
+
+    function showSaved(entry) {
+        restoringSaved = true;
+        range.restore(entry);
+        field.text = entry.query;
+        restoringSaved = false;
+    }
 
     // Test seams: what the page asked of the controller.
     signal searchRequested(string text, string range, double fromMs, double toMs)
@@ -41,6 +54,8 @@ ColumnLayout {
     }
 
     function sync() {
+        if (restoringSaved)
+            return;
         searchRequested(field.text, range.name, range.fromMs, range.toMs);
         controller.setSearch(field.text, range.name, range.fromMs, range.toMs);
     }

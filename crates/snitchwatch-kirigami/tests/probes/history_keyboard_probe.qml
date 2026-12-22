@@ -30,6 +30,7 @@ Window {
         "dst_ip": "10.0.0.7", "ts_ms": 20 }
     readonly property var event2: { "action": "pending-unanswered", "ts_ms": 10 }
     readonly property var base: ["Refresh"]
+    readonly property var saved: ["Saved searches"]
     readonly property var filters: ["Application on this page", "Destination on this page",
         "Verdict on this page", "Time on this page"]
     readonly property var rows: ["/usr/bin/browser, deny, example.test", "/usr/bin/backup, allow, 10.0.0.7",
@@ -85,11 +86,18 @@ Window {
 
     Component.onCompleted: {
         probe.step("activate", null, function () { probe.requestActivate(); });
-        probe.step("old bridge: only Refresh", null, function () {
+        probe.step("old bridge: Refresh and local saved searches", null, function () {
             probe.expect(!history.available && page.status === null, "starts without history");
             probe.sweep("unavailable");
-            probe.checkItinerary("unavailable", start, probe.base);
+            probe.checkItinerary("unavailable", start, probe.base.concat(probe.saved));
             probe.expect(probe.control("Delete history…") === null, "Delete history… is offered without history");
+        });
+        probe.step("disclose saved searches by keyboard", null, function () {
+            probe.expect(probe.tabTo(start, "Saved searches", 6) === "", "no Tab to Saved searches");
+            probe.key(Qt.Key_Space);
+            probe.expect(probe.focusedName() === "Hide saved searches", "Space did not disclose saved searches");
+            probe.key(Qt.Key_Space);
+            probe.expect(probe.focusedName() === "Saved searches", "Space did not collapse saved searches");
         });
         probe.step("recording off", null, function () {
             history.available = true;
@@ -97,13 +105,13 @@ Window {
         });
         probe.step("recording off: itinerary", function () { return probe.shown("Enable recording…"); }, function () {
             probe.sweep("recording off");
-            probe.checkItinerary("recording off", start, ["Refresh", "Enable recording…", "Delete history…"]);
+            probe.checkItinerary("recording off", start, probe.base.concat(["Enable recording…", "Delete history…"], probe.saved));
         });
         probe.step("with events", null, function () { probe.records(); });
         probe.step("events: itinerary", function () { return probe.shown(probe.rows[2]); }, function () {
             probe.sweep("events");
             probe.checkItinerary("events", start,
-                probe.base.concat(["Enable recording…", "Delete history…"], probe.filters, probe.rows, probe.pager));
+                probe.base.concat(["Enable recording…", "Delete history…"], probe.saved, probe.filters, probe.rows, probe.pager));
             probe.expect(probe.control("Disable recording (keep history)") === null, "Disable is offered while off");
         });
         probe.step("a held Space selects no event", null, function () {
@@ -120,13 +128,13 @@ Window {
         probe.step("with one event selected", function () { return page.selectedEvent ? "" : "the selection"; }, function () {
             probe.sweep("selected");
             probe.checkItinerary("selected", start,
-                probe.base.concat(["Enable recording…", "Delete history…"], probe.filters, probe.rows, probe.pager));
+                probe.base.concat(["Enable recording…", "Delete history…"], probe.saved, probe.filters, probe.rows, probe.pager));
         });
         probe.step("recording on", null, function () { probe.status(true); });
         probe.step("recording on: itinerary", function () { return probe.shown("Disable recording (keep history)"); }, function () {
             probe.sweep("recording on");
             probe.checkItinerary("recording on", start,
-                probe.base.concat(["Disable recording (keep history)", "Delete history…"], probe.filters, probe.rows, probe.pager));
+                probe.base.concat(["Disable recording (keep history)", "Delete history…"], probe.saved, probe.filters, probe.rows, probe.pager));
             probe.expect(probe.control("Enable recording…") === null, "Enable is offered while on");
             probe.status(false);
         });
@@ -175,7 +183,7 @@ Window {
                          "the page-local fields are offered next to the server search");
             probe.expect(probe.control("Find older match") === null, "the client-side older search is offered next to the server search");
             probe.checkItinerary("server search", start,
-                probe.base.concat(["Enable recording…", "Delete history…"], probe.bar, probe.rows, ["Newer", "Older"]));
+                probe.base.concat(["Enable recording…", "Delete history…"], probe.bar, probe.saved, probe.rows, ["Newer", "Older"]));
         });
         probe.step("type a filter by keyboard", null, function () {
             probe.expect(probe.tabTo(start, "Filter history", 16) === "", "no Tab to the filter field");
@@ -186,7 +194,7 @@ Window {
             probe.sweep("server search with text");
             probe.checkItinerary("server search with text", start,
                 probe.base.concat(["Enable recording…", "Delete history…"], ["Filter history", "Clear filter"],
-                    probe.bar.slice(1), probe.rows, ["Newer", "Older"]));
+                    probe.bar.slice(1), probe.saved, probe.rows, ["Newer", "Older"]));
         });
         probe.step("Space opens the Add filter row", null, function () {
             probe.expect(probe.tabTo(start, "Add a filter term", 20) === "", "no Tab to Add filter");
@@ -197,7 +205,7 @@ Window {
             probe.checkItinerary("add row", start,
                 probe.base.concat(["Enable recording…", "Delete history…"], ["Filter history", "Clear filter"],
                     ["Hide the add filter form", "Filter term kind", "Filter term value", "Add this filter term", "Time range"],
-                    probe.rows, ["Newer", "Older"]));
+                    probe.saved, probe.rows, ["Newer", "Older"]));
         });
         probe.step("Return in the value adds the term", null, function () {
             probe.control("Filter term value").forceActiveFocus();
@@ -233,7 +241,7 @@ Window {
             probe.sweep("custom range");
             probe.checkItinerary("custom range", start,
                 probe.base.concat(["Enable recording…", "Delete history…"], ["Filter history", "Add a filter term", "Time range",
-                    "Range start (from, included)", "Range end (to, not included)"], probe.rows, ["Newer", "Older"]));
+                    "Range start (from, included)", "Range end (to, not included)"], probe.saved, probe.rows, ["Newer", "Older"]));
             probe.control("Range start (from, included)").text = "nonsense";
         });
         probe.step("a bad range is explained", function () {
@@ -259,7 +267,7 @@ Window {
             probe.expect(probe.olders === 1, "Space on Search older asked " + probe.olders + " times");
         });
         probe.step("names", null, function () {
-            probe.sawNames(["Refresh", "Application on this page", "Destination on this page", "Verdict on this page",
+            probe.sawNames(["Refresh", "Saved searches", "Application on this page", "Destination on this page", "Verdict on this page",
                 "Time on this page", probe.rows[0], "Find older match", "Cancel", "Enable recording", "Delete history",
                 "Filter history", "Clear filter", "Add a filter term", "Hide the add filter form", "Filter term kind",
                 "Filter term value", "Add this filter term", "Time range", "Range start (from, included)",

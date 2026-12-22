@@ -33,5 +33,7 @@ const QML: &str = include_str!("probes/history_keyboard_probe.qml");
 
 #[test]
 fn the_history_page_works_by_keyboard_and_names_every_control() {
+    let config = tempfile::tempdir().unwrap();
+    std::env::set_var("XDG_CONFIG_HOME", config.path());
     probe_runner::run(QML, PROBE_URL, DONE_MARKER);
 }
