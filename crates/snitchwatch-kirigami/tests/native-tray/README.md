@@ -26,7 +26,7 @@ Qt's installed pkg-config metadata supplies the include root, exact versioned
 private-header paths, and moc directory on both Fedora and the KDE SDK.
 
 The C++ fixture loads the real `TrayMenu.qml`, observes native QMenu show
-events before input, and reads its real D-Bus menu export. It verifies all six
+events before input, and reads its real D-Bus menu export. It verifies all eight
 entries remain exported, drives pause/resume/show/hide through D-Bus events,
 and explicitly opens the native menu. The typed controller seam records calls;
 `tests/tray_menu_qml.rs` separately verifies real bridge messages.

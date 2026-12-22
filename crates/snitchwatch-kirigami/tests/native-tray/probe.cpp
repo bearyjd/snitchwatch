@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
         QQmlComponent component(&engine);
         QByteArray qml = "import QtQuick\nimport Qt.labs.platform as Labs\nimport com.snitchwatch.shell\nimport \"";
         qml += QUrl::fromLocalFile(QString::fromLocal8Bit(argv[1])).toString().toUtf8();
-        qml += "\" as App\nLabs.SystemTrayIcon { visible: true; menu: App.TrayMenu { controller: TrayController { objectName: \"controllerProbe\" } window: QtObject { objectName: \"windowProbe\"; property bool visible: true; function hide() { visible = false; } function raiseAndActivate() { visible = true; } } } }";
+        qml += "\" as App\nLabs.SystemTrayIcon { visible: true; menu: App.TrayMenu { controller: TrayController { objectName: \"controllerProbe\" } gamingHost: QtObject { objectName: \"gamingProbe\"; property string gamingMenuText: \"Gaming Mode…\"; property bool canReviewGamingPrompt: true; property int opens: 0; property int reviews: 0; function openGamingMode() { ++opens; } function reviewGamingPrompt() { ++reviews; } } window: QtObject { objectName: \"windowProbe\"; property bool visible: true; function hide() { visible = false; } function raiseAndActivate() { visible = true; } } } }";
         component.setData(qml, QUrl(QStringLiteral("file:///tmp/tray-probe.qml")));
         std::unique_ptr<QObject> tray(component.create());
         require(bool(tray), component.errorString());
@@ -137,7 +137,21 @@ int main(int argc, char **argv) {
         const int spontaneousShows = filter.shows;
         const bool initiallyVisible = menu->isVisible();
         std::printf("startup: spontaneous-shows=%d visible=%d native-actions=%lld\n", spontaneousShows, initiallyVisible, static_cast<long long>(menu->actions().size()));
-        require(menu->actions().size() == 8, QStringLiteral("native tray actions changed"));
+        const QString waitingSuffix = QStringLiteral(" (also lets waiting connections through once)");
+        const QString gaming = QStringLiteral("Gaming Mode…");
+        const QString review = QStringLiteral("Review a waiting prompt");
+        const QStringList expectedActions = {
+            QStringLiteral("Hide window"), gaming, review, QString{},
+            QStringLiteral("Pause for 5 minutes") + waitingSuffix,
+            QStringLiteral("Pause for 30 minutes") + waitingSuffix,
+            QStringLiteral("Pause for 1 hour") + waitingSuffix,
+            QStringLiteral("Resume prompting"), QString{}, QStringLiteral("Quit"),
+        };
+        QStringList nativeActions;
+        for (const QAction *action : menu->actions())
+            nativeActions.append(action->isSeparator() ? QString{} : action->text());
+        require(nativeActions == expectedActions,
+            QStringLiteral("native tray actions changed: ") + nativeActions.join(QStringLiteral(", ")));
 
         auto getLayout = QDBusMessage::createMethodCall(watcher.itemService,
             QStringLiteral("/MenuBar"), QStringLiteral("com.canonical.dbusmenu"), QStringLiteral("GetLayout"));
@@ -146,8 +160,11 @@ int main(int argc, char **argv) {
         require(layoutReply.arguments().size() == 2, QStringLiteral("exported menu layout missing"));
         QMap<QString, int> labels;
         collectLabels(qvariant_cast<QDBusArgument>(layoutReply.arguments().at(1)), labels);
-        require(labels.size() == 6, QStringLiteral("exported tray entries changed: ") + labels.keys().join(QStringLiteral(", ")));
-        require(labels.contains(QStringLiteral("Quit")), QStringLiteral("exported Quit action missing"));
+        QStringList expectedLabels = expectedActions;
+        expectedLabels.removeAll(QString{});
+        expectedLabels.sort();
+        require(labels.keys() == expectedLabels,
+            QStringLiteral("exported tray entries changed: ") + labels.keys().join(QStringLiteral(", ")));
         auto click = [&](const QString &label) {
             require(labels.contains(label), QStringLiteral("exported action missing: ") + label);
             auto event = QDBusMessage::createMethodCall(watcher.itemService, QStringLiteral("/MenuBar"),
@@ -178,6 +195,22 @@ int main(int argc, char **argv) {
         click(QStringLiteral("Show window"));
         require(window->property("visible").toBool(), QStringLiteral("exported show action did not run"));
 
+        auto *gamingHost = tray->findChild<QObject *>(QStringLiteral("gamingProbe"));
+        require(gamingHost, QStringLiteral("gaming host missing"));
+        click(gaming);
+        // TrayMenu waits until the native menu has finished handling the click.
+        QElapsedTimer opened;
+        opened.start();
+        while (gamingHost->property("opens").toInt() == 0 && opened.elapsed() < 1000) {
+            QApplication::processEvents();
+            QThread::msleep(1);
+        }
+        require(gamingHost->property("opens").toInt() == 1,
+            QStringLiteral("exported Gaming Mode action did not run"));
+        click(review);
+        require(gamingHost->property("reviews").toInt() == 1,
+            QStringLiteral("exported review action did not run"));
+
         // Show it explicitly using the native popup API, independently of its
         // initialization visibility. A real compositor/input check is separate.
         menu->hide();
@@ -187,7 +220,7 @@ int main(int argc, char **argv) {
         require(menu->isVisible() && filter.shows == beforeManual + 1,
             QStringLiteral("explicit native context menu no longer opens"));
         menu->hide();
-        std::printf("export: six entries; D-Bus pause/resume/show-hide actions and explicit native popup PASS\n");
+        std::printf("export: eight entries; D-Bus gaming/review/pause/resume/show-hide and explicit native popup PASS\n");
         require(!initiallyVisible && spontaneousShows == 0,
             QStringLiteral("FAIL: KDE tray menu showed before any user interaction"));
         std::puts("native tray startup PASS");
