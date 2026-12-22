@@ -114,6 +114,7 @@ fn main() {
                 "qml/ChangesPage.qml",
                 "qml/HistoryRuleEvidence.qml",
                 "qml/HistorySearchBar.qml",
+                "qml/SavedHistorySearches.qml",
                 "qml/HistoryRangeBar.qml",
                 "qml/ThreatFeedsPage.qml",
                 "qml/HostFirewallPage.qml",

@@ -13,6 +13,12 @@ with a separate Kirigami GUI build.
 [Changes through the Tower pin](https://github.com/bearyjd/snitchwatch/compare/r16.2...468425c1) ·
 [Tower pin](https://github.com/bearyjd/bazzite-tower/commit/7e81ad4e1f9e40b2e50fcd4bc78dcaa0d9388a34)
 
+### Saved History searches
+
+- Save named search criteria and relative or custom time ranges locally.
+  Reopen a search against current history, or remove it without changing
+  recorded events. Save and reopen require a bridge with `historyFilterV1`.
+
 ### Rule Health Inspector
 
 - **Rules → Analyze rules** opens a filterable review of duplicate, broad,

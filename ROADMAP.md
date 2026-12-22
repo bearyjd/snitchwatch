@@ -67,6 +67,9 @@ run the same desktop release.
   [Protocol #499](https://github.com/bearyjd/snitchwatch/pull/499) ·
   [Controller #501](https://github.com/bearyjd/snitchwatch/pull/501) ·
   [History search bar #502](https://github.com/bearyjd/snitchwatch/pull/502)
+- [Saved History searches](README.md#saved-history-searches) are available in
+  desktop source. Save query criteria and a time range locally, then reopen
+  against the current history on a compatible bridge.
 - The desktop uses `historyV1` for status, consent, paging, and selected-event rule
   evidence. The desktop shows redacted recorded and current rule snapshots,
   supports page filters and bounded older-page search, and labels gap loss
@@ -163,8 +166,7 @@ run the same desktop release.
 These are proposals with no release dates. Upvote ideas you would use and
 describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/snitchwatch/discussions/categories/ideas).
 
-- **Saved investigations.** Reopen a useful filter or set of connection
-  observations without reconstructing the investigation.
+- **Saved connection observations.** Reopen a chosen set of records later.
 - **Activity digest.** Summarize notable connection and policy changes over
   a chosen period.
 - **Orphaned rules and rollback.** Identify rules for removed applications

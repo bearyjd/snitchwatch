@@ -93,7 +93,7 @@ enum Said {
     Invalid,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Backoff {
     until: Option<Instant>,
     step: Duration,
@@ -110,7 +110,7 @@ impl Backoff {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Search {
     capable: bool,
     /// The last edit, kept to tell a real change from the same text again.

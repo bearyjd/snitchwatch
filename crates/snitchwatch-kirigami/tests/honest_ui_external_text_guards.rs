@@ -13,6 +13,12 @@
 
 const PAGES: &[(&str, &str, &[&str], usize)] = &[
     (
+        "SavedHistorySearches.qml",
+        include_str!("../qml/SavedHistorySearches.qml"),
+        &["saved.modelData.name", "panel.notice"],
+        2,
+    ),
+    (
         "RuleHealthSheet.qml",
         include_str!("../qml/RuleHealthSheet.qml"),
         &["modelData", "wording.hits"],

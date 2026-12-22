@@ -189,6 +189,21 @@ you when an app was installed, whether it was updated or why its behavior
 changed. Read the coverage warnings before drawing conclusions. The comparison
 runs locally, writes no additional history and needs no external lookup.
 
+### Saved History searches
+
+On a desktop build from main, open **Connection History → Saved searches**.
+Name the current search and choose **Save current search**. Snitchwatch keeps
+up to 32 names, search expressions, and range choices in the desktop app's
+owner-only configuration file. Search terms can include app paths and
+destinations. Saving a search copies no connection rows and makes no change
+to recording, retention, or firewall rules.
+
+Opening a saved search queries the current history. Relative ranges are
+measured from the time you reopen them. A custom range keeps its original
+timestamps, including its exclusive end. A bridge with `historyFilterV1` is
+required to save or open a search. You can remove saved searches even when
+that capability is unavailable. Removing a search leaves history untouched.
+
 ### Rule Health Inspector
 
 In a desktop build from main, open **Rules → Analyze rules**. Filter the

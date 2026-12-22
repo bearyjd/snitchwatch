@@ -340,10 +340,17 @@ Kirigami.ScrollablePage {
         }
 
         HistorySearchBar {
-            id: searchBar
+            id: historySearchBar
             Layout.fillWidth: true
             controller: page.controller
             visible: page.controller.available && page.controller.filterAvailable && page.status !== null
+        }
+
+        SavedHistorySearches {
+            Layout.fillWidth: true
+            controller: page.controller
+            searchBar: historySearchBar
+            historyEnabled: Boolean(page.status && page.status.enabled)
         }
 
         ColumnLayout {
@@ -475,7 +482,7 @@ Kirigami.ScrollablePage {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 // With a status line the controller has already said why.
-                visible: Boolean(page.records && !page.records.events.some(page.matches)) && !searchBar.said
+                visible: Boolean(page.records && !page.records.events.some(page.matches)) && !historySearchBar.said
                 text: "No matching recorded events on this page."
             }
 

@@ -20,6 +20,7 @@ ColumnLayout {
     property double fromMs: 0
     property double toMs: 0
     property string problem: ""
+    property bool restoring: false
     // The range or its custom ends were edited: the search must be sent again.
     signal edited()
 
@@ -64,6 +65,25 @@ ColumnLayout {
             fromMs = from;
             toMs = to;
         }
+    }
+
+    function restore(saved) {
+        const index = preset.indexOfValue(saved.range);
+        if (index < 0)
+            return;
+        restoring = true;
+        preset.currentIndex = index;
+        name = saved.range;
+        fromMs = saved.fromMs;
+        toMs = saved.toMs;
+        problem = "";
+        if (name === "custom") {
+            // Preserve instants through a timezone change or a repeated
+            // local hour. Do not parse the formatted display on restore.
+            fromField.text = Qt.formatDateTime(new Date(fromMs), formatText);
+            toField.text = Qt.formatDateTime(new Date(toMs), formatText);
+        }
+        restoring = false;
     }
 
     // A custom range opens on the last hour, so it is valid from the start.
@@ -112,6 +132,8 @@ ColumnLayout {
             placeholderText: range.formatText
             maximumLength: 16
             onTextChanged: {
+                if (range.restoring)
+                    return;
                 range.evaluate();
                 range.edited();
             }
@@ -125,6 +147,8 @@ ColumnLayout {
             placeholderText: range.formatText
             maximumLength: 16
             onTextChanged: {
+                if (range.restoring)
+                    return;
                 range.evaluate();
                 range.edited();
             }
