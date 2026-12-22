@@ -3,11 +3,14 @@
 //! of a clear, and the one retention change the page may request.
 use serde_json::{json, Value};
 
+use crate::history_scoped::{Scope, UNCONFIRMED};
+
 /// What a preview was requested for. A token is spent only for that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Purpose {
     Clear,
     Delete,
+    Scoped(Scope),
 }
 
 /// What the one request in flight is, so its reply is read as that.
@@ -18,6 +21,7 @@ pub(crate) enum Op {
     Preview(Purpose),
     Clear,
     Retention(u16),
+    Scoped(Scope),
 }
 
 /// At most one preview token. Tokens belong to one bridge connection, so the
@@ -200,6 +204,7 @@ pub(crate) fn lost_reply_notice(op: &Op, held: Option<String>) -> Option<String>
              may not have changed; check the status below."
                 .to_owned(),
         ),
+        Op::Scoped(_) => Some(UNCONFIRMED.to_owned()),
         _ => held,
     }
 }
@@ -216,6 +221,7 @@ pub(crate) fn unconfirmed_notice(op: &Op, held: Option<&str>) -> String {
         Op::Retention(_) => {
             "The bridge did not confirm the retention change. Refresh to check the retention."
         }
+        Op::Scoped(_) => UNCONFIRMED,
         _ => "The bridge did not confirm the request. Refresh to check its current state.",
     };
     match held {

@@ -321,10 +321,15 @@ Kirigami.ScrollablePage {
                 objectName: "historyRetentionReduce"
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
-                text: "Shorter retention is not available yet: removing only the oldest history "
-                    + "needs the bridge to evict it safely, which this bridge does not do. "
-                    + "Clear history removes everything now."
+                visible: !page.controller.scopedAvailable
+                text: "Shorter retention and time-range deletion are not available on this bridge."
             }
+        }
+
+        HistoryScopedControls {
+            Layout.fillWidth: true
+            controller: page.controller
+            status: page.status
         }
 
         Controls.Label {

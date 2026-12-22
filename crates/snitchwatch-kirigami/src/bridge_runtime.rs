@@ -67,6 +67,7 @@ struct ConnectionState {
     process_details: bool,
     /// `bridge_capabilities::HISTORY_CONTROL_V1`: preview, clear, delete.
     history_control: bool,
+    history_scoped_delete: bool,
     /// `bridge_capabilities::HISTORY_FILTER_V1`: `historyQuery` may carry a
     /// `filter` and a `range`, and pages carry a scan frontier.
     history_filter: bool,
@@ -123,6 +124,13 @@ impl BridgeHandles {
     pub fn history_control_session(&self) -> Option<u64> {
         let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
         (state.connected && state.history_control).then_some(state.connection_id)
+    }
+
+    /// Scoped removal needs its explicit capability on the live History session.
+    pub(crate) fn history_scoped_delete_session(&self) -> Option<u64> {
+        let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
+        (state.connected && state.history && state.history_scoped_delete)
+            .then_some(state.connection_id)
     }
 
     /// The live history session only when its bridge advertised
@@ -540,6 +548,8 @@ async fn connect_and_relay(
         state.profile_audit = advertised(snitchwatch_bridge::bridge_capabilities::PROFILE_AUDIT_V1);
         state.history_control =
             advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_CONTROL_V1);
+        state.history_scoped_delete =
+            advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_SCOPED_DELETE_V1);
         state.process_details = advertised(snitchwatch_bridge::bridge_capabilities::PROCESS_DETAILS_V1);
         state.history_filter =
             advertised(snitchwatch_bridge::bridge_capabilities::HISTORY_FILTER_V1);
@@ -675,6 +685,7 @@ fn mark_connected_with(
     state.history = false;
     state.profile_audit = false;
     state.history_control = false;
+    state.history_scoped_delete = false;
     state.history_filter = false;
     state.process_details = false;
     state.threat_feeds = false;
@@ -737,6 +748,7 @@ fn disconnect_and_discard(
         state.history = false;
         state.profile_audit = false;
         state.history_control = false;
+        state.history_scoped_delete = false;
         state.history_filter = false;
         state.process_details = false;
         state.threat_feeds = false;

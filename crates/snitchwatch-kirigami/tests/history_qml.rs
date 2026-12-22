@@ -158,6 +158,9 @@ Kirigami.ApplicationWindow {
                     throw new Error("At 30 days the picker must not offer less: " + choices());
                 if (!reduce.text.includes("Shorter retention") || !reduce.text.includes("not available"))
                     throw new Error("Reduction must be shown as unavailable, with a reason: " + reduce.text);
+                const rangeDelete = root.find(page, "historyRangeDelete");
+                if (!rangeDelete || rangeDelete.visible)
+                    throw new Error("Basic history controls must not expose scoped range deletion");
                 retention.currentIndex = 1;
                 if (!apply.enabled || retention.currentValue !== 90)
                     throw new Error("Choosing a longer retention must allow Apply");

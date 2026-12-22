@@ -111,6 +111,7 @@ fn main() {
                 "qml/ProfilesPage.qml",
                 "qml/ProfileAuditSection.qml",
                 "qml/HistoryPage.qml",
+                "qml/HistoryScopedControls.qml",
                 "qml/ChangesPage.qml",
                 "qml/ActivityDigest.qml",
                 "qml/HistoryRuleEvidence.qml",
