@@ -49,7 +49,7 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
     (
         "TrafficPage.qml",
         include_str!("../qml/TrafficPage.qml"),
-        3,
+        4,
         &[],
     ),
     ("MapView.qml", include_str!("../qml/MapView.qml"), 2, &[]),

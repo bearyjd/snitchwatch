@@ -300,6 +300,14 @@ no firewall schedule. A manual profile choice holds on its observed network.
 A different settled network clears the override and can trigger a matching
 profile. The planner does not alter either behavior.
 
+### Traffic totals
+
+Traffic shows the latest daemon report’s connection and rule totals. The
+current daemon feed has no per-app sent or received byte measurements. An
+optional [host accounting experiment](docs/traffic-accounting.md) uses two
+known loopback transfers to test a possible source on a compatible Linux
+desktop.
+
 ### Autostart
 
 Snitchwatch can launch at login automatically. Toggle from

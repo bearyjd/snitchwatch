@@ -33,6 +33,14 @@ with a separate Kirigami GUI build.
   supports system local time and UTC, skips ambiguous or nonexistent local
   times, and does not change firewall policy.
 
+### Traffic accounting research
+
+- Traffic identifies its connection and rule totals and explains that per-app
+  byte totals are unavailable. An optional host-side loopback probe checks
+  systemd user-unit accounting in both directions and resets on restart.
+  Stock systemd documents accounting for system services only. Validation
+  on a host with user-unit support remains pending.
+
 ### Rule Health Inspector
 
 - **Rules → Analyze rules** opens a filterable review of duplicate, broad,

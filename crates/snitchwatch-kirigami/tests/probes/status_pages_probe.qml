@@ -306,6 +306,18 @@ Window {
         { gate: () => probe.pageReady(), run: () => {
             probe.expectItinerary("traffic", ["Start here"]);
             probe.sweep("traffic");
+            const scope = probe.byName("trafficCounterScope");
+            probe.expect(scope && scope.visible && scope.text.includes("per app are unavailable"),
+                         "traffic must explain unavailable byte totals while waiting");
+            traffic.applyServerMessageJson(JSON.stringify({ action: "daemonStatistics",
+                daemonVersion: "1.8.0", uptime: 60, rules: 1, connections: 2, ignored: 0,
+                accepted: 1, dropped: 1, ruleHits: 1, ruleMisses: 1 }));
+        } },
+        { gate: () => traffic.statsReceived ? probe.pageReady() : "reported traffic statistics",
+          run: () => {
+            const scope = probe.byName("trafficCounterScope");
+            probe.expect(scope && scope.visible && scope.text.includes("per app are unavailable"),
+                         "traffic must explain unavailable byte totals when reports arrive");
         } },
         // Onboarding cannot fix an unreachable bridge, so it offers no service
         // control: Retry only re-reads the connection, and no systemctl runs.
