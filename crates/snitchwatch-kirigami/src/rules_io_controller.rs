@@ -62,6 +62,7 @@ pub mod qobject {
         #[qproperty(QString, status_text, cxx_name = "statusText")]
         /// `rules::io::PreviewView` as JSON, or empty.
         #[qproperty(QString, preview_json, cxx_name = "previewJson")]
+        #[qproperty(QString, executable_evidence_json, cxx_name = "executableEvidenceJson")]
         /// `{ rule name: outcome text }` for the apply in progress, as JSON.
         #[qproperty(QString, results_json, cxx_name = "resultsJson")]
         /// An apply was sent and its result hasn't arrived.
@@ -90,6 +91,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "applyServerMessageJson"]
         fn apply_server_message_json(self: Pin<&mut RulesIoController>, json: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "checkExecutables"]
+        fn check_executables(self: Pin<&mut RulesIoController>);
+
+        #[qinvokable]
+        #[cxx_name = "clearExecutableEvidence"]
+        fn clear_executable_evidence(self: Pin<&mut RulesIoController>);
 
         /// Ask the bridge for an export (`ExportRules`).
         #[qinvokable]
@@ -139,6 +148,8 @@ pub struct RulesIoControllerRust {
     busy: bool,
     status_text: QString,
     preview_json: QString,
+    executable_evidence_json: QString,
+    executable_evidence_session: Option<u64>,
     results_json: QString,
     applying: bool,
     applied: bool,
@@ -196,6 +207,48 @@ impl qobject::RulesIoController {
     fn flush_progress(mut self: Pin<&mut Self>) {
         if let Some(json) = self.as_mut().rust_mut().progress.take_json() {
             self.set_results_json(QString::from(&json));
+        }
+    }
+
+    fn clear_executable_evidence(mut self: Pin<&mut Self>) {
+        if self
+            .as_mut()
+            .rust_mut()
+            .executable_evidence_session
+            .take()
+            .is_some()
+        {
+            self.as_mut()
+                .set_executable_evidence_json(QString::default());
+            self.finish("");
+        }
+    }
+
+    fn check_executables(mut self: Pin<&mut Self>) {
+        if self.busy {
+            return;
+        }
+        self.as_mut().clear_executable_evidence();
+        let Some(session) = crate::bridge_runtime::handles()
+            .and_then(|handles| handles.executable_evidence_session())
+        else {
+            self.set_status("A connected bridge that supports host executable checks is required.");
+            return;
+        };
+        let request_id = next_request_id();
+        let message = ClientMessage::CheckRuleExecutables {
+            request_id: request_id.clone(),
+            reply: None,
+        };
+        match send(message, Some(session)) {
+            Ok(()) => {
+                self.as_mut().rust_mut().executable_evidence_session = Some(session);
+                self.begin(
+                    Waiting::Request(request_id),
+                    "Checking the host executable paths…",
+                );
+            }
+            Err(error) => self.set_status(error),
         }
     }
 
@@ -315,6 +368,17 @@ impl qobject::RulesIoController {
         }
     }
 
+    fn clear_stale_executable_evidence(mut self: Pin<&mut Self>) {
+        if self.executable_evidence_session.is_some_and(|session| {
+            crate::bridge_runtime::handles()
+                .is_none_or(|handles| !handles.is_current_session(session))
+        }) {
+            self.as_mut().clear_executable_evidence();
+            self.as_mut()
+                .set_status("The bridge session changed. Check the host paths again.");
+        }
+    }
+
     fn poll(mut self: Pin<&mut Self>) {
         self.as_mut().flush_progress();
         let silent = self
@@ -342,13 +406,32 @@ impl qobject::RulesIoController {
         }
         self.as_mut().rust_mut().last_answer = Some(Instant::now());
         match message {
+            ServerMessage::RuleExecutableEvidence { report, .. }
+                if session.is_some() && session == self.executable_evidence_session =>
+            {
+                let json = report
+                    .as_ref()
+                    .and_then(|report| serde_json::to_string(report).ok());
+                self.as_mut()
+                    .set_executable_evidence_json(QString::from(json.as_deref().unwrap_or("")));
+                self.finish(if report.is_some() {
+                    ""
+                } else {
+                    "Host path evidence is unavailable. The rules’ executable paths are unknown."
+                });
+            }
             ServerMessage::RulesExport {
                 document, omitted, ..
             } => self.on_export(&document, omitted),
             ServerMessage::RulesImportPreview {
-                preview_id, items, ..
+                preview_id,
+                items,
+                live_only,
+                ..
             } => {
-                let view = serde_json::to_string(&io_view::group(&items)).unwrap_or_default();
+                let mut view = io_view::group(&items);
+                view.live_only = live_only;
+                let view = serde_json::to_string(&view).unwrap_or_default();
                 self.as_mut().rust_mut().preview = Some((session, preview_id));
                 self.as_mut().set_applied(false);
                 self.as_mut().set_preview_json(QString::from(&view));
@@ -395,6 +478,18 @@ impl qobject::RulesIoController {
             return;
         };
         let qt_thread = self.qt_thread();
+        let link_thread = qt_thread.clone();
+        let mut link_rx = crate::bridge_runtime::link_wake::subscribe();
+        handles.runtime().spawn(async move {
+            while link_rx.changed().await.is_ok() {
+                if link_thread
+                    .queue(|qobject| qobject.clear_stale_executable_evidence())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let session_handles = handles.clone();
         crate::bridge_dispatch::spawn_feed(
             &handles,

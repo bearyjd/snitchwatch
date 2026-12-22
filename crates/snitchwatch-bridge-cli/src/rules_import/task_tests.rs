@@ -67,6 +67,7 @@ async fn preview_id(import: &RulesImport, rx: &mut broadcast::Receiver<ServerMes
             preview_id,
             items,
             request_id,
+            ..
         } => {
             assert_eq!(items.len(), 1);
             assert_eq!(request_id, "r-preview");
@@ -626,4 +627,39 @@ async fn source_network_is_checked_for_the_daemon_connected_at_apply() {
     };
     assert_eq!(items[0].kind, ImportKind::Refused);
     assert_eq!(items[0].problems[0].reason, SOURCE_NETWORK_REFUSED);
+}
+
+#[tokio::test]
+async fn host_evidence_requires_a_trusted_daemon_and_private_reply() {
+    let daemon = daemon_on(DaemonTransport::UnixUser, vec![]);
+    let import = task(&daemon, Duration::from_secs(600));
+    let mut broadcast = daemon.broadcast.subscribe();
+    let (tx, mut reply) = mpsc::channel(1);
+    let corr = snitchwatch_bridge::Corr::internal("test");
+    assert!(import
+        .try_route(
+            ClientMessage::CheckRuleExecutables {
+                request_id: "no-reply".into(),
+                reply: None,
+            },
+            &corr
+        )
+        .is_none());
+    assert!(import
+        .try_route(
+            ClientMessage::CheckRuleExecutables {
+                request_id: "private".into(),
+                reply: Some(ReplyTo::new(tx)),
+            },
+            &corr
+        )
+        .is_none());
+    let answer = tokio::time::timeout(Duration::from_secs(5), reply.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(answer, ServerMessage::RuleExecutableEvidence {
+        ref request_id, report: None
+    } if request_id == "private"));
+    assert!(broadcast.try_recv().is_err());
 }

@@ -221,6 +221,15 @@ impl BridgeHandles {
 
     /// Whether the link is up, and the latest session id (live or last),
     /// which moves on every connect.
+    pub(crate) fn executable_evidence_session(&self) -> Option<u64> {
+        let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
+        (state.connected
+            && state.support.capabilities.iter().any(|cap| {
+                cap == snitchwatch_bridge::bridge_capabilities::RULE_EXECUTABLE_EVIDENCE_V1
+            }))
+        .then_some(state.connection_id)
+    }
+
     pub fn link_generation(&self) -> (bool, u64) {
         let state = self.connection.lock().unwrap_or_else(|p| p.into_inner());
         (state.connected, state.connection_id)

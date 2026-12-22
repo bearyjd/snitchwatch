@@ -64,7 +64,7 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
     (
         "RulesImportSheet.qml",
         include_str!("../qml/RulesImportSheet.qml"),
-        16,
+        20,
         &[],
     ),
 ];
@@ -169,6 +169,10 @@ const WRAPS: &[(&str, &[(&str, &str)])] = &[
             ("objectName: \"importSectionReplace\"", "Text.NoWrap"),
             ("objectName: \"importSectionRefused\"", "Text.NoWrap"),
             ("objectName: \"importSectionUnchanged\"", "Text.NoWrap"),
+            ("objectName: \"importLiveOnlyStatus\"", "Text.Wrap"),
+            ("objectName: \"importLiveOnlyName\"", "Text.WrapAnywhere"),
+            ("objectName: \"importLiveOnlyRemaining\"", "Text.Wrap"),
+            ("objectName: \"importLiveOnlyUnknown\"", "Text.Wrap"),
             ("objectName: \"importStatus\"", "Text.Wrap"),
             ("objectName: \"importTooMany\"", "Text.Wrap"),
         ],

@@ -732,6 +732,7 @@ fn stamp_reply(
         | ClientMessage::UpdateRule { reply, .. }
         | ClientMessage::DeleteRule { reply, .. }
         | ClientMessage::ExportRules { reply, .. }
+        | ClientMessage::CheckRuleExecutables { reply, .. }
         | ClientMessage::PreviewRulesImport { reply, .. }
         | ClientMessage::ApplyRulesImport { reply, .. }
         | ClientMessage::AddProfileRule { reply, .. }

@@ -25,6 +25,10 @@ with a separate Kirigami GUI build.
   shadowed and unused rules. Conflicts identify opposing actions in a
   shadowing pair. Open either rule to compare its conditions. The inspector
   discards outdated findings when the rules change.
+- **Check host executable paths** reports exact rule paths missing from the
+  system bridge's `/usr/bin` and shows how many eligible rules it could check.
+- The rules import preview lists current rules absent from a saved file.
+  Applying the import leaves these rules in place.
 
 ### What’s Changed
 

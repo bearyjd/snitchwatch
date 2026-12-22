@@ -118,6 +118,9 @@ impl ClientMessage {
             }
             Self::RemoveCuratedDefault { .. } => ("removeCuratedDefault", None),
             Self::RemoveCuratedOrphan { .. } => ("removeCuratedOrphan", None),
+            Self::CheckRuleExecutables { request_id, .. } => {
+                ("checkRuleExecutables", Some(request_id.as_str()))
+            }
             Self::ExportRules { request_id, .. } => ("exportRules", Some(request_id.as_str())),
             Self::PreviewRulesImport { request_id, .. } => {
                 ("previewRulesImport", Some(request_id.as_str()))

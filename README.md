@@ -227,8 +227,8 @@ that capability is unavailable. Removing a search leaves history untouched.
 ### Rule Health Inspector
 
 In a desktop build from main, open **Rules → Analyze rules**. Filter the
-findings and open a named rule to inspect its conditions. The inspector
-only reads the rule list and existing hit counts. It never changes a rule.
+findings and open a named rule to inspect its conditions. Analysis uses
+the current rule list and existing hit counts. The inspector never changes rules.
 
 For example, an earlier deny rule may cover every connection matched by
 a later allow rule. The inspector shows the opposing actions and names
@@ -244,6 +244,16 @@ An **Unused** finding requires zero counted hits and at least 14 days
 of eligible, persistent counting. A recent gap or an unknown creation time
 can prevent this finding. A rarely needed rule may still be important.
 Run the analysis again after the rule list changes.
+
+**Check host executable paths** checks a bounded set of case-sensitive rules
+for exact paths directly in the system bridge’s `/usr/bin`. A missing path
+describes that host view. Symlinks, other paths, inaccessible files, and
+container or sandbox views may be unknown. The result does not establish that
+an app was uninstalled.
+
+**Rules → Import** compares a saved rules file with current rules before
+applying any changes. It lists current rules absent from the file separately.
+Applying the import leaves those rules in place.
 
 ### Autostart
 

@@ -2,7 +2,7 @@
 //!
 //! One task owns the state: at most one pending preview (a new preview
 //! replaces it; it expires after [`ImportConfig::preview_ttl`]) and whether
-//! an apply is running. The inbound pump only routes the three messages
+//! an apply is running. The inbound pump only routes these messages
 //! here ([`RulesImport::try_route`]) and never waits on them; parsing and
 //! the rule policy (which compiles regexps) run on the blocking pool, off
 //! the cache lock.
@@ -54,7 +54,7 @@ const INTERNAL: &str = "The rules couldn't be read because of an internal error.
 
 /// Most rules one apply sends.
 pub(crate) const MAX_APPLY_RULES: usize = 2_000;
-/// Import or export requests waiting for the task.
+/// Rule file and executable evidence requests waiting for the task.
 const REQUEST_QUEUE: usize = 8;
 
 pub(crate) struct ImportConfig {
@@ -121,30 +121,41 @@ impl RulesImport {
         Self { tx, broadcast }
     }
 
-    /// Queue an import or export message for the task (`None`), or hand any
+    /// Queue a rule file or executable evidence message for the task (`None`), or hand any
     /// other message back. Never waits.
     pub(crate) fn try_route(&self, msg: ClientMessage, corr: &Corr) -> Option<ClientMessage> {
-        let (request_id, reply, is_export) = match &msg {
-            ClientMessage::ExportRules { request_id, reply } => (request_id, reply, true),
+        let (request_id, reply) = match &msg {
+            ClientMessage::ExportRules { request_id, reply }
+            | ClientMessage::CheckRuleExecutables { request_id, reply } => (request_id, reply),
             ClientMessage::PreviewRulesImport {
                 request_id, reply, ..
             }
             | ClientMessage::ApplyRulesImport {
                 request_id, reply, ..
-            } => (request_id, reply, false),
+            } => (request_id, reply),
             _ => return Some(msg),
         };
+        if matches!(msg, ClientMessage::CheckRuleExecutables { .. }) && reply.is_none() {
+            return None;
+        }
         let (request_id, replier) = (
             usable(request_id.clone()),
             Replier::new(reply.clone(), self.broadcast.clone()),
         );
-        if self.tx.try_send((msg, corr.clone())).is_err() {
+        if let Err(error) = self.tx.try_send((msg, corr.clone())) {
             warn!("rule import queue full; request dropped");
             let reason = QUEUE_FULL.to_string();
-            let answer = if is_export {
-                ServerMessage::RulesExportUnavailable { request_id, reason }
-            } else {
-                ServerMessage::RulesImportRefused { request_id, reason }
+            let answer = match error.into_inner().0 {
+                ClientMessage::ExportRules { .. } => {
+                    ServerMessage::RulesExportUnavailable { request_id, reason }
+                }
+                ClientMessage::CheckRuleExecutables { .. } => {
+                    ServerMessage::RuleExecutableEvidence {
+                        request_id,
+                        report: None,
+                    }
+                }
+                _ => ServerMessage::RulesImportRefused { request_id, reason },
             };
             // Never a task per dropped request: answer only if there is room.
             replier.send_now(answer);
@@ -196,6 +207,10 @@ impl ImportTask {
     async fn run(mut self, mut rx: mpsc::Receiver<(ClientMessage, Corr)>) {
         while let Some((msg, corr)) = rx.recv().await {
             match msg {
+                ClientMessage::CheckRuleExecutables { request_id, reply } => {
+                    self.check_executables(self.replier(reply), usable(request_id))
+                        .await;
+                }
                 ClientMessage::ExportRules { request_id, reply } => {
                     self.export(self.replier(reply), usable(request_id)).await
                 }
@@ -236,6 +251,25 @@ impl ImportTask {
         !self.commands.transport().peer_is_trusted_daemon()
     }
 
+    async fn check_executables(&self, replier: Replier, request_id: String) {
+        use snitchwatch_bridge::executable_evidence::HostExecutables;
+        let report = if self.untrusted_peer() {
+            None
+        } else {
+            let snapshot = lock(&self.rules).clone();
+            let revision = snapshot.revision();
+            let checked =
+                tokio::task::spawn_blocking(move || HostExecutables::open()?.check(&snapshot))
+                    .await
+                    .ok()
+                    .flatten();
+            checked.filter(|_| lock(&self.rules).revision() == revision)
+        };
+        replier
+            .send(ServerMessage::RuleExecutableEvidence { request_id, report })
+            .await;
+    }
+
     async fn export(&self, replier: Replier, request_id: String) {
         let unavailable = |reason: &str| ServerMessage::RulesExportUnavailable {
             request_id: request_id.clone(),
@@ -270,10 +304,11 @@ impl ImportTask {
     async fn preview(&mut self, replier: Replier, request_id: String, document: serde_json::Value) {
         self.pending = None;
         let answer = match self.check_preview(document).await {
-            Ok((id, items)) => ServerMessage::RulesImportPreview {
+            Ok((id, items, live_only)) => ServerMessage::RulesImportPreview {
                 request_id,
                 preview_id: id,
                 items,
+                live_only: Some(live_only),
             },
             Err(reason) => ServerMessage::RulesImportRefused {
                 request_id,
@@ -288,7 +323,7 @@ impl ImportTask {
     async fn check_preview(
         &mut self,
         document: serde_json::Value,
-    ) -> Result<(String, Vec<rule_io::ImportItem>), &'static str> {
+    ) -> Result<(String, Vec<rule_io::ImportItem>, rule_io::LiveOnly), &'static str> {
         if self.untrusted_peer() {
             return Err(TCP_REFUSED);
         }
@@ -324,7 +359,7 @@ impl ImportTask {
             revision: cache.revision(),
             rules,
         });
-        Ok((id, preview.items))
+        Ok((id, preview.items, preview.live_only))
     }
 
     /// Start applying the named rules of the pending preview, or say why not.

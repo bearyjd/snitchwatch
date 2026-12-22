@@ -285,6 +285,50 @@ SizedOverlaySheet {
             delegate: plainRow
         }
 
+        ColumnLayout {
+            id: liveOnly
+            objectName: "importLiveOnly"
+            Layout.fillWidth: true
+            property var comparison: sheet.preview.live_only ?? null
+
+            SelectableText {
+                objectName: "importLiveOnlyStatus"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: liveOnly.comparison
+                    ? "Current rules absent from this file (" + liveOnly.comparison.total + "). Applying this import leaves them in place."
+                    : "Comparison with current rules is unavailable."
+            }
+            Repeater {
+                model: liveOnly.comparison ? liveOnly.comparison.names : []
+                delegate: SelectableText {
+                    required property string modelData
+                    objectName: "importLiveOnlyName"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    text: modelData
+                }
+            }
+            SelectableText {
+                objectName: "importLiveOnlyRemaining"
+                visible: liveOnly.comparison !== null && liveOnly.comparison.total > liveOnly.comparison.names.length
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: visible ? (liveOnly.comparison.total - liveOnly.comparison.names.length) + " more current rules" : ""
+            }
+            SelectableText {
+                objectName: "importLiveOnlyUnknown"
+                visible: (liveOnly.comparison?.unknown_names ?? 0) > 0
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: visible ? "Could not compare " + liveOnly.comparison.unknown_names + " current rules with unavailable names." : ""
+            }
+        }
+
         Kirigami.Separator {
             Layout.fillWidth: true
         }

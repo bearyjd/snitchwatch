@@ -60,6 +60,7 @@ impl RequestLog {
             | ServerMessage::CuratedBroadOptInPrepared { request_id, .. }
             | ServerMessage::RulesExport { request_id, .. }
             | ServerMessage::RulesExportUnavailable { request_id, .. }
+            | ServerMessage::RuleExecutableEvidence { request_id, .. }
             | ServerMessage::RulesImportPreview { request_id, .. }
             | ServerMessage::RulesImportRefused { request_id, .. }
             | ServerMessage::RuleCommandResult { request_id, .. } => request_id.as_str(),

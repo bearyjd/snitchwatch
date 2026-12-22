@@ -407,11 +407,17 @@ pub enum ServerMessage {
         request_id: String,
         reason: String,
     },
+    RuleExecutableEvidence {
+        request_id: String,
+        report: Option<crate::executable_evidence::Report>,
+    },
     /// The answer to `PreviewRulesImport`: one item per rule in the file.
     RulesImportPreview {
         request_id: String,
         preview_id: String,
         items: Vec<crate::rule_io::ImportItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_only: Option<crate::rule_io::LiveOnly>,
     },
     /// A preview or an apply was refused as a whole (fixed text).
     RulesImportRefused {
@@ -900,6 +906,13 @@ client_message! {
         #[serde(skip)]
         reply: Option<ReplyTo>,
     },
+    /// Read-only host evidence for the currently committed rules.
+    CheckRuleExecutables {
+        #[serde(default)]
+        request_id: String,
+        #[serde(skip)]
+        reply: Option<ReplyTo>,
+    },
     /// Validate a rules document and preview it against the daemon's rules.
     /// Bounded by the client message cap (`ws_server`).
     PreviewRulesImport {
@@ -967,6 +980,10 @@ impl std::fmt::Debug for ServerMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SupportBundle { .. } => f.write_str("ServerMessage(SupportBundle)"),
+            Self::RuleExecutableEvidence { .. } => {
+                f.write_str("ServerMessage(RuleExecutableEvidence)")
+            }
+            Self::RulesImportPreview { .. } => f.write_str("ServerMessage(RulesImportPreview)"),
             Self::ProfileAudit { .. } => f.write_str("ServerMessage(ProfileAudit)"),
             Self::ProcessDetails { .. } => f.write_str("ServerMessage(ProcessDetails)"),
             Self::ThreatFeedsResult { .. } => f.write_str("ServerMessage(ThreatFeedsResult)"),
