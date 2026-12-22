@@ -285,8 +285,7 @@ Kirigami.ApplicationWindow {
         })
     }
 
-    // The standalone alert and the silent-mode/duration wiring (LS redesign
-    // phase 1); see AlertHost.qml.
+    // Standalone alerts and presentation preferences.
     AlertHost {
         id: alertHost
         settings: settingsController
@@ -755,6 +754,7 @@ Kirigami.ApplicationWindow {
         menu: TrayMenu {
             controller: trayController
             window: root
+            gamingHost: alertHost
             windowDismissalAllowed: !analysisExportController.saving
         }
     }

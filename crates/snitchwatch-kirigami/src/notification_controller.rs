@@ -67,7 +67,7 @@ use tokio::sync::broadcast;
 
 use crate::bridge_runtime::{BridgeHandles, BridgeNotice, HeldBackNotices, ReceivedNotice};
 use crate::notifier::{CooldownGate, FlowDecision, FlowKey};
-use crate::pending_notice::{show_and_answer, show_plain, PendingTarget};
+use crate::pending_notice::{show_and_answer, show_plain, NoticeEnd, PendingTarget};
 use crate::silent_mode;
 use snitchwatch_bridge::translator::process_binding::RuleRefusal;
 
@@ -79,11 +79,15 @@ const PENDING_GRACE_PERIOD: Duration = Duration::from_secs(5);
 const WINDOW_RECHECK: Duration = Duration::from_secs(1);
 
 /// One look, on the Qt thread, at a waiting prompt's notice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum PendingLook {
     /// The window is active: the prompt is in front of the user there.
     WindowActive,
-    /// Posted, or held back by the cooldown: nothing more to do.
+    /// Gaming Mode is holding this pending notice until the next look.
+    GamingQuiet,
+    /// A desktop notice was admitted and may still be deferred at dispatch.
+    InFlight(tokio::sync::oneshot::Receiver<NoticeEnd>),
+    /// Dismissed by the notice gate: nothing more to do.
     Done,
     /// The row no longer waits in its session: nothing to post.
     Gone,
@@ -296,6 +300,7 @@ where
     let mut held_back = false;
     loop {
         match look().await {
+            PendingLook::GamingQuiet => tokio::time::sleep(WINDOW_RECHECK).await,
             PendingLook::WindowActive => {
                 if !held_back {
                     tracing::debug!(
@@ -305,6 +310,12 @@ where
                          window is hidden or loses focus while the prompt still waits"
                     );
                     held_back = true;
+                }
+                tokio::time::sleep(WINDOW_RECHECK).await;
+            }
+            PendingLook::InFlight(end) => {
+                if !matches!(end.await, Ok(NoticeEnd::GamingQuiet)) {
+                    return;
                 }
                 tokio::time::sleep(WINDOW_RECHECK).await;
             }
@@ -413,6 +424,20 @@ impl ClearFlowOnDrop {
     fn hold(&mut self) {
         self.hold = true;
     }
+
+    fn cancel_deferred(&mut self, row_id: u64, admitted: Instant) {
+        let cleared = self
+            .gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .cancel_pending_post(row_id, &self.flow, admitted);
+        if let Some(cleared) = cleared {
+            self.notices
+                .record(&self.flow, Some(cleared), Instant::now());
+        }
+        // The admission has already been rolled back, or a newer post owns it.
+        self.hold();
+    }
 }
 
 impl Drop for ClearFlowOnDrop {
@@ -464,6 +489,9 @@ impl qobject::NotificationController {
         target: Option<PendingTarget>,
         current_session: bool,
     ) -> PendingLook {
+        if target.is_some() && crate::gaming_session::quiet() {
+            return PendingLook::GamingQuiet;
+        }
         let front_active =
             front_is_active(current_session, *self.window_active(), *self.alert_active());
         let flow = target.as_ref().map(PendingTarget::flow_key);
@@ -482,12 +510,14 @@ impl qobject::NotificationController {
                 let (kind, row_id) = notice_label(&notice);
                 tracing::info!(kind, ?row_id, "notice held back: its flow's notice is live");
             }
-            Gate::Post => match target {
-                Some(target) => {
+            Gate::Post => match (target, notice) {
+                (Some(target), BridgeNotice::Pending { row_id, .. }) => {
                     tracing::info!("posting the pending notice: the window isn't active");
-                    self.as_mut().dispatch_pending(target, gate);
+                    return PendingLook::InFlight(
+                        self.as_mut().dispatch_pending(target, gate, row_id, now),
+                    );
                 }
-                None => dispatch(notice),
+                (_, notice) => dispatch(notice),
             },
         }
         look_for(verdict)
@@ -499,13 +529,16 @@ impl qobject::NotificationController {
         self: Pin<&mut Self>,
         target: PendingTarget,
         gate: Arc<Mutex<CooldownGate>>,
-    ) {
+        row_id: u64,
+        admitted: Instant,
+    ) -> tokio::sync::oneshot::Receiver<NoticeEnd> {
         let qt_thread = self.qt_thread();
         let runtime = target.handles().runtime().clone();
         // Made here, not in the future, so a future dropped before its first
         // poll clears the flow too.
         let notices = target.handles().held_back_notices().clone();
         let live = ClearFlowOnDrop::new(gate, notices, target.flow_key());
+        let (send_end, receive_end) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
             let mut live = live;
             let conn = match zbus::Connection::session().await {
@@ -519,10 +552,15 @@ impl qobject::NotificationController {
                 let _ = qt_thread.queue(|qobject| qobject.review_requested());
             })
             .await;
-            if end.holds_the_repeat_window() {
+            if end == NoticeEnd::GamingQuiet {
+                live.cancel_deferred(row_id, admitted);
+            } else if end.holds_the_repeat_window() {
                 live.hold();
             }
+            drop(live);
+            let _ = send_end.send(end);
         });
+        receive_end
     }
 }
 

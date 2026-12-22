@@ -264,14 +264,48 @@ fn only_a_held_guard_keeps_the_flow_coalesced() {
     }
 }
 
+#[test]
+fn gaming_deferral_releases_cooldowns_without_undoing_a_new_admission() {
+    let gate = Arc::new(Mutex::new(CooldownGate::new()));
+    let flow = FlowKey::of(1, Some("/usr/bin/curl"), "curl", "example.test");
+    let notice = BridgeNotice::Pending {
+        row_id: 3,
+        process: "curl".into(),
+    };
+    let first = Instant::now();
+    let next = first + Duration::from_secs(1);
+    assert_eq!(
+        may_post(&notice, Some(&flow), false, &gate, first),
+        Gate::Post
+    );
+    let mut deferred = ClearFlowOnDrop::new(gate.clone(), HeldBackNotices::default(), flow.clone());
+    deferred.cancel_deferred(3, first);
+    drop(deferred);
+    assert_eq!(
+        may_post(&notice, Some(&flow), false, &gate, next),
+        Gate::Post
+    );
+
+    let mut stale = ClearFlowOnDrop::new(gate.clone(), HeldBackNotices::default(), flow.clone());
+    stale.cancel_deferred(3, first);
+    drop(stale);
+    assert_eq!(
+        may_post(&notice, Some(&flow), false, &gate, next),
+        Gate::Repeat
+    );
+}
+
 /// 0d: a Repeat or a cooldown ends in `Done`, which leaves the row and the
 /// banner alone; only the window asks to be looked at again.
 #[test]
 fn a_held_back_notice_reports_done() {
-    assert_eq!(look_for(Gate::Repeat), PendingLook::Done);
-    assert_eq!(look_for(Gate::CooledDown), PendingLook::Done);
-    assert_eq!(look_for(Gate::Post), PendingLook::Done);
-    assert_eq!(look_for(Gate::WindowActive), PendingLook::WindowActive);
+    assert!(matches!(look_for(Gate::Repeat), PendingLook::Done));
+    assert!(matches!(look_for(Gate::CooledDown), PendingLook::Done));
+    assert!(matches!(look_for(Gate::Post), PendingLook::Done));
+    assert!(matches!(
+        look_for(Gate::WindowActive),
+        PendingLook::WindowActive
+    ));
 }
 
 /// 0d: only an Ended notice holds; Answered, Voided and NotShown let the
@@ -321,6 +355,49 @@ async fn hiding_the_window_later_still_posts_the_notice() {
     );
     // Answered in the window: no more looks once the row stops waiting.
     assert_eq!(looks(vec![WindowActive, Gone]).await, secs(&[5, 6]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gaming_hold_rechecks_until_the_prompt_can_be_shown_or_is_gone() {
+    use PendingLook::{Done, GamingQuiet, Gone};
+    let seconds = |times: Vec<Duration>| {
+        times
+            .into_iter()
+            .map(|time| time.as_secs())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        seconds(looks(vec![GamingQuiet, GamingQuiet, Done]).await),
+        [5, 6, 7]
+    );
+    assert_eq!(seconds(looks(vec![GamingQuiet, Gone]).await), [5, 6]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dispatch_deferred_by_gaming_is_rechecked_but_a_shown_notice_is_not() {
+    fn dispatch_end(end: NoticeEnd) -> PendingLook {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        send.send(end).unwrap();
+        PendingLook::InFlight(receive)
+    }
+
+    assert_eq!(
+        looks(vec![
+            dispatch_end(NoticeEnd::GamingQuiet),
+            PendingLook::GamingQuiet,
+            dispatch_end(NoticeEnd::Ended),
+        ])
+        .await,
+        [5, 6, 7].map(Duration::from_secs)
+    );
+    assert_eq!(
+        looks(vec![
+            dispatch_end(NoticeEnd::GamingQuiet),
+            PendingLook::Gone
+        ])
+        .await,
+        [5, 6].map(Duration::from_secs)
+    );
 }
 
 /// PR #112 review L1: a notice is logged by kind and row only.

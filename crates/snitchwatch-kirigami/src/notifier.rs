@@ -214,6 +214,27 @@ impl CooldownGate {
         })
     }
 
+    /// Undo admission when Gaming Mode withheld a notice before D-Bus saw it.
+    /// The timestamps keep a delayed acknowledgement from undoing a newer post.
+    pub(crate) fn cancel_pending_post(
+        &mut self,
+        row_id: u64,
+        flow: &FlowKey,
+        admitted: Instant,
+    ) -> Option<HeldBack> {
+        let key = NoticeKey::PendingForRow(row_id);
+        if self.last_fired.get(&key) == Some(&admitted) {
+            self.last_fired.remove(&key);
+        }
+        if self.last_fired_flow.get(flow) == Some(&admitted) {
+            self.last_fired_flow.remove(flow);
+        }
+        if self.live_flows.get(flow)?.posted_at != admitted {
+            return None;
+        }
+        self.clear_flow(flow)
+    }
+
     /// How many repeats of the flow's posted notice were held back.
     pub fn suppressed(&self, flow: &FlowKey) -> u32 {
         self.live_flows.get(flow).map_or(0, |live| live.suppressed)

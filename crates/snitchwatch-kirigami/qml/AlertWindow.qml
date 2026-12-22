@@ -74,9 +74,10 @@ Window {
     // button) took it to the key catcher: {choice, index} or {button}.
     property var focusSpec: null
     property var restoreSpec: null
-    // A row answered or dismissed here and not yet resolved by the bridge is
-    // not shown again.
+    // A submitted row stays hidden until the bridge resolves it. A dismissed
+    // row can still be shown through explicit tray review.
     property string handledRowId: ""
+    property string dismissedRowId: ""
     // When the bridge answers by itself (Unix ms, -1 never); `nowMs` is
     // refreshed by the display-only tick.
     property real nowMs: Date.now()
@@ -107,7 +108,7 @@ Window {
     }
 
     readonly property bool shown: alert.active && alert.rowId !== ""
-        && alert.rowId !== alert.handledRowId
+        && alert.rowId !== alert.handledRowId && alert.rowId !== alert.dismissedRowId
 
     visible: alert.shown
     flags: Qt.Dialog | Qt.WindowStaysOnTopHint
@@ -125,7 +126,7 @@ Window {
     // Closing the alert (window manager) ignores this prompt: the bridge
     // applies its default at the deadline. It must not veto the close: an
     // application quit (`Qt.quit()`) closes every window first.
-    onClosing: alert.handledRowId = alert.rowId
+    onClosing: alert.dismissedRowId = alert.rowId
 
     // Re-read the oldest pending row. A different row (or none) re-arms the
     // delay and resets the choices to the Settings default.
@@ -140,8 +141,11 @@ Window {
         }
         const changed = (next.rowId || "") !== alert.rowId;
         alert.row = next;
-        if (alert.handledRowId !== "" && alert.rowId !== alert.handledRowId) {
+        if (alert.handledRowId !== "" && alert.rowId !== alert.handledRowId && alert.rowId !== alert.dismissedRowId) {
             alert.handledRowId = "";
+        }
+        if (alert.dismissedRowId !== "" && alert.rowId !== alert.dismissedRowId) {
+            alert.dismissedRowId = "";
         }
         alert.appBoundRules = alert.rowId !== "" && alert.bridgeFeed !== null
             && typeof alert.bridgeFeed.appBoundRulesFor === "function"

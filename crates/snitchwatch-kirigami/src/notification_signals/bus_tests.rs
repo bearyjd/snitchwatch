@@ -442,9 +442,11 @@ async fn an_on_demand_servers_click_counts() {
     let dbus = DBusProxy::new(&listener).await.unwrap();
     let owner_changes = hear_owner_changes(&dbus).await.unwrap();
     let server = bus.notification_server().await;
-    let mut notice = Notice::show_heard(&listener, &dbus, owner_changes, "s", "b", &ACTIONS)
-        .await
-        .unwrap();
+    let mut notice =
+        Notice::show_heard(&listener, &dbus, owner_changes, "s", "b", &ACTIONS, || true)
+            .await
+            .unwrap()
+            .unwrap();
     let us = listener.unique_name().unwrap().to_owned();
     action(&server, Some(&us), "allow-once").await;
     let end = tokio::time::timeout(
@@ -469,9 +471,11 @@ async fn a_later_takeover_voids_an_on_demand_notice() {
     let dbus = DBusProxy::new(&listener).await.unwrap();
     let owner_changes = hear_owner_changes(&dbus).await.unwrap();
     let ours = bus.notification_server().await;
-    let mut notice = Notice::show_heard(&listener, &dbus, owner_changes, "s", "b", &ACTIONS)
-        .await
-        .unwrap();
+    let mut notice =
+        Notice::show_heard(&listener, &dbus, owner_changes, "s", "b", &ACTIONS, || true)
+            .await
+            .unwrap()
+            .unwrap();
     let newer = bus.notification_server().await;
     let us = listener.unique_name().unwrap().to_owned();
     action(&ours, Some(&us), "allow-once").await;
@@ -580,6 +584,26 @@ async fn a_dismissed_notice_ends_the_wait() {
         .expect("the close never arrived");
         assert_eq!(end, WaitEnd::Closed(reason));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notification_can_be_deferred_at_the_final_send_gate() {
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
+    let server = bus.notification_server().await;
+    let listener = bus.connect().await;
+    let deferred = Notice::show_if(&listener, "summary", "body", &ACTIONS, || false)
+        .await
+        .unwrap();
+    assert!(deferred.is_none());
+    assert_eq!(notified(&server).await, 0);
+
+    let allowed = Notice::show_if(&listener, "summary", "body", &ACTIONS, || true)
+        .await
+        .unwrap();
+    assert!(allowed.is_some());
+    assert_eq!(notified(&server).await, 1);
 }
 
 /// `Notify` names the app, asks the server to keep the notice (resident),

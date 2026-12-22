@@ -168,14 +168,18 @@ run the same desktop release.
   explanation of the host dependency.
   [Launch and distribution notes](docs/launch.md)
 
+## Prompt presentation
+
+- [Gaming Mode](README.md#gaming-mode) is available in desktop source.
+  The tray can start a timed presentation break or open a waiting prompt.
+  Firewall policy and deadlines stay in effect.
+
 ## Proposed r18 ideas
 
 These are proposals with no release dates. Upvote ideas you would use and
 describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/snitchwatch/discussions/categories/ideas).
 
 - **Saved connection observations.** Reopen a chosen set of records later.
-- **Gaming mode.** Reduce interruptions for a play session and show when
-  normal prompt handling resumes.
 - **Schedules.** Let users review when a profile or rule is active and what
   happens at the next scheduled change.
 - **Per-app traffic research.** Explore sent and received bandwidth counters

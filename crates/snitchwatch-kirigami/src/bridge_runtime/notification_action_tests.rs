@@ -705,7 +705,7 @@ async fn a_suppressed_repeat_leaves_the_pending_row_waiting() {
     );
     let held = may_post(&notice(2), Some(&flow), false, &gate, now);
     assert_eq!(held, Gate::Repeat);
-    assert_eq!(look_for(held), PendingLook::Done);
+    assert!(matches!(look_for(held), PendingLook::Done));
     assert!(handles.pending_row(session, "ask-1").is_some());
     assert!(handles.pending_row(session, "ask-2").is_some());
     assert!(inbound_rx.try_recv().is_err(), "nothing was sent");
