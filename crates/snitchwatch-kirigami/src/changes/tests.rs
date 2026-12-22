@@ -324,3 +324,116 @@ fn earliest_surviving_event_is_not_a_recording_start() {
     assert!(!warns(&report, FLOOR));
     assert_eq!(findings(&report).len(), 1, "a new app is one finding");
 }
+
+#[test]
+fn digest_only_counts_selected_rows_and_unions_coverage() {
+    let mut scan = Scan::new(NOW, 1);
+    let boundary = event(5, RECENT, "/app", "host.example", 443, "deny", 9);
+    let middle = NOW - 100;
+    let mut first = page(
+        true,
+        middle,
+        NOW,
+        vec![
+            event(9, NOW + 1, "/app", "host.example", 443, "allow", 1),
+            event(8, NOW, "/app", "host.example", 443, "allow", 7),
+            event(7, NOW - 1, "/app", "host.example", 443, "blocklist", 1),
+            event(
+                6,
+                middle,
+                "/app",
+                "host.example",
+                443,
+                "pending-unanswered",
+                1,
+            ),
+        ],
+        Some((middle, 6)),
+    );
+    first["gaps"] = json!([{"start_ms":NOW-120,"end_ms":NOW-70}]);
+    assert!(!scan.push(&first).unwrap());
+
+    let mut truncated = event(4, RECENT + 1, "/app", "host.example", 443, "allow", 1);
+    truncated["truncated"] = json!(true);
+    let mut second = page(
+        false,
+        BASELINE - 1,
+        NOW - 80,
+        vec![
+            truncated,
+            boundary.clone(),
+            boundary,
+            event(1, RECENT - 1, "/app", "host.example", 443, "allow", 1),
+        ],
+        None,
+    );
+    second["coverage"] = json!([
+        {"kind":"Recorded","start_ms":RECENT + 40,"end_ms":NOW - 80},
+        {"kind":"Gap","start_ms":NOW-120,"end_ms":NOW-90}
+    ]);
+    second["gaps"] = json!([{"start_ms":NOW-120,"end_ms":NOW-70}]);
+    assert!(scan.push(&second).unwrap());
+    let digest = &scan.report()["digest"];
+    assert_eq!(digest["fromMs"], RECENT);
+    assert_eq!(digest["toMs"], NOW);
+    assert_eq!(digest["allowed"], 1);
+    assert_eq!(digest["denied"], 1);
+    assert_eq!(digest["blocklisted"], 1);
+    assert_eq!(digest["unanswered"], 1);
+    assert_eq!(digest["omitted"], 2);
+    assert_eq!(digest["gapMs"], 50);
+    assert_eq!(digest["gapRegions"], 1);
+    assert_eq!(digest["uncoveredMs"], 40);
+    assert_eq!(digest["recordedMs"], DAY_MS - 90);
+}
+
+#[test]
+fn digest_rule_versions_require_daemon_evidence_from_both_records() {
+    let sample = |id, time, answered_by, hash| {
+        let mut row = event(id, time, "/app", "host.example", 443, "allow", 1);
+        row["rule_name"] = json!("rule\u{202e}name");
+        row["rule_hash"] = json!(hash);
+        row["answered_by"] = json!(answered_by);
+        row
+    };
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let mut scan = Scan::new(NOW, 1);
+    let mut first = page(
+        true,
+        RECENT,
+        NOW,
+        vec![
+            sample(6, NOW, "rule", A),
+            sample(5, NOW - 1, "gui", B),
+            sample(4, NOW - 2, "rule", "malformed"),
+            sample(3, RECENT, "rule", A),
+        ],
+        Some((RECENT, 3)),
+    );
+    assert!(!scan.push(&first).unwrap());
+    assert_eq!(scan.report()["digest"]["ruleEvidenceRows"], 2);
+    assert_eq!(scan.report()["digest"]["differentVersions"], json!([]));
+    let mut second = page(
+        false,
+        BASELINE - 1,
+        RECENT,
+        vec![sample(2, RECENT - 1, "rule", B)],
+        None,
+    );
+    assert!(scan.push(&second).unwrap());
+    assert_eq!(scan.report()["digest"]["differentVersions"], json!([]));
+    first["events"][2]["rule_hash"] = json!(B);
+    let mut scan = Scan::new(NOW, 1);
+    scan.push(&first).unwrap();
+    second["events"] = json!([]);
+    scan.push(&second).unwrap();
+    let digest = &scan.report()["digest"];
+    assert_eq!(digest["ruleEvidenceRows"], 3);
+    assert_eq!(
+        digest["differentVersions"],
+        json!([{"name":"rulename","firstMs":RECENT,"lastMs":NOW}])
+    );
+    assert!(!digest.to_string().contains(A));
+    assert!(!digest.to_string().contains(B));
+}

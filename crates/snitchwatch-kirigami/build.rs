@@ -112,6 +112,7 @@ fn main() {
                 "qml/ProfileAuditSection.qml",
                 "qml/HistoryPage.qml",
                 "qml/ChangesPage.qml",
+                "qml/ActivityDigest.qml",
                 "qml/HistoryRuleEvidence.qml",
                 "qml/HistorySearchBar.qml",
                 "qml/SavedHistorySearches.qml",

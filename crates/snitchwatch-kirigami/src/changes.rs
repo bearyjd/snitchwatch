@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::net::IpAddr;
 
+mod digest;
+
+use digest::Digest;
+
 const DAY_MS: i64 = 86_400_000;
 const MAX_PAGES: usize = 200;
 const MAX_ROWS: usize = 10_000;
@@ -39,6 +43,7 @@ pub(crate) struct Scan {
     warnings: BTreeSet<&'static str>,
     done: bool,
     complete: bool,
+    digest: Digest,
 }
 
 struct Row {
@@ -102,6 +107,7 @@ impl Scan {
             warnings,
             done: false,
             complete: false,
+            digest: Digest::new(now_ms.saturating_sub(span), now_ms),
         }
     }
 
@@ -157,6 +163,7 @@ impl Scan {
         self.generation = Some(generation);
         self.cursor = next;
         self.note_coverage(page, lo, hi);
+        self.digest.note_page(page, lo, hi);
         let mut previous = None;
         for event in events {
             if let (Some(ts), Some(id)) = (event["ts_ms"].as_i64(), event["id"].as_i64()) {
@@ -245,23 +252,37 @@ impl Scan {
             event["id"].as_i64().filter(|id| *id > 0),
         ) else {
             self.warnings.insert(MALFORMED);
+            self.digest.mark_limited();
             return;
         };
         if ts < self.baseline_start || ts > self.now {
             return;
         }
+        let recent = ts >= self.recent_start;
         if event["possible_duplicate"] == true || !self.seen.insert(id) {
             self.warnings.insert(DUPLICATE);
+            if recent {
+                self.digest.omit();
+            }
             return;
         }
         if event["truncated"] == true {
             self.warnings.insert(TRUNCATED);
+            if recent {
+                self.digest.omit();
+            }
             return;
         }
-        let Some(row) = Row::read(event, ts >= self.recent_start) else {
+        let Some(row) = Row::read(event, recent) else {
             self.warnings.insert(MALFORMED);
+            if recent {
+                self.digest.omit();
+            }
             return;
         };
+        if recent {
+            self.digest.note_event(event, ts);
+        }
         if row.app.is_none() || row.destination.is_none() || row.port.is_none() {
             self.warnings.insert(MISSING);
         }
@@ -270,6 +291,7 @@ impl Scan {
 
     fn stop_at_limit(&mut self) -> bool {
         self.warnings.insert(LIMIT);
+        self.digest.mark_limited();
         self.done = true;
         true
     }
@@ -355,7 +377,8 @@ impl Scan {
         warnings.push("History excludes traffic suppressed by no-log rules.");
         warnings.push(COVERAGE);
         json!({"recentCount":recent.len(),"baselineCount":baseline.len(),"warnings":warnings,
-            "findings":findings,"complete":self.complete,"baselineUsable":baseline_usable})
+            "findings":findings,"complete":self.complete,"baselineUsable":baseline_usable,
+            "digest":self.digest.report()})
     }
 }
 

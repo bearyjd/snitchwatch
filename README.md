@@ -173,6 +173,17 @@ In a desktop build from main, open **What’s Changed** after opting in to
 that period with the same length of time immediately before it. For example,
 a seven-day comparison needs fourteen days of history for full coverage.
 
+**Activity Digest** summarizes only the selected recent period. It counts
+stored rows by verdict. One row may represent several connections. It shows
+time marked recorded, reported gaps, and time without coverage evidence.
+Read the stated limits before relying on the totals.
+
+**Recorded rule evidence** lists rules for which the daemon reported
+different recorded versions during the selected period. The times are
+observations from matching connection records. History does not date edits
+or capture every policy change, withheld conditions, or blocklist contents.
+If no records contain rule-version evidence, the page says so.
+
 Look for executable paths, destinations and ports that appear only in the
 recent records, or apps with at least three denied connections. Denials include default
 denials and blocklist matches. One stored record can represent several
