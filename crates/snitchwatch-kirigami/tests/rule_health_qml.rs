@@ -118,6 +118,15 @@ Window {
             const button = probe.item(probe.titleRow, "analyzeButton");
             return button && button.enabled ? "" : "Analyze rules";
         }, probe.open);
+        probe.step("host path check explains the disconnected state", probe.analyzed, function () {
+            const check = probe.sheetItem("healthCheckExecutables");
+            probe.expect(check && check.enabled, "host check action is unavailable");
+            check.forceActiveFocus();
+            probe.key(Qt.Key_Space);
+            const status = probe.sheetItem("healthExecutableStatus");
+            probe.expect(status.visible && status.text.includes("A connected bridge"),
+                         "missing bridge evidence should be explained");
+        });
         probe.step("inspect completed findings", probe.analyzed, function () {
             const report = JSON.parse(rules.healthJson());
             const findings = report.findings;

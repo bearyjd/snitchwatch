@@ -128,6 +128,7 @@ pub fn apply(
         | ClientMessage::RequestCacheSummaryExport { .. }
         | ClientMessage::CancelCacheSummaryExport { .. }
         | ClientMessage::ExportRules { .. }
+        | ClientMessage::CheckRuleExecutables { .. }
         | ClientMessage::PreviewRulesImport { .. }
         | ClientMessage::ApplyRulesImport { .. }
         // Intercepted by the pump too: it needs the daemon's settings

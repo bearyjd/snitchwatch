@@ -11,7 +11,7 @@ use crate::rule_policy::{validate_user_rule_in, PolicyContext, PolicyProfile, Ru
 use crate::translator::verdict::strip_display_hazards;
 use serde::{Deserialize, Serialize};
 use snitchwatch_proto::protocol::{Operator, Rule};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub const DUPLICATE_NAME: &str = "the file has more than one rule with this name";
 pub const ENABLED_MISSING: &str = "the rule doesn't say whether it is on or off";
@@ -93,13 +93,25 @@ pub struct ImportPreview {
     pub items: Vec<ImportItem>,
     /// The `Add` and `Replace` rules, by name.
     pub applicable: BTreeMap<String, Rule>,
+    pub live_only: LiveOnly,
 }
+
+/// Current rules whose exact name is absent from the saved file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveOnly {
+    pub total: usize,
+    pub names: Vec<String>,
+    pub unknown_names: usize,
+}
+
+const MAX_LIVE_ONLY_SHOWN: usize = 100;
 
 /// A file rule after parsing and the policy.
 #[derive(Debug, Clone)]
 pub struct CheckedRule {
     index: u32,
     name: String,
+    refused_name: Option<String>,
     result: Result<Rule, Vec<RuleProblem>>,
 }
 
@@ -163,9 +175,14 @@ fn check_rule(index: u32, value: &serde_json::Value, context: PolicyContext) -> 
         }
         Ok(rule) => validate_user_rule_in(&rule, PolicyProfile::Import, context).map(|()| rule),
     };
+    let refused_name = (name.is_empty()
+        && !raw_name.is_empty()
+        && raw_name.len() <= crate::rule_name::MAX_RULE_NAME_BYTES)
+        .then(|| raw_name.to_owned());
     CheckedRule {
         index,
         name,
+        refused_name,
         result,
     }
 }
@@ -185,6 +202,7 @@ pub fn classify(
                 let hidden = CheckedRule {
                     index: rule.index,
                     name: rule.name.clone(),
+                    refused_name: None,
                     result: Err(vec![RuleProblem {
                         path: "name".into(),
                         reason: HIDDEN_NAME.into(),
@@ -203,7 +221,40 @@ pub fn classify(
         })
         .collect();
     super::limits::check_totals(cached, left_out, &applicable)?;
-    Ok(ImportPreview { items, applicable })
+    let file_names: BTreeSet<_> = checked
+        .iter()
+        .map(|rule| rule.refused_name.as_deref().unwrap_or(&rule.name))
+        .filter(|name| !name.is_empty() && !name.contains('\0'))
+        .collect();
+    let mut live_only = LiveOnly {
+        total: 0,
+        names: Vec::new(),
+        unknown_names: 0,
+    };
+    for name in cached
+        .keys()
+        .chain(left_out.keys().filter(|name| !cached.contains_key(*name)))
+        .filter(|name| !file_names.contains(name.as_str()))
+    {
+        if name.is_empty() || name.starts_with('\0') {
+            live_only.unknown_names += 1;
+            continue;
+        }
+        live_only.total += 1;
+        if live_only.names.len() < MAX_LIVE_ONLY_SHOWN {
+            let text = strip_display_hazards(name);
+            live_only.names.push(if text.is_empty() {
+                "(name unavailable)".into()
+            } else {
+                text
+            });
+        }
+    }
+    Ok(ImportPreview {
+        items,
+        applicable,
+        live_only,
+    })
 }
 
 /// [`check_rules`] then [`classify`].

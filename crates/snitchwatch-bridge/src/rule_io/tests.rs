@@ -555,3 +555,30 @@ fn source_network_is_refused_for_the_daemon_connected_at_preview_and_at_apply() 
     assert_eq!(problems[0].reason, SOURCE_NETWORK_REFUSED);
     assert!(check_rule_for_apply_in(&older.applicable["b-host"], newer).is_ok());
 }
+
+#[test]
+fn rollback_lists_live_only_rules_without_adding_them_to_the_apply() {
+    let cache = synced(vec![
+        app_bound("001-live", "allow"),
+        app_bound("002-changed", "allow"),
+        app_bound("003-refused", "allow"),
+    ]);
+    let saved = parse_document(document(vec![
+        wire(&app_bound("002-changed", "deny")),
+        host_rule("003-refused", "unsupported"),
+        wire(&app_bound("004-new", "deny")),
+    ]))
+    .unwrap();
+    let view = preview(&saved, &cache).unwrap();
+    assert_eq!(view.live_only.total, 1);
+    assert_eq!(view.live_only.names, ["001-live"]);
+    assert_eq!(
+        view.applicable
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["002-changed", "004-new"]
+    );
+    assert_eq!(item(&view.items, "003-refused").kind, ImportKind::Refused);
+    assert!(cache.rules().unwrap().contains_key("001-live"));
+}

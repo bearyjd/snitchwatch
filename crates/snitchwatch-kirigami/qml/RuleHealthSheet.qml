@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import com.snitchwatch.shell
 
 SizedOverlaySheet {
     id: sheet
@@ -83,6 +84,8 @@ SizedOverlaySheet {
     }
     onOpened: queueRefresh()
     onClosed: {
+        executableEvidence.clearExecutableEvidence();
+        executableEvidence.statusText = "";
         clearReport();
         const name = jumpTarget;
         jumpTarget = "";
@@ -103,6 +106,7 @@ SizedOverlaySheet {
         function onHitsInfoJsonChanged() { sheet.queueRefresh(); }
         function onDataChanged() { sheet.queueRefresh(); }
         function onModelReset() {
+            executableEvidence.clearExecutableEvidence();
             sheet.jumpTarget = "";
             sheet.clearReport();
             sheet.queueRefresh();
@@ -114,6 +118,18 @@ SizedOverlaySheet {
         repeat: true
         running: sheet.ready
         onTriggered: sheet.queueRefresh()
+    }
+
+    RulesIoController {
+        id: executableEvidence
+        Component.onCompleted: startBridgeFeed()
+    }
+
+    Timer {
+        interval: 500
+        repeat: true
+        running: executableEvidence.busy
+        onTriggered: executableEvidence.poll()
     }
 
     RulesInsightsText {
@@ -145,6 +161,46 @@ SizedOverlaySheet {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 text: "Review rule interactions and usage evidence. The inspector does not change rules or predict the firewall’s final decision."
+            }
+            Controls.Button {
+                objectName: "healthCheckExecutables"
+                enabled: sheet.listed && !executableEvidence.busy
+                text: "Check host executable paths"
+                onClicked: executableEvidence.checkExecutables()
+            }
+            Controls.Label {
+                objectName: "healthExecutableStatus"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: executableEvidence.statusText
+            }
+            ColumnLayout {
+                id: hostPaths
+                Layout.fillWidth: true
+                readonly property var evidence: executableEvidence.executableEvidenceJson
+                    ? JSON.parse(executableEvidence.executableEvidenceJson) : null
+                visible: evidence !== null
+                Controls.Label {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: hostPaths.evidence
+                        ? "Resolved " + hostPaths.evidence.checked + " of " + hostPaths.evidence.eligible
+                          + " rules with eligible exact paths in the system bridge’s /usr/bin. Other paths are unknown. Container and sandbox paths may differ."
+                        : ""
+                }
+                Repeater {
+                    model: hostPaths.evidence?.missing || []
+                    delegate: Controls.Label {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        text: modelData.rule + " — missing from the system bridge’s /usr/bin (" + modelData.path + ")"
+                    }
+                }
             }
             Flow {
                 Layout.fillWidth: true

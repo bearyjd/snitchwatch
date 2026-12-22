@@ -106,6 +106,7 @@ pub struct PreviewRow {
 /// The preview's sections, each in file order.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PreviewView {
+    pub live_only: Option<snitchwatch_bridge::rule_io::LiveOnly>,
     pub add: Vec<PreviewRow>,
     pub replace: Vec<PreviewRow>,
     pub unchanged: Vec<PreviewRow>,
@@ -335,7 +336,8 @@ pub fn awaits(waiting: &Waiting, message: &ServerMessage) -> bool {
     match (waiting, message) {
         (
             Waiting::Request(id),
-            ServerMessage::RulesExport { request_id, .. }
+            ServerMessage::RuleExecutableEvidence { request_id, .. }
+            | ServerMessage::RulesExport { request_id, .. }
             | ServerMessage::RulesExportUnavailable { request_id, .. }
             | ServerMessage::RulesImportPreview { request_id, .. }
             | ServerMessage::RulesImportRefused { request_id, .. },
@@ -357,7 +359,8 @@ pub fn awaits(waiting: &Waiting, message: &ServerMessage) -> bool {
 pub fn interests_rules_io(msg: &ServerMessage) -> bool {
     matches!(
         msg,
-        ServerMessage::RulesExport { .. }
+        ServerMessage::RuleExecutableEvidence { .. }
+            | ServerMessage::RulesExport { .. }
             | ServerMessage::RulesExportUnavailable { .. }
             | ServerMessage::RulesImportPreview { .. }
             | ServerMessage::RulesImportRefused { .. }

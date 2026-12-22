@@ -107,6 +107,9 @@ pub const PROCESS_DETAILS_V1: &str = "processDetailsV1";
 /// Private bridge support section with bounded, redacted diagnostic data.
 pub const SUPPORT_BUNDLE_V1: &str = "supportBundleV1";
 
+/// Host executable evidence from a bounded set of current rules.
+pub const RULE_EXECUTABLE_EVIDENCE_V1: &str = "ruleExecutableEvidenceV1";
+
 pub fn for_services(history_controls: bool, threat_feeds: bool) -> Vec<String> {
     let mut capabilities = advertised();
     if history_controls {
@@ -121,6 +124,7 @@ pub fn for_services(history_controls: bool, threat_feeds: bool) -> Vec<String> {
 /// What this bridge advertises to every authenticated client.
 pub fn advertised() -> Vec<String> {
     vec![
+        RULE_EXECUTABLE_EVIDENCE_V1.to_string(),
         APP_BOUND_RULES.to_string(),
         PROMPT_SLOT.to_string(),
         PAUSE_ANSWERS_WAITING.to_string(),
@@ -176,6 +180,7 @@ mod tests {
             serde_json::json!({
                 "action": "authenticated",
                 "capabilities": [
+                    "ruleExecutableEvidenceV1",
                     "appBoundRules",
                     "promptSlot",
                     "pauseAnswersWaiting",

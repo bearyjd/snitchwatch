@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
-use snitchwatch_bridge::rule_io::{ImportItem, ImportKind, PreviousRule};
+use snitchwatch_bridge::rule_io::{ImportItem, ImportKind, LiveOnly, PreviousRule};
 use snitchwatch_bridge::rule_policy::RuleProblem;
 
 #[allow(unused_imports)]
@@ -84,7 +84,13 @@ fn preview_json() -> String {
         item("same", ImportKind::Unchanged, "deny"),
         refused,
     ];
-    serde_json::to_string(&snitchwatch_kirigami::rules::io_view::group(&items)).unwrap()
+    let mut view = snitchwatch_kirigami::rules::io_view::group(&items);
+    view.live_only = Some(LiveOnly {
+        total: 1,
+        names: vec!["<b>live only</b>".into()],
+        unknown_names: 0,
+    });
+    serde_json::to_string(&view).unwrap()
 }
 
 #[test]
@@ -172,6 +178,12 @@ Window {
                     "unchanged expands");
                 probeWindow.expect(probeWindow.named("importProblem").length === 1,
                     "the refusal reason is listed");
+
+                const liveOnly = probeWindow.one("importLiveOnlyName");
+                probeWindow.expect(liveOnly.text === "<b>live only</b>" && liveOnly.textFormat === Text.PlainText,
+                    "live-only name is plain text");
+                probeWindow.expect(probeWindow.one("importLiveOnlyStatus").text.includes("leaves them in place"),
+                    "live-only rules are comparison evidence");
 
                 // Default ticks come from Rust: only the deny is ticked.
                 const ticks = probeWindow.named("importTick");

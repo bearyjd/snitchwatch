@@ -109,6 +109,9 @@ run the same desktop release.
   opposing actions, duplicates, broad allows, shadowed rules and unused rules.
   Open a finding to inspect the rules involved. This desktop feature does
   not require recording connection history.
+- The inspector can check exact executable paths in the system bridge's
+  `/usr/bin`. Import preview identifies current rules absent from the
+  selected file. Both checks are read-only and the import keeps live-only rules.
 
 ## Profiles and diagnostics
 
@@ -171,8 +174,6 @@ These are proposals with no release dates. Upvote ideas you would use and
 describe your workflow in [Discussions → Ideas](https://github.com/bearyjd/snitchwatch/discussions/categories/ideas).
 
 - **Saved connection observations.** Reopen a chosen set of records later.
-- **Orphaned rules and rollback.** Identify rules for removed applications
-  and preview what restoring a known configuration would change.
 - **Gaming mode.** Reduce interruptions for a play session and show when
   normal prompt handling resumes.
 - **Schedules.** Let users review when a profile or rule is active and what

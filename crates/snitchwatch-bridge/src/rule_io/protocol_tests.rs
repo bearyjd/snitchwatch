@@ -75,6 +75,7 @@ fn server_messages_round_trip_and_echo_their_ids() {
             request_id: "r2".into(),
             preview_id: "p".into(),
             items: Vec::new(),
+            live_only: None,
         },
         ServerMessage::RulesImportRefused {
             request_id: "r2".into(),
@@ -191,4 +192,32 @@ fn request_ids_are_short_plain_tokens() {
     for bad in ["", "a/b", "a b", "ünï", &"a".repeat(65)] {
         assert!(!valid_request_id(bad), "{bad:?}");
     }
+}
+
+#[test]
+fn live_only_is_additive_and_executable_checks_have_no_subject_input() {
+    let old: ServerMessage = serde_json::from_value(json!({
+        "action": "rulesImportPreview", "requestId": "r1", "previewId": "p1", "items": []
+    }))
+    .unwrap();
+    assert!(matches!(
+        old,
+        ServerMessage::RulesImportPreview {
+            live_only: None,
+            ..
+        }
+    ));
+    let request = ClientMessage::CheckRuleExecutables {
+        request_id: "r2".into(),
+        reply: None,
+    };
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        json,
+        json!({ "action": "checkRuleExecutables", "requestId": "r2" })
+    );
+    assert_eq!(
+        serde_json::from_value::<ClientMessage>(json).unwrap(),
+        request
+    );
 }

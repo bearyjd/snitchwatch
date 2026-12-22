@@ -36,7 +36,8 @@ mod limits;
 mod preview;
 pub use preview::{
     check_rules, check_rules_in, classify, edit_cautions, only_enabled_differs, preview, same_rule,
-    CheckedRule, ImportItem, ImportKind, ImportPreview, PreviousRule, DUPLICATE_NAME, HIDDEN_NAME,
+    CheckedRule, ImportItem, ImportKind, ImportPreview, LiveOnly, PreviousRule, DUPLICATE_NAME,
+    HIDDEN_NAME,
 };
 
 pub const FORMAT: &str = "snitchwatch.rules";
