@@ -263,7 +263,8 @@ impl Drop for HeldLock {
         // holds a copy of it until it execs, and the lock lasts until every
         // copy is closed. `LOCK_UN` frees it for all of them.
         // SAFETY: `self.0` owns a valid open descriptor, and `flock` reads and
-        // writes no memory of ours. If it fails, closing still releases.
+        // writes no memory of ours. If it fails, the lock ends when the last
+        // copy is closed.
         unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
     }
 }
