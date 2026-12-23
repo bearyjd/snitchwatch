@@ -61,7 +61,10 @@ names, and non-finite/out-of-range optional coordinates are rejected. Raw names 
 
 Lookups apply the same name limit again and need a two-letter country code, so a
 database placed by hand is covered too. An unusable country name is shown as the
-country code.
+country code. Lookups also drop invisible characters, such as zero-width spaces and
+text-direction overrides, because they could disguise a name. Import accepts a
+database that contains them. It also accepts line and paragraph separators, but a
+lookup treats a name with one inside as unusable.
 
 The real early-CLI worker passed the separately downloaded, SHA256-verified
 October 2026 proof under these limits. An unoptimized developer build took

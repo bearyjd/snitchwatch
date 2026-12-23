@@ -648,6 +648,36 @@ fn city_lookup_limits_text_from_an_unchecked_database() {
         assert!(place.subdivisions.is_empty());
         assert_eq!(place.country.code, "CA");
     }
+    let hidden = place("\u{202e}Mont\u{200b}real\u{2069}", "Q\u{2060}C");
+    assert_eq!(hidden.city.as_deref(), Some("Montreal"));
+    assert_eq!(hidden.subdivisions, ["QC"]);
+    let blank = place("\u{200b}", "\u{feff}");
+    assert_eq!(blank.city, None);
+    assert!(blank.subdivisions.is_empty());
+}
+
+#[test]
+fn city_lookup_uses_the_region_name_when_its_code_is_unusable() {
+    use crate::geo::resolver::{CountryLookup, MmdbLookup};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("city.mmdb");
+    for (code, shown) in [("QC", "QC"), ("\u{200b}", "Quebec"), ("Q\tC", "Quebec")] {
+        let entry =
+            |header: u8, code: &str| [vec![header], string("iso_code"), string(code)].concat();
+        let mut region = entry(0xe2, code);
+        region.extend(string("names"));
+        region.push(0xe1);
+        region.extend(string("en"));
+        region.extend(string("Quebec"));
+        let mut bytes = test_fixtures::city_fixture("Montreal", None, None, 1);
+        replace(&mut bytes, &entry(0xe1, "QC"), &region);
+        std::fs::write(&path, bytes).unwrap();
+        let place = MmdbLookup::open(&path)
+            .unwrap()
+            .lookup_place("8.8.8.8".parse().unwrap())
+            .unwrap();
+        assert_eq!(place.subdivisions, [shown]);
+    }
 }
 
 // A database can also be placed by hand, or be imported by an older version,
@@ -672,6 +702,15 @@ fn country_lookup_limits_text_from_an_unchecked_database() {
         (&"x".repeat(60_000), "US"),
         ("United\tStates", "US"),
         (" ", "US"),
+        // Invisible characters are dropped, so they can't disguise a name.
+        ("\u{202e}United\u{200b} States\u{2069}", "United States"),
+        ("\u{200b} United States \u{feff}", "United States"),
+        ("\u{200b}\u{2800}", "US"),
+        ("\u{180b}", "US"),
+        ("United\u{2028}States", "US"),
+        ("United\u{2029}States", "US"),
+        ("Åland Islands", "Åland Islands"),
+        ("Côte d’Ivoire", "Côte d’Ivoire"),
     ] {
         let place = place("DBIP-Country-Lite", "us", name).unwrap();
         assert_eq!(place.country.code, "US");
@@ -682,6 +721,10 @@ fn country_lookup_limits_text_from_an_unchecked_database() {
     }
     let provider = |kind: &str| place(kind, "US", "United States").unwrap().provider;
     assert_eq!(provider("My-Countries"), "MMDB dataset: My-Countries");
+    assert_eq!(
+        provider("My\u{202e}-Countries"),
+        "MMDB dataset: My-Countries"
+    );
     assert_eq!(provider(&"x".repeat(60_000)), "MMDB dataset: unnamed");
 }
 

@@ -319,6 +319,23 @@ fn range_endpoints_are_stripped() {
     }
 }
 
+/// Every range Unicode marks as default-ignorable, which draws as nothing.
+#[test]
+fn default_ignorable_characters_are_stripped() {
+    for (first, last) in [
+        ('\u{180B}', '\u{180F}'),
+        ('\u{2060}', '\u{206F}'),
+        ('\u{FFF0}', '\u{FFFB}'),
+        ('\u{1BCA0}', '\u{1BCA3}'),
+        ('\u{1D173}', '\u{1D17A}'),
+        ('\u{E0000}', '\u{E0FFF}'),
+    ] {
+        for c in first..=last {
+            assert_eq!(sanitize_display(&format!("a{c}b")), "ab", "{c:?}");
+        }
+    }
+}
+
 #[test]
 fn versioned_binary_splits_what_the_label_heuristic_matches() {
     let v = versioned_binary("/home/u/.local/share/claude/versions/2.1.308").unwrap();
