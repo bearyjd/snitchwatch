@@ -648,6 +648,12 @@ fn city_lookup_limits_text_from_an_unchecked_database() {
         assert!(place.subdivisions.is_empty());
         assert_eq!(place.country.code, "CA");
     }
+    let hidden = place("\u{202e}Mont\u{200b}real\u{2069}", "Q\u{2060}C");
+    assert_eq!(hidden.city.as_deref(), Some("Montreal"));
+    assert_eq!(hidden.subdivisions, ["QC"]);
+    let blank = place("\u{200b}", "\u{feff}");
+    assert_eq!(blank.city, None);
+    assert!(blank.subdivisions.is_empty());
 }
 
 // A database can also be placed by hand, or be imported by an older version,
@@ -672,6 +678,13 @@ fn country_lookup_limits_text_from_an_unchecked_database() {
         (&"x".repeat(60_000), "US"),
         ("United\tStates", "US"),
         (" ", "US"),
+        // Invisible characters are dropped, so they can't disguise a name.
+        ("\u{202e}United\u{200b} States\u{2069}", "United States"),
+        ("\u{200b} United States \u{feff}", "United States"),
+        ("\u{200b}\u{2800}", "US"),
+        ("United\u{2028}States", "US"),
+        ("Åland Islands", "Åland Islands"),
+        ("Côte d’Ivoire", "Côte d’Ivoire"),
     ] {
         let place = place("DBIP-Country-Lite", "us", name).unwrap();
         assert_eq!(place.country.code, "US");
@@ -682,6 +695,10 @@ fn country_lookup_limits_text_from_an_unchecked_database() {
     }
     let provider = |kind: &str| place(kind, "US", "United States").unwrap().provider;
     assert_eq!(provider("My-Countries"), "MMDB dataset: My-Countries");
+    assert_eq!(
+        provider("My\u{202e}-Countries"),
+        "MMDB dataset: My-Countries"
+    );
     assert_eq!(provider(&"x".repeat(60_000)), "MMDB dataset: unnamed");
 }
 
