@@ -78,7 +78,7 @@ reqwest = { workspace = true, features = ["json"] }
 # blocking syscall. RDAP reuses the workspace `reqwest` already pulled in by
 # the blocklists fetcher.
 dns-lookup = "2"
-maxminddb = "0.29"
+maxminddb = "0.31"
 # Rule export/import file flags (O_NOFOLLOW, O_NONBLOCK), and the stderr
 # capture in the QML tests (dup/dup2 of fd 2). Already in the graph
 # (dns-lookup/tokio).
