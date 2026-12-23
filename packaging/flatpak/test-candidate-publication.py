@@ -30,36 +30,59 @@ const calls = [];
 const missing = () => { const error = new Error('missing'); error.status = 404; throw error; };
 const repo = {owner: 'bearyjd', repo: 'snitchwatch'};
 const context = {repo, eventName: 'push', ref: 'refs/heads/r18-candidate', ...spec.context};
+// Answer only for the names and ids this workflow may use. Any other request throws without a
+// 404 status, so it can't pass for "not there yet", and is recorded: exercise() fails the test,
+// so the mock's own error can't pass for the workflow refusing.
+const unexpected = [];
+const only = (args, expected) => {
+  for (const [key, value] of Object.entries({owner: 'bearyjd', repo: 'snitchwatch', ...expected}))
+    if (args[key] !== value) {
+      unexpected.push(`${key}=${args[key]}`);
+      throw new Error(`unexpected API request: ${key}=${args[key]}`);
+    }
+};
+const sha = process.env.GITHUB_SHA;
+const RELEASE_ID = 7;
 const core = {exportVariable: (key, value) => {process.env[key] = value;}, info: () => {}};
 const github = {rest: {
   repos: {
     getContent: async args => {
+      const known = args.path === 'vendor/opensnitch' || Object.hasOwn(spec.source, args.path);
+      only(args, {ref: sha, path: known ? args.path : 'a fixture path'});
       if(args.path === 'vendor/opensnitch') return {data: {sha: spec.submodule}};
       const bytes = Buffer.from(spec.source[args.path], 'base64');
       return {data: {type: 'file', encoding: 'base64', size: bytes.length, content: bytes.toString('base64')}};
     },
-    getReleaseByTag: async () => spec.releaseExists ? {data: {id: 1}} : missing(),
-    createRelease: async args => {calls.push(['create', args]); return {data: {id: 7, html_url: 'candidate-url'}};},
-    uploadReleaseAsset: async args => {calls.push(['upload', {name: args.name}]); if (spec.moveTagDuringUpload) spec.tag.sha = 'f'.repeat(40); return {data: {name: args.name, size: args.data.length, digest: spec.badUpload ? 'wrong' : 'sha256:' + require('crypto').createHash('sha256').update(args.data).digest('hex')}};},
-    updateRelease: async args => {calls.push(['update', args]); return {data: {}};}
+    getReleaseByTag: async args => {only(args, {tag: 'r18-candidate'}); return spec.releaseExists ? {data: {id: 1}} : missing();},
+    createRelease: async args => {only(args, {tag_name: 'r18-candidate'}); calls.push(['create', args]); return {data: {id: RELEASE_ID, html_url: 'candidate-url'}};},
+    uploadReleaseAsset: async args => {only(args, {release_id: RELEASE_ID}); calls.push(['upload', {name: args.name}]); if (spec.moveTagDuringUpload) spec.tag.sha = 'f'.repeat(40); return {data: {name: args.name, size: args.data.length, digest: spec.badUpload ? 'wrong' : 'sha256:' + require('crypto').createHash('sha256').update(args.data).digest('hex')}};},
+    updateRelease: async args => {only(args, {release_id: RELEASE_ID}); calls.push(['update', args]); return {data: {}};}
   },
   git: {
-    getCommit: async () => ({data: {tree: {sha: spec.tree}}}),
+    getCommit: async args => {only(args, {commit_sha: sha}); return {data: {tree: {sha: spec.tree}}};},
     createRef: async args => {
+      only(args, {ref: 'refs/tags/r18-candidate', sha});
       if (spec.createRefError) {const error = new Error('create ref failed'); error.status = spec.createRefError; throw error;}
       if (spec.tag) throw new Error('existing ref cannot be overwritten');
       calls.push(['tag', args]); spec.tag = spec.createdTag || {type: 'commit', sha: args.sha};
       return {data: {ref: args.ref, object: spec.tag}};
     },
     getRef: async args => {
-      if (args.ref.startsWith('heads/')) return {data: {object: {sha: spec.branch}}};
+      only(args, {});
+      if (args.ref === 'heads/r18-candidate') return {data: {object: {sha: spec.branch}}};
+      only(args, {ref: 'tags/r18-candidate'});
       if (spec.getRefError) {const error = new Error('get ref failed'); error.status = spec.getRefError; throw error;}
       return spec.tag ? {data: {object: spec.tag}} : missing();
     }
   },
   actions: {
-    listWorkflowRuns: async () => ({data: {workflow_runs: spec.runs}}),
-    listJobsForWorkflowRun: async () => ({data: {jobs: spec.jobs}})
+    listWorkflowRuns: async args => {only(args, {workflow_id: 'ci.yml', head_sha: sha}); return {data: {workflow_runs: spec.runs}};},
+    listJobsForWorkflowRun: async args => {
+      // Only a finished run may be judged by its jobs.
+      const run = spec.runs.find(run => run.id === args.run_id && run.status === 'completed');
+      only(args, {filter: 'latest', run_id: run ? run.id : 'a completed run'});
+      return {data: {jobs: spec.jobs}};
+    }
   }
 }};
 (async () => {
@@ -71,9 +94,9 @@ const github = {rest: {
       fs.appendFileSync(process.env.RUNNER_TEMP + '/candidate-data/' + spec.afterValidation, 'tamper');
     }
     await new Function('github','context','core','require',`return (async () => {${spec.publish}})();`)(github, context, core, require);
-    console.log(JSON.stringify({ok:true, calls}));
+    console.log(JSON.stringify({ok:true, calls, unexpected}));
   } catch(error) {
-    console.log(JSON.stringify({ok:false, error:error.message, calls}));
+    console.log(JSON.stringify({ok:false, error:error.message, calls, unexpected}));
   }
 })();
 '''
@@ -170,7 +193,10 @@ class Publication(unittest.TestCase):
             harness.write_text(HARNESS)
             result = subprocess.run(['node', str(harness), str(fixture)], env=env, text=True,
                                     capture_output=True, timeout=20, check=True)
-            return json.loads(result.stdout)
+            result = json.loads(result.stdout)
+            self.assertEqual(result['unexpected'], [], 'the workflow asked for the wrong thing')
+            result['packet_sha256'] = digest(raw)
+            return result
 
     def refused(self, result):
         self.assertFalse(result['ok'], result)
@@ -179,18 +205,27 @@ class Publication(unittest.TestCase):
     def test_fixed_prerelease_success(self):
         result = self.exercise()
         self.assertTrue(result['ok'], result)
+        # Whole arguments: an extra or changed field could retarget or promote the release.
         create = next(call[1] for call in result['calls'] if call[0] == 'create')
-        self.assertEqual(create['tag_name'], 'r18-candidate')
-        self.assertEqual(create['target_commitish'], SHA)
-        self.assertTrue(create['draft'])
-        self.assertTrue(create['prerelease'])
-        self.assertEqual(create['make_latest'], 'false')
-        self.assertEqual(result['calls'][-1][1]['draft'], False)
+        self.assertEqual(create, {
+            'owner': 'bearyjd', 'repo': 'snitchwatch', 'tag_name': 'r18-candidate',
+            'target_commitish': SHA, 'name': 'r18 system GUI candidate',
+            'prerelease': True, 'draft': True, 'make_latest': 'false',
+            'body': 'Candidate only. Runtime acceptance pending.\n'
+                    f'Source: {SHA}\nPacket SHA256: {result["packet_sha256"]}\nCI run: 12\n'
+                    'Preserve these bundle bytes for any accepted promotion.'})
+        self.assertEqual(result['calls'][-1], ['update', {
+            'owner': 'bearyjd', 'repo': 'snitchwatch', 'release_id': 7,
+            'draft': False, 'prerelease': True, 'make_latest': 'false'}])
         self.assertEqual(len(result['calls']), 12)
 
     def test_bundle_filename_contract(self):
         result = self.exercise()
         uploads = [call[1]['name'] for call in result['calls'] if call[0] == 'upload']
+        self.assertCountEqual(uploads, [
+            'snitchwatch-system-r18.flatpak', 'build.log', 'system-manifest.yml', 'metadata.ini',
+            'resolved-manifest.json', 'generated-cargo-sources.json', 'generator-provenance.json',
+            'provenance.json', 'candidate-packet.json'])
         self.assertIn('snitchwatch-system-r18.flatpak', uploads)
         self.assertNotIn('snitchwatch-system-r13-candidate.flatpak', uploads)
         self.assertNotIn('snitchwatch-system-r15.flatpak', uploads)
