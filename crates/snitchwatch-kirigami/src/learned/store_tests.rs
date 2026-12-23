@@ -576,6 +576,28 @@ fn a_lock_released_while_waiting_is_taken_without_degrading() {
 }
 
 #[test]
+fn dropping_the_lock_frees_it_while_a_child_process_still_has_a_copy() {
+    let fx = Fixture::new();
+    std::fs::create_dir_all(fx.path().parent().unwrap()).unwrap();
+    let once = LockPolicy {
+        attempts: 1,
+        pause: Duration::ZERO,
+    };
+    let path = lock_path_for(&fx.path());
+    let (held, _) = acquire_lock(&path, &once);
+    let held = held.unwrap();
+    // A process being started has a copy of every descriptor until it execs.
+    // A duplicate shares the open file, and so the lock, in the same way.
+    let _copy = held.0.try_clone().unwrap();
+    assert!(acquire_lock(&path, &once).0.is_none());
+    drop(held);
+    assert!(
+        acquire_lock(&path, &once).0.is_some(),
+        "the copy kept the lock"
+    );
+}
+
+#[test]
 fn a_lock_file_that_cannot_be_opened_degrades_and_still_writes() {
     let fx = Fixture::new();
     std::fs::create_dir_all(lock_path_for(&fx.path())).unwrap(); // a directory in its place

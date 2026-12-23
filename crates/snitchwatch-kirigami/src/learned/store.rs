@@ -253,19 +253,34 @@ fn try_flock(file: &File) -> io::Result<()> {
     }
 }
 
+/// A held advisory lock, released on drop.
+pub(crate) struct HeldLock(File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // Closing our descriptor is not enough: a child process being started
+        // holds a copy of it until it execs, and the lock lasts until every
+        // copy is closed. `LOCK_UN` frees it for all of them.
+        // SAFETY: `self.0` owns a valid open descriptor, and `flock` reads and
+        // writes no memory of ours. If it fails, closing still releases.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 impl FileBackend {
-    fn acquire(&self) -> (Option<File>, bool) {
+    fn acquire(&self) -> (Option<HeldLock>, bool) {
         acquire_lock(&self.lock_path(), &self.policy)
     }
 }
 
-/// The advisory lock on `lock_path`, if it can be had: the open lock file
-/// (dropping it releases the lock) and whether the lock was given up on.
+/// The advisory lock on `lock_path`, if it can be had (dropping it releases the
+/// lock), and whether the lock was given up on.
 /// Contention is retried per `policy`; a lock that cannot be opened or is not
 /// supported by the directory is given up on at once. Never fails: the caller
 /// goes on without it (last writer wins). Also guards
 /// `connections::seen_programs`.
-pub(crate) fn acquire_lock(lock_path: &Path, policy: &LockPolicy) -> (Option<File>, bool) {
+pub(crate) fn acquire_lock(lock_path: &Path, policy: &LockPolicy) -> (Option<HeldLock>, bool) {
     let opened = open_no_follow(
         lock_path,
         std::fs::OpenOptions::new()
@@ -282,7 +297,7 @@ pub(crate) fn acquire_lock(lock_path: &Path, policy: &LockPolicy) -> (Option<Fil
     let attempts = policy.attempts.max(1);
     for attempt in 0..attempts {
         match try_flock(&file) {
-            Ok(()) => return (Some(file), false),
+            Ok(()) => return (Some(HeldLock(file)), false),
             Err(e)
                 if matches!(
                     e.kind(),

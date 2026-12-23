@@ -431,7 +431,7 @@ fn a_program_used_in_an_earlier_life_outlives_an_unused_one_at_the_cap() {
     assert!(saved.contains_key("/usr/bin/fresh"));
 }
 
-fn hold_lock(path: &Path) -> std::fs::File {
+fn hold_lock(path: &Path) -> crate::learned::HeldLock {
     let (held, _) = crate::learned::acquire_lock(
         &crate::learned::lock_path_for(path),
         &crate::learned::LockPolicy::default(),
