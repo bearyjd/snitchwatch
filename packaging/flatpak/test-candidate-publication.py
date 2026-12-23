@@ -30,36 +30,52 @@ const calls = [];
 const missing = () => { const error = new Error('missing'); error.status = 404; throw error; };
 const repo = {owner: 'bearyjd', repo: 'snitchwatch'};
 const context = {repo, eventName: 'push', ref: 'refs/heads/r18-candidate', ...spec.context};
+// Answer only for the exact names and ids this workflow may use. Any other request is an
+// error without a 404 status, so it can never pass for "not there yet".
+const only = (args, expected) => {
+  for (const [key, value] of Object.entries({owner: 'bearyjd', repo: 'snitchwatch', ...expected}))
+    if (args[key] !== value) throw new Error(`unexpected API request: ${key}=${args[key]}`);
+};
+const sha = process.env.GITHUB_SHA;
+const RELEASE_ID = 7;
 const core = {exportVariable: (key, value) => {process.env[key] = value;}, info: () => {}};
 const github = {rest: {
   repos: {
     getContent: async args => {
+      only(args, {ref: sha});
       if(args.path === 'vendor/opensnitch') return {data: {sha: spec.submodule}};
       const bytes = Buffer.from(spec.source[args.path], 'base64');
       return {data: {type: 'file', encoding: 'base64', size: bytes.length, content: bytes.toString('base64')}};
     },
-    getReleaseByTag: async () => spec.releaseExists ? {data: {id: 1}} : missing(),
-    createRelease: async args => {calls.push(['create', args]); return {data: {id: 7, html_url: 'candidate-url'}};},
-    uploadReleaseAsset: async args => {calls.push(['upload', {name: args.name}]); if (spec.moveTagDuringUpload) spec.tag.sha = 'f'.repeat(40); return {data: {name: args.name, size: args.data.length, digest: spec.badUpload ? 'wrong' : 'sha256:' + require('crypto').createHash('sha256').update(args.data).digest('hex')}};},
-    updateRelease: async args => {calls.push(['update', args]); return {data: {}};}
+    getReleaseByTag: async args => {only(args, {tag: 'r18-candidate'}); return spec.releaseExists ? {data: {id: 1}} : missing();},
+    createRelease: async args => {only(args, {tag_name: 'r18-candidate'}); calls.push(['create', args]); return {data: {id: RELEASE_ID, html_url: 'candidate-url'}};},
+    uploadReleaseAsset: async args => {only(args, {release_id: RELEASE_ID}); calls.push(['upload', {name: args.name}]); if (spec.moveTagDuringUpload) spec.tag.sha = 'f'.repeat(40); return {data: {name: args.name, size: args.data.length, digest: spec.badUpload ? 'wrong' : 'sha256:' + require('crypto').createHash('sha256').update(args.data).digest('hex')}};},
+    updateRelease: async args => {only(args, {release_id: RELEASE_ID}); calls.push(['update', args]); return {data: {}};}
   },
   git: {
-    getCommit: async () => ({data: {tree: {sha: spec.tree}}}),
+    getCommit: async args => {only(args, {commit_sha: sha}); return {data: {tree: {sha: spec.tree}}};},
     createRef: async args => {
+      only(args, {ref: 'refs/tags/r18-candidate', sha});
       if (spec.createRefError) {const error = new Error('create ref failed'); error.status = spec.createRefError; throw error;}
       if (spec.tag) throw new Error('existing ref cannot be overwritten');
       calls.push(['tag', args]); spec.tag = spec.createdTag || {type: 'commit', sha: args.sha};
       return {data: {ref: args.ref, object: spec.tag}};
     },
     getRef: async args => {
-      if (args.ref.startsWith('heads/')) return {data: {object: {sha: spec.branch}}};
+      only(args, {});
+      if (args.ref === 'heads/r18-candidate') return {data: {object: {sha: spec.branch}}};
+      only(args, {ref: 'tags/r18-candidate'});
       if (spec.getRefError) {const error = new Error('get ref failed'); error.status = spec.getRefError; throw error;}
       return spec.tag ? {data: {object: spec.tag}} : missing();
     }
   },
   actions: {
-    listWorkflowRuns: async () => ({data: {workflow_runs: spec.runs}}),
-    listJobsForWorkflowRun: async () => ({data: {jobs: spec.jobs}})
+    listWorkflowRuns: async args => {only(args, {workflow_id: 'ci.yml', head_sha: sha}); return {data: {workflow_runs: spec.runs}};},
+    listJobsForWorkflowRun: async args => {
+      only(args, {filter: 'latest'});
+      if (!spec.runs.some(run => run.id === args.run_id)) throw new Error('unexpected API request: run_id');
+      return {data: {jobs: spec.jobs}};
+    }
   }
 }};
 (async () => {
@@ -182,6 +198,7 @@ class Publication(unittest.TestCase):
         create = next(call[1] for call in result['calls'] if call[0] == 'create')
         self.assertEqual(create['tag_name'], 'r18-candidate')
         self.assertEqual(create['target_commitish'], SHA)
+        self.assertEqual(create['name'], 'r18 system GUI candidate')
         self.assertTrue(create['draft'])
         self.assertTrue(create['prerelease'])
         self.assertEqual(create['make_latest'], 'false')
