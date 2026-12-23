@@ -115,7 +115,8 @@ class Publication(unittest.TestCase):
         lock = (ROOT / 'Cargo.lock').read_bytes()
         pin = json.loads((ROOT / 'packaging/flatpak/cargo-generator-pin.json').read_text())
         assets = {
-            'snitchwatch-system-r18.flatpak': b'bundle bytes never executed',
+            # Not valid UTF-8, like a real bundle: reading it as text would change it.
+            'snitchwatch-system-r18.flatpak': b'bundle bytes never executed\x00\xff\x80\xfe',
             'build.log': b'clean build log', 'system-manifest.yml': manifest,
             'metadata.ini': b'[Environment]\nSNITCHWATCH_SYSTEM_BRIDGE=1\n',
             'resolved-manifest.json': b'{}\n', 'generated-cargo-sources.json': b'[]\n',
