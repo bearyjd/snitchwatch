@@ -180,7 +180,12 @@ fn validate_profile(bytes: &[u8], profile: DatabaseProfile) -> Result<(), String
             DatabaseProfile::Country => {
                 let country: Option<maxminddb::geoip2::Country> =
                     result.decode().map_err(invalid)?;
-                country.and_then(|c| c.country.iso_code)
+                if let Some(country) = country {
+                    validate_names(&country.country.names)?;
+                    country.country.iso_code
+                } else {
+                    None
+                }
             }
             DatabaseProfile::City => {
                 let city: Option<maxminddb::geoip2::City> = result.decode().map_err(invalid)?;
@@ -205,38 +210,39 @@ fn validate_profile(bytes: &[u8], profile: DatabaseProfile) -> Result<(), String
     Ok(())
 }
 
-fn validate_city(city: &maxminddb::geoip2::City<'_>) -> Result<(), String> {
-    let text_valid = |text: &str| text.len() <= 256 && !text.trim().chars().any(char::is_control);
-    let all_names = |names: &maxminddb::geoip2::Names<'_>| {
-        [
-            names.english,
-            names.german,
-            names.spanish,
-            names.french,
-            names.japanese,
-            names.brazilian_portuguese,
-            names.russian,
-            names.simplified_chinese,
-        ]
-        .into_iter()
-        .flatten()
-        .all(text_valid)
-    };
-    if !all_names(&city.city.names) || !all_names(&city.country.names) {
-        return Err("The database contains an invalid geographic name.".into());
+fn validate_text(text: &str) -> Result<(), String> {
+    if text.len() <= 256 && !text.trim().chars().any(char::is_control) {
+        Ok(())
+    } else {
+        Err("The database contains an invalid geographic name.".into())
     }
-    let mut names = Vec::new();
+}
+
+fn validate_names(names: &maxminddb::geoip2::Names<'_>) -> Result<(), String> {
+    [
+        names.english,
+        names.german,
+        names.spanish,
+        names.french,
+        names.japanese,
+        names.brazilian_portuguese,
+        names.russian,
+        names.simplified_chinese,
+    ]
+    .into_iter()
+    .flatten()
+    .try_for_each(validate_text)
+}
+
+fn validate_city(city: &maxminddb::geoip2::City<'_>) -> Result<(), String> {
+    validate_names(&city.city.names)?;
+    validate_names(&city.country.names)?;
     if city.subdivisions.len() > 8 {
         return Err("The database has too many subdivisions.".into());
     }
     for subdivision in &city.subdivisions {
-        if !all_names(&subdivision.names) {
-            return Err("The database contains an invalid geographic name.".into());
-        }
-        names.push(subdivision.iso_code);
-    }
-    if !names.into_iter().flatten().all(text_valid) {
-        return Err("The database contains an invalid geographic name.".into());
+        validate_names(&subdivision.names)?;
+        subdivision.iso_code.map_or(Ok(()), validate_text)?;
     }
     if city
         .location

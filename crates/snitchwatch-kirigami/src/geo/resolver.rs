@@ -315,13 +315,32 @@ impl MmdbLookup {
             "GeoIP2-City" => "GeoIP2 City by MaxMind (https://www.maxmind.com)".into(),
             "GeoLite2-Country" => "GeoLite2 Country by MaxMind (https://www.maxmind.com)".into(),
             "GeoIP2-Country" => "GeoIP2 Country by MaxMind (https://www.maxmind.com)".into(),
-            kind => format!("MMDB dataset: {kind}"),
+            kind => format!("MMDB dataset: {}", clean_text(kind).unwrap_or("unnamed")),
         }
     }
 
     pub fn build_epoch(&self) -> u64 {
         self.reader.metadata().build_epoch
     }
+}
+
+/// Text from a database, trimmed, or `None` if it is blank, longer than 256
+/// bytes or has control characters inside. Every resolved address keeps a copy
+/// of its text, so unlimited text could use up memory.
+fn clean_text(text: &str) -> Option<&str> {
+    if text.len() > 256 {
+        return None;
+    }
+    let trimmed = text.trim();
+    (!trimmed.is_empty() && !trimmed.chars().any(char::is_control)).then_some(trimmed)
+}
+
+/// `None` without a two-letter code; the code stands in for an unusable name.
+fn country_info(iso_code: Option<&str>, name: Option<&str>) -> Option<CountryInfo> {
+    let code = iso_code.filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()))?;
+    let code = code.to_ascii_uppercase();
+    let name = name.and_then(clean_text).unwrap_or(&code).to_string();
+    Some(CountryInfo { code, name })
 }
 
 impl CountryLookup for MmdbLookup {
@@ -340,41 +359,25 @@ impl CountryLookup for MmdbLookup {
         }
         let result = self.reader.lookup(addr).ok()?;
         let record: maxminddb::geoip2::City = result.decode().ok().flatten()?;
-        let code = record.country.iso_code?.to_uppercase();
-        if code.len() != 2 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
-            return None;
-        }
-        let clean = |s: &str| {
-            s.len() <= 256 && !s.trim().is_empty() && !s.trim().chars().any(char::is_control)
-        };
+        let country = country_info(record.country.iso_code, record.country.names.english)?;
         let coordinates = GeoCoordinates::new(record.location.latitude, record.location.longitude);
         let city = record
             .city
             .names
             .english
-            .filter(|s| clean(s))
-            .map(|s| s.trim().to_string());
+            .and_then(clean_text)
+            .map(str::to_string);
         let precision = (city.is_some() && coordinates.is_some())
             .then(|| "Approximate city estimate".to_string());
         Some(GeoPlace {
-            country: CountryInfo {
-                name: record
-                    .country
-                    .names
-                    .english
-                    .filter(|s| clean(s))
-                    .unwrap_or(&code)
-                    .trim()
-                    .to_string(),
-                code,
-            },
+            country,
             subdivisions: record
                 .subdivisions
                 .iter()
                 .take(8)
                 .filter_map(|s| s.iso_code.or(s.names.english))
-                .filter(|s| clean(s))
-                .map(|s| s.trim().to_string())
+                .filter_map(clean_text)
+                .map(str::to_string)
                 .collect(),
             city,
             coordinates,
@@ -389,14 +392,7 @@ impl CountryLookup for MmdbLookup {
         }
         let result = self.reader.lookup(addr).ok()?;
         let country: maxminddb::geoip2::Country = result.decode().ok().flatten()?;
-        let code = country.country.iso_code?.to_uppercase();
-        let name = country
-            .country
-            .names
-            .english
-            .map(str::to_string)
-            .unwrap_or_else(|| code.clone());
-        Some(CountryInfo { code, name })
+        country_info(country.country.iso_code, country.country.names.english)
     }
 }
 
