@@ -391,6 +391,7 @@ class Publication(unittest.TestCase):
         self.assertNotIn('r16.1-candidate', builder)
         self.assertNotIn('r16.2-candidate', builder)
         self.assertNotIn('r16.3-candidate', builder)
+        self.assertNotIn('r17', builder)
 
     def test_runner_paths_are_evaluated_on_the_build_step(self):
         build = self.workflow['jobs']['build']
@@ -423,6 +424,7 @@ class Publication(unittest.TestCase):
         self.assertNotIn('R16_1_', json.dumps(workflow))
         self.assertNotIn('R16_2_', json.dumps(workflow))
         self.assertNotIn('R16_3_', json.dumps(workflow))
+        self.assertNotIn('R17_', json.dumps(workflow))
         self.assertNotIn('R16_CANDIDATE', json.dumps(workflow))
         ci = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
         self.assertEqual(ci['permissions'], {'contents': 'read'})
