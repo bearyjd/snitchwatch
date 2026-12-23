@@ -55,7 +55,7 @@ const github = {rest: {
     },
     getReleaseByTag: async args => {only(args, {tag: 'r18-candidate'}); return spec.releaseExists ? {data: {id: 1}} : missing();},
     createRelease: async args => {only(args, {tag_name: 'r18-candidate'}); calls.push(['create', args]); return {data: {id: RELEASE_ID, html_url: 'candidate-url'}};},
-    uploadReleaseAsset: async args => {only(args, {release_id: RELEASE_ID}); calls.push(['upload', {name: args.name}]); if (spec.moveTagDuringUpload) spec.tag.sha = 'f'.repeat(40); return {data: {name: args.name, size: args.data.length, digest: spec.badUpload ? 'wrong' : 'sha256:' + require('crypto').createHash('sha256').update(args.data).digest('hex')}};},
+    uploadReleaseAsset: async args => {only(args, {release_id: RELEASE_ID}); const sha256 = require('crypto').createHash('sha256').update(args.data).digest('hex'); calls.push(['upload', {name: args.name, sha256}]); if (spec.moveTagDuringUpload) spec.tag.sha = 'f'.repeat(40); return {data: {name: args.name, size: args.data.length, digest: spec.badUpload ? 'wrong' : 'sha256:' + sha256}};},
     updateRelease: async args => {only(args, {release_id: RELEASE_ID}); calls.push(['update', args]); return {data: {}};}
   },
   git: {
@@ -196,6 +196,7 @@ class Publication(unittest.TestCase):
             result = json.loads(result.stdout)
             self.assertEqual(result['unexpected'], [], 'the workflow asked for the wrong thing')
             result['packet_sha256'] = digest(raw)
+            result['asset_sha256'] = {name: digest(content) for name, content in assets.items()}
             return result
 
     def refused(self, result):
@@ -241,6 +242,15 @@ class Publication(unittest.TestCase):
             # must still be refused before any publication writes.
             with self.subTest(bundle=old_name):
                 self.refused(self.exercise(use_old_name))
+
+    def test_each_upload_carries_its_own_file(self):
+        # The workflow compares GitHub's digest with the bytes it sent, so it can't
+        # notice sending one file's bytes under another file's name.
+        result = self.exercise()
+        self.assertTrue(result['ok'], result)
+        uploads = {call[1]['name']: call[1]['sha256'] for call in result['calls'] if call[0] == 'upload'}
+        self.assertEqual(uploads, result['asset_sha256'])
+        self.assertEqual(len(set(uploads.values())), len(uploads), 'fixture files must differ')
 
     def test_prior_round_context_is_refused(self):
         for old in ['r13-candidate', 'r14-candidate', 'r15-candidate', 'r15.1-candidate', 'r16-candidate',
