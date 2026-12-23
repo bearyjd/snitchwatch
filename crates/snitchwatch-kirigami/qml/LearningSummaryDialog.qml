@@ -96,19 +96,19 @@ Controls.Dialog {
                         delegate: Controls.Label {
                             required property int index
                             required property string modelData
-                            leftPadding: index === 1 ? Kirigami.Units.gridUnit : 0
+                            leftPadding: index > 0 ? Kirigami.Units.gridUnit : 0
                             width: ruleText.width
                             clip: true
                             wrapMode: Text.WrapAnywhere
                             textFormat: Text.PlainText
                             text: modelData
-                            // The path: indented and shaded, so none of its
-                            // lines can pass for our own.
+                            // The path and name: indented and shaded, so none
+                            // of their lines can pass for our own.
                             Rectangle {
                                 anchors.fill: parent
                                 anchors.leftMargin: Kirigami.Units.smallSpacing
                                 z: -1
-                                visible: index === 1
+                                visible: index > 0
                                 color: Qt.alpha(Kirigami.Theme.textColor, Theme.fillOpacity)
                             }
                         }
@@ -165,20 +165,20 @@ Controls.Dialog {
                         delegate: Controls.Label {
                             required property int index
                             required property string modelData
-                            leftPadding: index === 1 ? Kirigami.Units.gridUnit : 0
+                            leftPadding: index > 0 ? Kirigami.Units.gridUnit : 0
                             width: extraText.width
                             clip: true
                             wrapMode: Text.WrapAnywhere
                             textFormat: Text.PlainText
                             font.bold: true
                             text: modelData
-                            // The path: indented and shaded, so none of its
-                            // lines can pass for our own.
+                            // The path and name: indented and shaded, so none
+                            // of their lines can pass for our own.
                             Rectangle {
                                 anchors.fill: parent
                                 anchors.leftMargin: Kirigami.Units.smallSpacing
                                 z: -1
-                                visible: index === 1
+                                visible: index > 0
                                 color: Qt.alpha(Kirigami.Theme.textColor, Theme.fillOpacity)
                             }
                         }

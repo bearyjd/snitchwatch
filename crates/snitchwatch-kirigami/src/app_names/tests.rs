@@ -340,6 +340,8 @@ fn default_ignorable_characters_are_stripped() {
 fn private_use_and_blank_symbols_are_stripped() {
     for c in [
         '\u{1D159}',
+        '\u{13430}',
+        '\u{1343F}',
         '\u{13441}',
         '\u{13442}',
         '\u{E000}',

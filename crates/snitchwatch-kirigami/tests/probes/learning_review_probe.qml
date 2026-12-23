@@ -125,9 +125,10 @@ Window {
     }
 
     // How a label shows a path or host: a left-to-right mark at the start and
-    // after every slash and dot, so right-to-left parts keep their order.
+    // after every slash, dot, comma and bracket, so right-to-left parts keep
+    // their order.
     function inOrder(text) {
-        return "\u200e" + text.replace(/[\/.]/g, "$&\u200e");
+        return "\u200e" + text.replace(/[\/.,(]/g, "$&\u200e");
     }
 
     function plainTextShowing(text) {

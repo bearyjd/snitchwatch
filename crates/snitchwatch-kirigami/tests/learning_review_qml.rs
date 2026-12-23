@@ -182,10 +182,10 @@ fn each_rule_in_the_summary_has_its_own_clipped_frame() {
         let label = &blocks(part, "Controls.Label {")[0];
         assert!(part.contains(r#"model: dialog.parts("#), "{part}");
         assert!(label.contains("clip: true"), "{label}");
-        // The path is indented and shaded: none of its wrapped lines can
+        // The path and name are indented and shaded: no wrapped line can
         // start where our own sentence does.
-        assert!(label.contains("leftPadding: index === 1"), "{label}");
-        assert!(label.contains("visible: index === 1"), "{label}");
+        assert!(label.contains("leftPadding: index > 0"), "{label}");
+        assert!(label.contains("visible: index > 0"), "{label}");
     }
     let row = code_lines(source("LearningReviewRow.qml"));
     for text in [
