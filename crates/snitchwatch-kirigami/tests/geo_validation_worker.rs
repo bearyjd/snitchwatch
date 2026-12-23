@@ -10,9 +10,8 @@ mod fixtures;
 #[path = "../src/geo/install/worker.rs"]
 mod worker;
 
-// Tiny input, exponentially repeated unknown-field skips. The depth is below
-// maxminddb's recursion guard, both in metadata and in Country deserialization.
-fn skipped_dag_fixture(metadata: bool) -> Vec<u8> {
+// Adds one unknown field to the metadata map or to the Country record.
+fn with_unknown_field(metadata: bool, value: impl FnOnce(usize) -> Vec<u8>) -> Vec<u8> {
     let mut bytes = fixtures::fixture("DBIP-Country-Lite");
     let marker = bytes
         .windows(14)
@@ -21,19 +20,38 @@ fn skipped_dag_fixture(metadata: bool) -> Vec<u8> {
     let start = if metadata { marker + 14 } else { 22 };
     let end = if metadata { bytes.len() } else { marker };
     bytes[start] += 1;
-    let mut graph = vec![0x47];
-    graph.extend_from_slice(b"unknown");
-    let root = end - start + graph.len();
-    for level in 0..40 {
-        graph.extend([2, 4]); // array of two values
-        let next = root + (level + 1) * 6;
-        for _ in 0..2 {
-            graph.extend([0x20 | (next >> 8) as u8, next as u8]);
-        }
-    }
-    graph.push(0x40); // empty string leaf
-    bytes.splice(end..end, graph);
+    let mut field = vec![0x47];
+    field.extend_from_slice(b"unknown");
+    let root = end - start + field.len();
+    field.extend(value(root));
+    bytes.splice(end..end, field);
     bytes
+}
+
+// Tiny input whose pointers expand exponentially. maxminddb before 0.31
+// followed them while skipping the field (RUSTSEC-2026-0712).
+fn skipped_dag_fixture(metadata: bool) -> Vec<u8> {
+    with_unknown_field(metadata, |root| {
+        let mut graph = Vec::new();
+        for level in 0..40 {
+            graph.extend([2, 4]); // array of two values
+            let next = root + (level + 1) * 6;
+            for _ in 0..2 {
+                graph.extend([0x20 | (next >> 8) as u8, next as u8]);
+            }
+        }
+        graph.push(0x40); // empty string leaf
+        graph
+    })
+}
+
+// An array of 66,000 empty strings: more values than one decode may visit.
+fn over_budget_fixture(metadata: bool) -> Vec<u8> {
+    with_unknown_field(metadata, |_| {
+        let mut array = vec![0x1f, 4, 0, 0, 179];
+        array.extend(std::iter::repeat_n(0x40, 66_000));
+        array
+    })
 }
 
 fn application_worker(home: &std::path::Path) -> Command {
@@ -83,20 +101,32 @@ fn real_binary_protocol_accepts_country_types_before_any_application_startup() {
 }
 
 #[test]
-fn skipped_metadata_and_country_dags_hit_the_parent_deadline_and_are_reaped() {
+fn skipped_metadata_and_country_dags_are_not_expanded() {
     let home = tempfile::tempdir().unwrap();
     for metadata in [true, false] {
-        let started = Instant::now();
-        let error = worker::validate_with_command(
+        worker::validate_with_command(
             &skipped_dag_fixture(metadata),
             application_worker(home.path()),
-            Duration::from_millis(150),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn over_budget_metadata_and_country_records_are_rejected_by_the_decoder() {
+    let home = tempfile::tempdir().unwrap();
+    for metadata in [true, false] {
+        let error = worker::validate_with_command(
+            &over_budget_fixture(metadata),
+            application_worker(home.path()),
+            Duration::from_secs(5),
         )
         .unwrap_err();
-        assert!(error.contains("resource limit"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(3));
-        // The fixture's depth is below the library's guard. Its parser is
-        // killed at the short parent deadline; the test never runs it freely.
+        assert!(
+            error.contains("maximum number of data structure values"),
+            "{error}"
+        );
     }
 }
 
