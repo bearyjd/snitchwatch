@@ -49,7 +49,7 @@ fn skipped_dag_fixture(metadata: bool) -> Vec<u8> {
 fn over_budget_fixture(metadata: bool) -> Vec<u8> {
     with_unknown_field(metadata, |_| {
         let mut array = vec![0x1f, 4, 0, 0, 179];
-        array.extend(std::iter::repeat(0x40).take(66_000));
+        array.extend(std::iter::repeat_n(0x40, 66_000));
         array
     })
 }
