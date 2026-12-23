@@ -54,6 +54,56 @@ fn the_summary_shows_a_long_path_whole() {
     assert!(lines[0].contains(&format!("({path})")), "{lines:?}");
 }
 
+/// A path is chosen by whoever made the file, so what the rule does is said
+/// before it, and no gap in it can push the rest onto a line of its own.
+#[test]
+fn a_path_cannot_pass_for_another_rule() {
+    let path = format!(
+        "/home/u/x) to connect to update.example, on any port.{}Allow firefox (/usr/firefox",
+        " ".repeat(100)
+    );
+    let s = session(vec![program("firefox", Some(&path), &[("a.example", 3)])]);
+    let key = key_of(&s, &path);
+    for (kind, start) in [
+        (
+            K::AllowAny,
+            "Allow connections to ANY destination from this program: firefox",
+        ),
+        (
+            K::AllowHosts,
+            "Allow connections to a.example, on any port, from this program: firefox",
+        ),
+        (
+            K::Block,
+            "BLOCK every connection from this program: firefox",
+        ),
+    ] {
+        let frozen = s.tick(&key, Some(kind)).unwrap().freeze().unwrap();
+        let summary = frozen.summary().unwrap();
+        assert_eq!(summary.lines.len(), 1);
+        assert!(summary.lines[0].starts_with(start), "{:?}", summary.lines);
+        for text in summary.lines.iter().chain(&summary.extras) {
+            assert!(!text.contains("  "), "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_warning_comes_before_the_program_it_is_about() {
+    let path = format!("/usr/{}python3", "long-folder/".repeat(20));
+    let s = session(vec![program("python3", Some(&path), &[("a.example", 3)])]);
+    let key = key_of(&s, &path);
+    for (kind, warning) in [
+        (K::AllowAny, crate::learning_review::DUAL_USE_WARNING),
+        (K::Block, crate::learning_review::BLOCK_WARNING),
+    ] {
+        let frozen = s.tick(&key, Some(kind)).unwrap().freeze().unwrap();
+        let extras = frozen.summary().unwrap().extras;
+        assert!(extras[0].starts_with(warning), "{extras:?}");
+        assert!(extras[0].contains(&path), "{extras:?}");
+    }
+}
+
 #[test]
 fn the_summary_repeats_every_rule_in_plain_words_one_line_each() {
     let s = session(vec![narrow("alpha"), tmp("gamma")]);

@@ -58,7 +58,7 @@ fn the_rule_is_an_escaped_anchored_case_sensitive_process_path_pattern() {
     assert!(rule.user_writable);
     assert_eq!(
         rule.text(),
-        "ANY file in this folder: /home/u/.local/share/claude/versions/ (a folder your user can write to)"
+        "ANY file in this folder, which your user can write to: /home/u/.local/share/claude/versions/"
     );
 }
 

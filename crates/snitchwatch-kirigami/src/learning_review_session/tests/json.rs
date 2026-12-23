@@ -147,6 +147,8 @@ fn a_long_host_is_shown_whole() {
     let s = session(vec![program("app", Some("/opt/app"), &[(&host, 3)])]);
     let rows: Value = serde_json::from_str(&s.rows_json()).unwrap();
     assert_eq!(rows[0]["top"][0]["host"], host.as_str());
+    let key = key_of(&s, "/opt/app");
+    assert_eq!(s.destinations(&key, 5), [(host, 3)]);
 }
 
 #[test]

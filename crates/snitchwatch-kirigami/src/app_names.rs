@@ -63,7 +63,12 @@ pub(crate) fn is_stripped(c: char) -> bool {
             | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
             | '\u{FFA0}' | '\u{2800}' | '\u{17B4}' | '\u{17B5}' | '\u{890}'
             | '\u{891}' | '\u{8E2}' | '\u{FFF0}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+            | '\u{1D159}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}'
+            // Private use: no agreed look, often blank.
+            | '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}'
+            | '\u{FDD0}'..='\u{FDEF}')
+        // The last two of every plane are never characters.
+        || (c as u32) & 0xFFFE == 0xFFFE
 }
 
 fn is_combining(c: char) -> bool {
@@ -99,29 +104,39 @@ pub(crate) fn clean_display(s: &str) -> String {
     capped.trim().to_string()
 }
 
-/// Whether `text` shows exactly as it is: no character that is hidden, or
-/// that looks like a plain space without being one.
+/// Whether `text` has no character that is hidden, or that looks like a plain
+/// space without being one.
 pub(crate) fn shows_in_full(text: &str) -> bool {
     !text
         .chars()
         .any(|c| is_stripped(c) || (c.is_whitespace() && c != ' '))
 }
 
-/// The whole of `text`, for what the owner approves: nothing is removed or cut,
-/// and every character [`shows_in_full`] refuses becomes a visible escape
-/// (`\n`, `\u{202e}`), so it cannot reorder or hide the rest.
+/// The whole of `text`, for what the owner approves: nothing is removed or cut.
+/// Shown as visible escapes (`\n`, `\u{202e}`) are the characters
+/// [`shows_in_full`] refuses, spaces at either end or after another space (a
+/// wide gap can pass for a new line), and combining marks after the
+/// [`MAX_COMBINING`]th (a tall stack paints over other text).
 pub(crate) fn escape_hidden(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\n' => "\\n".to_string(),
-            '\r' => "\\r".to_string(),
-            '\t' => "\\t".to_string(),
-            c if c != ' ' && (c.is_whitespace() || is_stripped(c)) => {
-                format!("\\u{{{:x}}}", c as u32)
+    let end = text.trim_end_matches(' ').len();
+    let mut out = String::with_capacity(text.len());
+    let mut marks = 0;
+    let mut after_space = true;
+    for (at, c) in text.char_indices() {
+        marks = if is_combining(c) { marks + 1 } else { 0 };
+        let odd_space = c.is_whitespace() && (c != ' ' || after_space || at >= end);
+        after_space = c == ' ';
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if odd_space || is_stripped(c) || marks > MAX_COMBINING => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32));
             }
-            c => c.to_string(),
-        })
-        .collect()
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// [`clean_display`], or `<unnamed>` when nothing is left.

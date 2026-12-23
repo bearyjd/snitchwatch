@@ -32,7 +32,7 @@
 
 use super::paths::selectability;
 use super::types::DirectoryRule;
-use crate::app_names::versioned_binary;
+use crate::app_names::{escape_hidden, versioned_binary};
 use crate::learned::{path_flag, Program};
 
 /// The directory rule for `program`, when a rule can be made for it at all
@@ -48,7 +48,7 @@ pub fn directory_rule(program: &Program) -> Option<DirectoryRule> {
     );
     Some(DirectoryRule {
         user_writable: path_flag(&folder).is_some(),
-        folder,
+        folder: escape_hidden(&folder),
         pattern,
         sensitive: true,
     })

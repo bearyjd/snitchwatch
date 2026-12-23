@@ -64,12 +64,30 @@ Controls.Dialog {
             spacing: Kirigami.Units.smallSpacing
             model: dialog.summary === null ? [] : dialog.summary.lines
             Controls.ScrollBar.vertical: Controls.ScrollBar {}
-            delegate: Controls.Label {
+            // One frame per rule: a program path can wrap like a new sentence,
+            // so only the frame says where a rule ends. Clipped, so stacked
+            // marks can't paint over the rule above.
+            delegate: Rectangle {
                 required property string modelData
                 width: ListView.view.width - Kirigami.Units.gridUnit
-                wrapMode: Text.WrapAnywhere
-                textFormat: Text.PlainText
-                text: modelData
+                height: ruleText.implicitHeight + 2 * Kirigami.Units.smallSpacing
+                clip: true
+                color: "transparent"
+                radius: Kirigami.Units.smallSpacing
+                border.width: 1
+                border.color: Kirigami.Theme.disabledTextColor
+                Controls.Label {
+                    id: ruleText
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        top: parent.top
+                        margins: Kirigami.Units.smallSpacing
+                    }
+                    wrapMode: Text.WrapAnywhere
+                    textFormat: Text.PlainText
+                    text: parent.modelData
+                }
             }
         }
         Controls.Label {
@@ -108,6 +126,7 @@ Controls.Dialog {
                 }
                 Controls.Label {
                     Layout.fillWidth: true
+                    clip: true
                     wrapMode: Text.WrapAnywhere
                     textFormat: Text.PlainText
                     font.bold: true

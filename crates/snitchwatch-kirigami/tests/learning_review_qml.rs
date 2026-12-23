@@ -166,6 +166,17 @@ fn every_label_in_the_review_files_is_plain_text() {
     }
 }
 
+/// A program path can wrap like a new sentence, or stack marks above its line:
+/// each rule has its own frame, and nothing is painted outside it.
+#[test]
+fn each_rule_in_the_summary_has_its_own_clipped_frame() {
+    let dialog = code_lines(source("LearningSummaryDialog.qml"));
+    let list = &blocks(&dialog, "ListView {")[0];
+    let frame = &blocks(list, "delegate: Rectangle {")[0];
+    assert!(frame.contains("border.width: 1") && frame.contains("clip: true"));
+    assert!(frame.contains("text: parent.modelData"), "{frame}");
+}
+
 #[test]
 fn buttons_carry_fixed_text_and_tick_boxes_none() {
     for (name, src) in FILES {

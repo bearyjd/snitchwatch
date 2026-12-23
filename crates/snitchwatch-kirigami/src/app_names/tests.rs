@@ -337,6 +337,35 @@ fn default_ignorable_characters_are_stripped() {
 }
 
 #[test]
+fn private_use_and_blank_symbols_are_stripped() {
+    for c in [
+        '\u{1D159}',
+        '\u{E000}',
+        '\u{F8FF}',
+        '\u{FDD0}',
+        '\u{FFFE}',
+        '\u{F0000}',
+        '\u{10FFFF}',
+    ] {
+        assert_eq!(sanitize_display(&format!("a{c}b")), "ab", "{c:?}");
+        assert!(!shows_in_full(&format!("a{c}b")), "{c:?}");
+    }
+}
+
+#[test]
+fn escaped_text_has_no_gap_or_stack_that_could_break_a_line() {
+    assert_eq!(escape_hidden("a b"), "a b");
+    assert_eq!(escape_hidden("a   b"), "a \\u{20}\\u{20}b");
+    assert_eq!(escape_hidden(" a "), "\\u{20}a\\u{20}");
+    assert_eq!(escape_hidden("  "), "\\u{20}\\u{20}");
+    let marks = "\u{301}".repeat(4);
+    assert_eq!(
+        escape_hidden(&format!("e{marks}x")),
+        "e\u{301}\u{301}\\u{301}\\u{301}x"
+    );
+}
+
+#[test]
 fn versioned_binary_splits_what_the_label_heuristic_matches() {
     let v = versioned_binary("/home/u/.local/share/claude/versions/2.1.308").unwrap();
     assert_eq!(v.dir, "/home/u/.local/share");

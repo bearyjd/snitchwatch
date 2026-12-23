@@ -136,11 +136,14 @@ fn each_proposal_carries_the_0a_label_marker_and_real_path() {
 #[test]
 fn the_shown_path_is_the_whole_real_path() {
     let long = format!("/opt/{}app", "long-folder/".repeat(20));
-    for path in [long.as_str(), "/opt/two  spaces/app", "/opt/accents-é/app"] {
+    for path in [long.as_str(), "/opt/one space/app", "/opt/accents-é/app"] {
         let p = one(prog("app", path, &[("a.example", 3)]));
         assert_eq!(p.display, path);
         assert!(p.choices.contains(&Choice::AllowAny), "{path:?}");
     }
+    let p = one(prog("app", "/opt/two  spaces/app", &[("a.example", 3)]));
+    assert_eq!(p.display, "/opt/two \\u{20}spaces/app");
+    assert!(p.choices.contains(&Choice::AllowAny));
     let p = one(prog("curl", "/usr/bin\u{200b}/curl", &[("a.example", 3)]));
     assert_eq!(p.display, "/usr/bin\\u{200b}/curl");
     assert_eq!(p.path_tail, "/usr/bin\\u{200b}/curl");
@@ -153,6 +156,8 @@ fn a_path_with_hidden_characters_gets_no_rule() {
         "/usr/bin/cu\u{202e}rl",
         "/usr/bin\u{a0}/curl",
         "/usr/bin\u{180b}/curl",
+        "/usr/bin\u{1d159}/curl",
+        "/usr/bin\u{e0ff}/curl",
         "/usr/bin/curl\u{2003}",
     ] {
         let program = prog("curl", path, &[("a.example", 3)]);

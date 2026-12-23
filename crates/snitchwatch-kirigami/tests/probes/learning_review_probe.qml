@@ -277,10 +277,10 @@ Window {
         check(win.named("learningReviewButton").enabled, "Review disabled with ticks");
         win.named("learningReviewButton").clicked();
         check(ctl.calls[ctl.calls.length - 1] === "prepare", "prepare");
-        const lines = ["Allow app (/usr/bin/app) to connect to a.example, on any port.",
-                       "BLOCK /usr/bin/app: every connection it makes will be denied.", win.markup];
+        const lines = ["Allow connections to a.example, on any port, from this program: app (/usr/bin/app)",
+                       "BLOCK every connection from this program: app (/usr/bin/app)", win.markup];
         ctl.summaryJson = JSON.stringify({ count: 3, lines: lines,
-            extras: ["app (/usr/bin/app) Blocking this may stop networking or updates. I understand."],
+            extras: ["Blocking this may stop networking or updates. I understand. Program: app (/usr/bin/app)"],
             confirmed: [false], droppedNames: 0 });
         const dialog = page.summaryDialog;
         check(dialog.visible, "the summary did not open");
@@ -291,7 +291,7 @@ Window {
         ctl.summaryJson = "null";
         check(!dialog.visible, "the dialog stays open without a summary");
         ctl.summaryJson = JSON.stringify({ count: 3, lines: lines,
-            extras: ["app (/usr/bin/app) Blocking this may stop networking or updates. I understand."],
+            extras: ["Blocking this may stop networking or updates. I understand. Program: app (/usr/bin/app)"],
             confirmed: [false], droppedNames: 0 });
         check(dialog.visible, "the dialog did not reopen");
         ctl.statusText = "The summary has not been prepared.";

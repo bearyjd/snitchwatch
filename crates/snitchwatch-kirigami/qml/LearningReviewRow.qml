@@ -109,6 +109,7 @@ Rectangle {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere
+            clip: true
             opacity: 0.7
             font: Kirigami.Theme.smallFont
             text: row.info.programPathFull === undefined ? "" : row.info.programPathFull

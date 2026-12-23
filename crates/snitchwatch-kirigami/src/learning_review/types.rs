@@ -205,7 +205,7 @@ impl DirectoryRule {
     pub fn text(&self) -> String {
         if self.user_writable {
             format!(
-                "ANY file in this folder: {} (a folder your user can write to)",
+                "ANY file in this folder, which your user can write to: {}",
                 self.folder
             )
         } else {

@@ -67,20 +67,24 @@ fn who(row: &ProgramProposal) -> String {
     format!("{}{} ({})", row.name.label, mark, row.display)
 }
 
+/// What each rule does comes first and the program last: its name and path were
+/// chosen by whoever made the file, and must not pass for our own words.
 fn sentences(row: &ProgramProposal, choice: &Choice, count: usize) -> Vec<String> {
     let who = who(row);
     match choice {
-        Choice::AllowAny => vec![format!("Allow {who} to connect to ANY destination.")],
+        Choice::AllowAny => vec![format!(
+            "Allow connections to ANY destination from this program: {who}"
+        )],
         Choice::AllowHosts(hosts) => hosts
             .iter()
             .take(count)
-            .map(|host| format!("Allow {who} to connect to {host}, on any port."))
+            .map(|host| {
+                format!("Allow connections to {host}, on any port, from this program: {who}")
+            })
             .collect(),
-        Choice::Block => vec![format!(
-            "BLOCK {who}: every connection it makes will be denied."
-        )],
+        Choice::Block => vec![format!("BLOCK every connection from this program: {who}")],
         Choice::DirectoryRule(rule) => vec![format!(
-            "Allow ANY program file under this folder to connect to ANY destination. {}",
+            "Allow connections to ANY destination from {}",
             rule.text()
         )],
         Choice::NonSelectable(_) => Vec::new(),
@@ -93,7 +97,7 @@ fn extra_for(row: &ProgramProposal, choice: &Choice) -> Option<String> {
         Choice::AllowAny => row.allow_any_warning.as_deref(),
         _ => None,
     }?;
-    Some(format!("{} {} I understand.", who(row), warning))
+    Some(format!("{warning} I understand. Program: {}", who(row)))
 }
 
 pub(super) fn freeze(session: &ReviewSession) -> Result<Frozen, Refusal> {
