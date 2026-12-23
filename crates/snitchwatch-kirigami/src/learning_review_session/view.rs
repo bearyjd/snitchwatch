@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 
 use super::{ReviewSession, Summary};
-use crate::app_names::sanitize_display;
+use crate::app_names::escape_hidden;
 use crate::bulk_rules::{BatchState, Progress};
 use crate::learning_review::{Choice, ChoiceKind, ProgramProposal};
 
@@ -81,7 +81,7 @@ fn row_json(row: &ProgramProposal) -> Value {
         "distinctExact": row.destinations.exact,
         "destinationsHidden": row.destinations.hidden,
         "top": row.destinations.top.iter()
-            .map(|(host, count)| json!({"host": sanitize_display(host), "count": count}))
+            .map(|(host, count)| json!({"host": escape_hidden(host), "count": count}))
             .collect::<Vec<_>>(),
         "highFanOut": row.high_fan_out,
         "dualUse": row.dual_use,

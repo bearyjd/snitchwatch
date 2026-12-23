@@ -56,6 +56,7 @@ pub enum NonSelectable {
     NotBindable,
     Deleted,
     Truncated,
+    Hidden,
 }
 
 /// The directory rule for a versioned binary.
@@ -121,7 +122,8 @@ pub struct ProgramProposal {
     /// The 0a label and whether it needs its "unverified" marker.
     pub name: ProgramName,
     pub marker: bool,
-    /// The sanitised path (else name), and its last components.
+    /// The whole path (else name) and its last components, with hidden
+    /// characters as visible escapes.
     pub display: String,
     pub path_tail: String,
     pub flags: Flags,
@@ -193,6 +195,7 @@ impl NonSelectable {
             Self::Truncated => {
                 "cannot make a rule: the program path was too long or odd to keep exactly"
             }
+            Self::Hidden => "cannot make a rule: the program path has hidden characters",
         }
     }
 }

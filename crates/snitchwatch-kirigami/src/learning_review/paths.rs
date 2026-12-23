@@ -3,6 +3,7 @@
 use snitchwatch_bridge::translator::process_binding::is_bindable_process_path;
 
 use super::types::NonSelectable;
+use crate::app_names::shows_in_full;
 use crate::learned::Program;
 
 /// The suffix `/proc/<pid>/exe` gets once the file was removed.
@@ -17,8 +18,9 @@ const USR_PROGRAM_DIRS: [&str; 7] = ["bin", "sbin", "libexec", "lib", "lib32", "
 
 /// The program's path when a rule can be made for it, else why not: no path,
 /// a file that was deleted, a path that was cut or changed to be kept
-/// (so it is not the program's exact path), or a string that names no
-/// program file (a relative or non-canonical path, `/proc/...`).
+/// (so it is not the program's exact path), a string that names no program
+/// file (a relative or non-canonical path, `/proc/...`), or a path with hidden
+/// characters, which can pass for another program's.
 pub fn selectability(program: &Program) -> Result<&str, NonSelectable> {
     let path = program
         .raw_path
@@ -31,6 +33,8 @@ pub fn selectability(program: &Program) -> Result<&str, NonSelectable> {
         Err(NonSelectable::Truncated)
     } else if !is_bindable_process_path(path) {
         Err(NonSelectable::NotBindable)
+    } else if !shows_in_full(path) {
+        Err(NonSelectable::Hidden)
     } else {
         Ok(path)
     }

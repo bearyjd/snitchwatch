@@ -99,6 +99,31 @@ pub(crate) fn clean_display(s: &str) -> String {
     capped.trim().to_string()
 }
 
+/// Whether `text` shows exactly as it is: no character that is hidden, or
+/// that looks like a plain space without being one.
+pub(crate) fn shows_in_full(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| is_stripped(c) || (c.is_whitespace() && c != ' '))
+}
+
+/// The whole of `text`, for what the owner approves: nothing is removed or cut,
+/// and every character [`shows_in_full`] refuses becomes a visible escape
+/// (`\n`, `\u{202e}`), so it cannot reorder or hide the rest.
+pub(crate) fn escape_hidden(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' => "\\n".to_string(),
+            '\r' => "\\r".to_string(),
+            '\t' => "\\t".to_string(),
+            c if c != ' ' && (c.is_whitespace() || is_stripped(c)) => {
+                format!("\\u{{{:x}}}", c as u32)
+            }
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 /// [`clean_display`], or `<unnamed>` when nothing is left.
 pub fn sanitize_display(s: &str) -> String {
     let cleaned = clean_display(s);

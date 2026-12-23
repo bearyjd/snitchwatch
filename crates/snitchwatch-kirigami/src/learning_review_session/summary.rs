@@ -61,7 +61,7 @@ impl Frozen {
     }
 }
 
-/// `name ? (path)`: the label with its marker and the sanitised real path.
+/// `name ? (path)`: the label with its marker and the whole real path.
 fn who(row: &ProgramProposal) -> String {
     let mark = if row.marker { " ?" } else { "" };
     format!("{}{} ({})", row.name.label, mark, row.display)

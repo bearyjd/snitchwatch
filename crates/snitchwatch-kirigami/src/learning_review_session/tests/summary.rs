@@ -45,6 +45,16 @@ fn the_plan_is_exactly_the_ticked_choices_and_nothing_else() {
 }
 
 #[test]
+fn the_summary_shows_a_long_path_whole() {
+    let path = format!("/opt/{}app", "long-folder/".repeat(20));
+    let s = session(vec![program("app", Some(&path), &[("a.example", 3)])]);
+    let key = key_of(&s, &path);
+    let frozen = s.tick(&key, Some(K::AllowAny)).unwrap().freeze().unwrap();
+    let lines = frozen.summary().unwrap().lines;
+    assert!(lines[0].contains(&format!("({path})")), "{lines:?}");
+}
+
+#[test]
 fn the_summary_repeats_every_rule_in_plain_words_one_line_each() {
     let s = session(vec![narrow("alpha"), tmp("gamma")]);
     let (alpha, gamma) = (key_of(&s, "/usr/bin/alpha"), key_of(&s, "/tmp/gamma"));

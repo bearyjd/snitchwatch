@@ -140,6 +140,15 @@ fn strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// The end of a long host is what identifies it, so it is never cut off.
+#[test]
+fn a_long_host_is_shown_whole() {
+    let host = format!("login.example.com.{}evil.example", "padding.".repeat(12));
+    let s = session(vec![program("app", Some("/opt/app"), &[(&host, 3)])]);
+    let rows: Value = serde_json::from_str(&s.rows_json()).unwrap();
+    assert_eq!(rows[0]["top"][0]["host"], host.as_str());
+}
+
 #[test]
 fn no_text_shown_carries_a_control_or_bidi_character() {
     let evil = "x\n\r\t\u{7}\u{202e}\u{2066}y";
