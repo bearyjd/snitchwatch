@@ -14,6 +14,8 @@ mod classify;
 mod program;
 mod shared;
 mod store;
+#[cfg(test)]
+pub(crate) use store::HeldLock;
 pub(crate) use store::{acquire_lock, lock_path_for, LockPolicy};
 
 use std::path::Path;
