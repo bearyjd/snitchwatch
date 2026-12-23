@@ -611,6 +611,43 @@ fn country_import_limits_names_like_city_import() {
         let error = validate(&country(&name)).unwrap_err();
         assert!(error.contains("invalid geographic name"), "{error}");
     }
+    let mut spanish = country(&"x".repeat(257));
+    replace(&mut spanish, &string("en"), &string("es"));
+    assert!(validate(&spanish).is_err());
+}
+
+fn replace(bytes: &mut Vec<u8>, from: &[u8], to: &[u8]) {
+    let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+    bytes.splice(at..at + from.len(), to.iter().copied());
+}
+
+#[test]
+fn city_lookup_limits_text_from_an_unchecked_database() {
+    use crate::geo::resolver::{CountryLookup, MmdbLookup};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("city.mmdb");
+    let place = |city: &str, subdivision: &str| {
+        let mut bytes = test_fixtures::city_fixture("Montreal", None, None, 1);
+        replace(&mut bytes, &string("Montreal"), &string(city));
+        replace(&mut bytes, &string("QC"), &string(subdivision));
+        std::fs::write(&path, bytes).unwrap();
+        MmdbLookup::open(&path)
+            .unwrap()
+            .lookup_place("8.8.8.8".parse().unwrap())
+            .unwrap()
+    };
+    let longest = "x".repeat(256);
+    for text in [longest.as_str(), "Montreal"] {
+        let place = place(text, text);
+        assert_eq!(place.city.as_deref(), Some(text));
+        assert_eq!(place.subdivisions, [text]);
+    }
+    for text in ["x".repeat(257), "x".repeat(60_000), "Mont\treal".into()] {
+        let place = place(&text, &text);
+        assert_eq!(place.city, None);
+        assert!(place.subdivisions.is_empty());
+        assert_eq!(place.country.code, "CA");
+    }
 }
 
 // A database can also be placed by hand, or be imported by an older version,

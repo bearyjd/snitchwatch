@@ -328,9 +328,11 @@ impl MmdbLookup {
 /// bytes or has control characters inside. Every resolved address keeps a copy
 /// of its text, so unlimited text could use up memory.
 fn clean_text(text: &str) -> Option<&str> {
+    if text.len() > 256 {
+        return None;
+    }
     let trimmed = text.trim();
-    (text.len() <= 256 && !trimmed.is_empty() && !trimmed.chars().any(char::is_control))
-        .then_some(trimmed)
+    (!trimmed.is_empty() && !trimmed.chars().any(char::is_control)).then_some(trimmed)
 }
 
 /// `None` without a two-letter code; the code stands in for an unusable name.

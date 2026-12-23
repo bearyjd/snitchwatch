@@ -53,7 +53,7 @@ names, and non-finite/out-of-range optional coordinates are rejected. Raw names 
 | --- | ---: | ---: |
 | Input | 32 MiB | 256 MiB |
 | Network records | 2,000,000 | 32,000,000 |
-| Each place name | 256 bytes | 256 bytes |
+| Each country, subdivision or city name | 256 bytes | 256 bytes |
 | Expanded graph visits | 8,000,001 | 128,000,001 |
 | Worker data allocation | 256 MiB | 768 MiB |
 | CPU | 30 s | 240 s |
