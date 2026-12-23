@@ -203,13 +203,15 @@ impl NonSelectable {
 impl DirectoryRule {
     /// The rule in plain words, for the owner.
     pub fn text(&self) -> String {
+        format!("{}: {}", self.scope(), self.folder)
+    }
+
+    /// What the rule covers, without naming the folder.
+    pub fn scope(&self) -> &'static str {
         if self.user_writable {
-            format!(
-                "ANY file in this folder, which your user can write to: {}",
-                self.folder
-            )
+            "ANY file in this folder, which your user can write to"
         } else {
-            format!("ANY file in this folder: {}", self.folder)
+            "ANY file in this folder"
         }
     }
 }

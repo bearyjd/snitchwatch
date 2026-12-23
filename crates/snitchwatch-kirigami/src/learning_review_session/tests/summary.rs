@@ -51,7 +51,7 @@ fn the_summary_shows_a_long_path_whole() {
     let key = key_of(&s, &path);
     let frozen = s.tick(&key, Some(K::AllowAny)).unwrap().freeze().unwrap();
     let lines = frozen.summary().unwrap().lines;
-    assert!(lines[0].contains(&format!("({path})")), "{lines:?}");
+    assert!(lines[0].contains(&format!("\n{path}\n")), "{lines:?}");
 }
 
 /// A path is chosen by whoever made the file, so what the rule does is said
@@ -67,15 +67,15 @@ fn a_path_cannot_pass_for_another_rule() {
     for (kind, start) in [
         (
             K::AllowAny,
-            "Allow connections to ANY destination from this program: firefox",
+            "Allow connections to ANY destination from this program:\n/home/u/x)",
         ),
         (
             K::AllowHosts,
-            "Allow connections to a.example, on any port, from this program: firefox",
+            "Allow connections to a.example, on any port, from this program:\n/home/u/x)",
         ),
         (
             K::Block,
-            "BLOCK every connection from this program: firefox",
+            "BLOCK every connection from this program:\n/home/u/x)",
         ),
     ] {
         let frozen = s.tick(&key, Some(kind)).unwrap().freeze().unwrap();
@@ -84,8 +84,29 @@ fn a_path_cannot_pass_for_another_rule() {
         assert!(summary.lines[0].starts_with(start), "{:?}", summary.lines);
         for text in summary.lines.iter().chain(&summary.extras) {
             assert!(!text.contains("  "), "{text:?}");
+            // Our words, the path and the name are three separate parts.
+            let parts: Vec<&str> = text.split('\n').collect();
+            assert_eq!(parts.len(), 3, "{text:?}");
+            assert!(parts[1].starts_with("/home/u/x)"), "{text:?}");
+            assert!(parts[2].starts_with("Name: firefox"), "{text:?}");
         }
     }
+}
+
+#[test]
+fn a_folder_rule_says_its_scope_first_and_shows_the_whole_folder() {
+    let path = "/home/u/two  spaces/claude/versions/1.2.3";
+    let s = session(vec![program("claude", Some(path), &[("a.example", 3)])]);
+    let key = key_of(&s, path);
+    let frozen = s
+        .tick(&key, Some(K::DirectoryRule))
+        .unwrap()
+        .freeze()
+        .unwrap();
+    assert_eq!(
+        frozen.summary().unwrap().lines,
+        ["Allow connections to ANY destination from ANY file in this folder, which your user can write to:\n/home/u/two \\u{20}spaces/claude/versions/"]
+    );
 }
 
 #[test]

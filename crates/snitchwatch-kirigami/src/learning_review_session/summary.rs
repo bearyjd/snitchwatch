@@ -8,7 +8,8 @@ use crate::learning_review::{rules_for, Choice, ProgramProposal};
 /// What the summary dialog shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
-    /// One sentence per rule that will be sent, in sending order.
+    /// One entry per rule that will be sent, in sending order: a sentence, then
+    /// the program's path and name on lines of their own.
     pub lines: Vec<String>,
     /// Confirmations, each a sentence; every one must be given.
     pub extras: Vec<String>,
@@ -61,10 +62,11 @@ impl Frozen {
     }
 }
 
-/// `name ? (path)`: the label with its marker and the whole real path.
+/// The whole real path, then the label with its marker, each on a line of its
+/// own. Neither can hold a line break; the dialog gives each line its own label.
 fn who(row: &ProgramProposal) -> String {
     let mark = if row.marker { " ?" } else { "" };
-    format!("{}{} ({})", row.name.label, mark, row.display)
+    format!("{}\nName: {}{}", row.display, row.name.label, mark)
 }
 
 /// What each rule does comes first and the program last: its name and path were
@@ -73,19 +75,20 @@ fn sentences(row: &ProgramProposal, choice: &Choice, count: usize) -> Vec<String
     let who = who(row);
     match choice {
         Choice::AllowAny => vec![format!(
-            "Allow connections to ANY destination from this program: {who}"
+            "Allow connections to ANY destination from this program:\n{who}"
         )],
         Choice::AllowHosts(hosts) => hosts
             .iter()
             .take(count)
             .map(|host| {
-                format!("Allow connections to {host}, on any port, from this program: {who}")
+                format!("Allow connections to {host}, on any port, from this program:\n{who}")
             })
             .collect(),
-        Choice::Block => vec![format!("BLOCK every connection from this program: {who}")],
+        Choice::Block => vec![format!("BLOCK every connection from this program:\n{who}")],
         Choice::DirectoryRule(rule) => vec![format!(
-            "Allow connections to ANY destination from {}",
-            rule.text()
+            "Allow connections to ANY destination from {}:\n{}",
+            rule.scope(),
+            rule.folder
         )],
         Choice::NonSelectable(_) => Vec::new(),
     }
@@ -97,7 +100,10 @@ fn extra_for(row: &ProgramProposal, choice: &Choice) -> Option<String> {
         Choice::AllowAny => row.allow_any_warning.as_deref(),
         _ => None,
     }?;
-    Some(format!("{warning} I understand. Program: {}", who(row)))
+    Some(format!(
+        "{warning} I understand. The program:\n{}",
+        who(row)
+    ))
 }
 
 pub(super) fn freeze(session: &ReviewSession) -> Result<Frozen, Refusal> {

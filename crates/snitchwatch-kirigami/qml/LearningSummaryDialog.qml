@@ -32,6 +32,13 @@ Controls.Dialog {
     property alias applyButton: applyButton
     property alias lineList: lineRepeater
 
+    // An entry's lines: our sentence, the path, the name. A left-to-right mark
+    // at the start and after every slash keeps the folders of a path in order
+    // when their names are right-to-left.
+    function parts(entry) {
+        return entry.split("\n").map(line => "\u200e" + line.replace(/\//g, "/\u200e"));
+    }
+
     parent: Controls.Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(parent ? parent.width - 32 : 640, 640)
@@ -70,13 +77,14 @@ Controls.Dialog {
             delegate: Rectangle {
                 required property string modelData
                 width: ListView.view.width - Kirigami.Units.gridUnit
+                id: frame
                 height: ruleText.implicitHeight + 2 * Kirigami.Units.smallSpacing
                 clip: true
                 color: "transparent"
                 radius: Kirigami.Units.smallSpacing
                 border.width: 1
                 border.color: Kirigami.Theme.disabledTextColor
-                Controls.Label {
+                Column {
                     id: ruleText
                     anchors {
                         left: parent.left
@@ -84,9 +92,17 @@ Controls.Dialog {
                         top: parent.top
                         margins: Kirigami.Units.smallSpacing
                     }
-                    wrapMode: Text.WrapAnywhere
-                    textFormat: Text.PlainText
-                    text: parent.modelData
+                    Repeater {
+                        model: dialog.parts(frame.modelData)
+                        delegate: Controls.Label {
+                            required property string modelData
+                            width: ruleText.width
+                            clip: true
+                            wrapMode: Text.WrapAnywhere
+                            textFormat: Text.PlainText
+                            text: modelData
+                        }
+                    }
                 }
             }
         }
@@ -110,27 +126,38 @@ Controls.Dialog {
             model: dialog.summary === null ? [] : dialog.summary.extras
             Controls.ScrollBar.vertical: Controls.ScrollBar {}
             delegate: RowLayout {
+                id: extra
                 required property int index
                 required property string modelData
                 width: ListView.view.width - Kirigami.Units.gridUnit
                 Controls.CheckBox {
                     id: extraBox
                     objectName: "extra-" + index
+                    // Beside the warning, however long the path is.
+                    Layout.alignment: Qt.AlignTop
                     checked: dialog.summary !== null && dialog.summary.confirmed[index] === true
-                    Accessible.name: "Confirm: " + modelData
+                    Accessible.name: "Confirm: " + modelData.replace(/\n/g, " ")
                     onToggled: {
                         dialog.controller.setExtraConfirmed(index, checked);
                         checked = Qt.binding(() => dialog.summary !== null
                             && dialog.summary.confirmed[index] === true);
                     }
                 }
-                Controls.Label {
+                Column {
+                    id: extraText
                     Layout.fillWidth: true
-                    clip: true
-                    wrapMode: Text.WrapAnywhere
-                    textFormat: Text.PlainText
-                    font.bold: true
-                    text: modelData
+                    Repeater {
+                        model: dialog.parts(extra.modelData)
+                        delegate: Controls.Label {
+                            required property string modelData
+                            width: extraText.width
+                            clip: true
+                            wrapMode: Text.WrapAnywhere
+                            textFormat: Text.PlainText
+                            font.bold: true
+                            text: modelData
+                        }
+                    }
                     TapHandler {
                         onTapped: {
                             extraBox.toggle();

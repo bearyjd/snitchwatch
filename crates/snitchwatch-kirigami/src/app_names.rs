@@ -7,6 +7,10 @@
 //! where a label came from and the UI must show the real path beside any
 //! label that [`needs_marker`](ProgramName::needs_marker).
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 /// Longest display name, in characters.
 const MAX_NAME_CHARS: usize = 80;
 /// Label used when sanitizing leaves nothing.
@@ -71,10 +75,11 @@ pub(crate) fn is_stripped(c: char) -> bool {
         || (c as u32) & 0xFFFE == 0xFFFE
 }
 
+/// Whether `c` is any Unicode mark.
 fn is_combining(c: char) -> bool {
-    matches!(c,
-        '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
-        | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
+    static MARK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\p{M}").expect("a fixed, valid pattern"));
+    !c.is_ascii() && MARK.is_match(c.encode_utf8(&mut [0; 4]))
 }
 
 /// Turn every whitespace character (controls like `\n` included) into a
@@ -115,18 +120,24 @@ pub(crate) fn shows_in_full(text: &str) -> bool {
 /// The whole of `text`, for what the owner approves: nothing is removed or cut.
 /// Shown as visible escapes (`\n`, `\u{202e}`) are the characters
 /// [`shows_in_full`] refuses, spaces at either end or after another space (a
-/// wide gap can pass for a new line), and combining marks after the
-/// [`MAX_COMBINING`]th (a tall stack paints over other text).
+/// wide gap can pass for a new line), and combining marks on a space or after
+/// the [`MAX_COMBINING`]th (a tall stack paints over other text). A backslash
+/// is doubled, so two different texts never show the same.
 pub(crate) fn escape_hidden(text: &str) -> String {
     let end = text.trim_end_matches(' ').len();
     let mut out = String::with_capacity(text.len());
     let mut marks = 0;
     let mut after_space = true;
     for (at, c) in text.char_indices() {
-        marks = if is_combining(c) { marks + 1 } else { 0 };
+        marks = match is_combining(c) {
+            true if after_space => MAX_COMBINING + 1,
+            true => marks + 1,
+            false => 0,
+        };
         let odd_space = c.is_whitespace() && (c != ' ' || after_space || at >= end);
         after_space = c == ' ';
         match c {
+            '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),

@@ -196,7 +196,8 @@ Window {
 
         // Hostile text is shown as text.
         win.plainTextShowing(win.markup);
-        win.plainTextShowing("/tmp/" + win.markup);
+        // The path has a left-to-right mark at its start and after every slash.
+        win.plainTextShowing("\u200e" + ("/tmp/" + win.markup).replace(/\//g, "/\u200e"));
         win.plainTextShowing("runs from /tmp " + win.markup);
         win.plainTextShowing("Only: a." + win.markup + ", b.example");
         win.plainTextShowing("a." + win.markup + "  (3)");
@@ -277,8 +278,8 @@ Window {
         check(win.named("learningReviewButton").enabled, "Review disabled with ticks");
         win.named("learningReviewButton").clicked();
         check(ctl.calls[ctl.calls.length - 1] === "prepare", "prepare");
-        const lines = ["Allow connections to a.example, on any port, from this program: app (/usr/bin/app)",
-                       "BLOCK every connection from this program: app (/usr/bin/app)", win.markup];
+        const lines = ["Allow connections to a.example, on any port, from this program:\n/opt/\u05d0/\u05d1/app\nName: app",
+                       "BLOCK every connection from this program:\n/usr/bin/app\nName: app", win.markup];
         ctl.summaryJson = JSON.stringify({ count: 3, lines: lines,
             extras: ["Blocking this may stop networking or updates. I understand. Program: app (/usr/bin/app)"],
             confirmed: [false], droppedNames: 0 });
@@ -302,6 +303,10 @@ Window {
         check(dialog.lineList.height > 0, "the rule list has no height");
         const cells = win.collect(dialog.lineList.contentItem, item => item.text !== undefined && item.text !== "");
         check(cells.length >= 1 && cells[0].height > 0, "a rule line has no height");
+        // Each part is its own label, and right-to-left folder names keep
+        // their order: a left-to-right mark stands after every slash.
+        check(cells.some(c => c.text === "\u200e/\u200eopt/\u200e\u05d0/\u200e\u05d1/\u200eapp"),
+              "path label: " + JSON.stringify(cells.map(c => c.text)));
         check(dialog.applyButton.enabled === false, "Apply enabled before the extra confirmation");
         const extra = win.collect(dialog.contentItem, item => item.objectName === "extra-0");
         check(extra.length === 1, "extra confirmation box");

@@ -174,7 +174,28 @@ fn each_rule_in_the_summary_has_its_own_clipped_frame() {
     let list = &blocks(&dialog, "ListView {")[0];
     let frame = &blocks(list, "delegate: Rectangle {")[0];
     assert!(frame.contains("border.width: 1") && frame.contains("clip: true"));
-    assert!(frame.contains("text: parent.modelData"), "{frame}");
+    // The rule, the path and the name are separate labels, so text that
+    // paints outside its own line cannot reach another part.
+    let extras = &blocks(&dialog, "ListView {")[1];
+    for part in [frame, extras] {
+        let label = &blocks(part, "Controls.Label {")[0];
+        assert!(part.contains(r#"model: dialog.parts("#), "{part}");
+        assert!(label.contains("clip: true"), "{label}");
+    }
+    let row = code_lines(source("LearningReviewRow.qml"));
+    for text in [
+        "programPathFull",
+        "row.noteText(modelData)",
+        "text: modelData\n",
+    ] {
+        assert!(
+            blocks(&row, "Controls.Label {")
+                .iter()
+                .any(|l| l.contains(text) && l.contains("clip: true")),
+            "{text}"
+        );
+    }
+    assert!(blocks(&row, "ProgramLabel {")[0].contains("clip: true"));
 }
 
 #[test]
@@ -432,10 +453,14 @@ fn the_limits_are_eight_lines_each_scanned_and_the_button_rows_wrap() {
 fn many_rules_are_listed_in_list_views_not_repeaters() {
     for name in ["LearningSummaryDialog.qml", "LearningProgressList.qml"] {
         let code = code_lines(source(name));
-        assert!(
-            !code.contains("Repeater {"),
-            "{name} instantiates every rule"
-        );
+        // A Repeater makes all its items at once: fine for the few lines of
+        // one entry, not for the rules.
+        for repeater in blocks(&code, "Repeater {") {
+            assert!(
+                repeater.contains("model: dialog.parts("),
+                "{name} instantiates every rule"
+            );
+        }
         assert!(code.contains("ListView {"), "{name}");
     }
 }

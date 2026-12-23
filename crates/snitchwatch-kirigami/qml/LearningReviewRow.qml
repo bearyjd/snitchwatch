@@ -103,6 +103,7 @@ Rectangle {
         ProgramLabel {
             src: row.info
             bold: true
+            clip: true
             Layout.fillWidth: true
         }
         Controls.Label {
@@ -112,7 +113,9 @@ Rectangle {
             clip: true
             opacity: 0.7
             font: Kirigami.Theme.smallFont
-            text: row.info.programPathFull === undefined ? "" : row.info.programPathFull
+            // The marks keep right-to-left folder names in their real order.
+            text: row.info.programPathFull === undefined ? ""
+                : "\u200e" + row.info.programPathFull.replace(/\//g, "/\u200e")
         }
         Controls.Label {
             Layout.fillWidth: true
@@ -128,6 +131,7 @@ Rectangle {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
+                clip: true
                 font.bold: true
                 text: modelData
             }
@@ -232,6 +236,7 @@ Rectangle {
                     visible: modelData.note !== null && modelData.note !== undefined
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
+                    clip: true
                     opacity: 0.8
                     text: row.noteText(modelData)
                 }

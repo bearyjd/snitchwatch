@@ -147,7 +147,9 @@ fn every_regex_metacharacter_in_the_folder_is_matched_literally() {
     for dir in hostile {
         let path = format!("{dir}/app/versions/1.2.3");
         let rule = rule_of(&path).unwrap_or_else(|| panic!("no rule for {dir}"));
-        assert_eq!(rule.folder, format!("{dir}/app/versions/"));
+        // Shown with each backslash doubled; the pattern below is the real one.
+        let shown = dir.replace('\\', r"\\");
+        assert_eq!(rule.folder, format!("{shown}/app/versions/"));
         assert!(matches(&path, &path), "{dir}: its own file");
         assert!(matches(&path, &format!("{dir}/app/versions/9.9")), "{dir}");
         assert!(

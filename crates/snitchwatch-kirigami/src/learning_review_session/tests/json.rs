@@ -195,7 +195,13 @@ fn no_text_shown_carries_a_control_or_bidi_character() {
             &mut lines,
         );
         for text in &lines {
-            assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
+            // The only line breaks are ours: after the sentence and the path.
+            let parts: Vec<&str> = text.split('\n').collect();
+            assert_eq!(parts.len(), 3, "{text:?}");
+            assert!(parts[2].starts_with("Name: "), "{text:?}");
+            for part in parts {
+                assert!(!part.chars().any(|c| c.is_control()), "{text:?}");
+            }
         }
     }
 }

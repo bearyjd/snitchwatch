@@ -363,6 +363,29 @@ fn escaped_text_has_no_gap_or_stack_that_could_break_a_line() {
         escape_hidden(&format!("e{marks}x")),
         "e\u{301}\u{301}\\u{301}\\u{301}x"
     );
+    // Every kind of mark counts, and mixing kinds does not start a new count.
+    assert_eq!(
+        escape_hidden("e\u{484}\u{301}\u{8e8}\u{301}"),
+        "e\u{484}\u{301}\\u{8e8}\\u{301}"
+    );
+    assert_eq!(
+        sanitize_display("e\u{484}\u{301}\u{8e8}"),
+        "e\u{484}\u{301}"
+    );
+    // A mark on a space would make a gap that is not a run of spaces.
+    assert_eq!(escape_hidden("a \u{323} b"), "a \\u{323} b");
+}
+
+#[test]
+fn two_different_texts_never_show_the_same_escapes() {
+    assert_eq!(escape_hidden("a\\b"), "a\\\\b");
+    for (real, literal) in [
+        ("a  b", "a \\u{20}b"),
+        ("a\u{200b}b", "a\\u{200b}b"),
+        ("a\nb", "a\\nb"),
+    ] {
+        assert_ne!(escape_hidden(real), escape_hidden(literal));
+    }
 }
 
 #[test]
