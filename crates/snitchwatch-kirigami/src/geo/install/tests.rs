@@ -3,7 +3,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 
 use super::test_fixtures;
 use super::validate_in_worker as validate;
-use test_fixtures::{fixture, tree_fixture};
+use test_fixtures::{fixture, string, tree_fixture};
 
 // These tests concern private filesystem/atomic-replacement behavior and
 // bounded fixtures only. The separate process integration tests exercise the
@@ -579,6 +579,73 @@ fn city_publisher_surrounding_name_whitespace_is_normalized() {
     }
     let embedded_control = test_fixtures::country_localized_name_fixture("es", "Gua\tdeloupe");
     assert!(validate_profile(&embedded_control, DatabaseProfile::City).is_err());
+}
+
+/// One Country record with the given code and English name, for limit tests.
+fn country_fixture(database_type: &str, code: &str, name: &str) -> Vec<u8> {
+    let mut record = vec![0xe1];
+    record.extend(string("country"));
+    record.push(0xe2);
+    record.extend(string("iso_code"));
+    record.extend(string(code));
+    record.extend(string("names"));
+    record.push(0xe1);
+    record.extend(string("en"));
+    record.extend(string(name));
+    let mut bytes = fixture(database_type);
+    let marker = bytes
+        .windows(14)
+        .position(|s| s == b"\xab\xcd\xefMaxMind.com")
+        .unwrap();
+    bytes.splice(22..marker, record);
+    bytes
+}
+
+#[test]
+fn country_import_limits_names_like_city_import() {
+    let country = |name: &str| country_fixture("DBIP-Country-Lite", "US", name);
+    for name in ["United States", "\tUnited States\n", &"x".repeat(256)] {
+        validate(&country(name)).unwrap();
+    }
+    for name in ["x".repeat(257), "x".repeat(60_000), "United\tStates".into()] {
+        let error = validate(&country(&name)).unwrap_err();
+        assert!(error.contains("invalid geographic name"), "{error}");
+    }
+}
+
+// A database can also be placed by hand, or be imported by an older version,
+// so a lookup must limit what it copies without relying on the import check.
+#[test]
+fn country_lookup_limits_text_from_an_unchecked_database() {
+    use crate::geo::resolver::{CountryLookup, MmdbLookup};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("country.mmdb");
+    let place = |kind: &str, code: &str, name: &str| {
+        std::fs::write(&path, country_fixture(kind, code, name)).unwrap();
+        MmdbLookup::open(&path)
+            .unwrap()
+            .lookup_place("8.8.8.8".parse().unwrap())
+    };
+    let longest = "x".repeat(256);
+    for (name, shown) in [
+        ("United States", "United States"),
+        ("\tUnited States\n", "United States"),
+        (longest.as_str(), longest.as_str()),
+        (&"x".repeat(257), "US"),
+        (&"x".repeat(60_000), "US"),
+        ("United\tStates", "US"),
+        (" ", "US"),
+    ] {
+        let place = place("DBIP-Country-Lite", "us", name).unwrap();
+        assert_eq!(place.country.code, "US");
+        assert_eq!(place.country.name, shown);
+    }
+    for code in ["", "U", "USA", "1S", &"U".repeat(60_000)] {
+        assert!(place("DBIP-Country-Lite", code, "United States").is_none());
+    }
+    let provider = |kind: &str| place(kind, "US", "United States").unwrap().provider;
+    assert_eq!(provider("My-Countries"), "MMDB dataset: My-Countries");
+    assert_eq!(provider(&"x".repeat(60_000)), "MMDB dataset: unnamed");
 }
 
 #[test]

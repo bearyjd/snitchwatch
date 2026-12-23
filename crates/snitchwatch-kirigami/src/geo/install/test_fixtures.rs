@@ -1,3 +1,17 @@
+/// An MMDB string: the length is in the control byte, or in the bytes after it.
+pub(crate) fn string(value: &str) -> Vec<u8> {
+    let mut out = match value.len() {
+        len @ 0..=28 => vec![0x40 | len as u8],
+        len @ 29..=284 => vec![0x5d, (len - 29) as u8],
+        len => {
+            let extra = u16::try_from(len - 285).unwrap().to_be_bytes();
+            vec![0x5e, extra[0], extra[1]]
+        }
+    };
+    out.extend(value.as_bytes());
+    out
+}
+
 // A tiny synthetic MMDB: one IPv4 search node, one country record, and real
 // binary metadata. No vendor data, network, environment mutation or mocks.
 pub(crate) fn fixture(database_type: &str) -> Vec<u8> {
@@ -10,12 +24,6 @@ pub(crate) fn tree_fixture(
     record_size: u16,
     ip_version: u8,
 ) -> Vec<u8> {
-    fn string(value: &str) -> Vec<u8> {
-        assert!(value.len() < 29);
-        let mut out = vec![0x40 | value.len() as u8];
-        out.extend_from_slice(value.as_bytes());
-        out
-    }
     fn map(entries: Vec<(&str, Vec<u8>)>) -> Vec<u8> {
         let mut out = vec![0xe0 | entries.len() as u8];
         for (key, value) in entries {

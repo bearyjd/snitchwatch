@@ -49,14 +49,19 @@ metadata, and City rejects Country metadata. Partially populated City records ar
 valid. Invalid country codes, excessive subdivision arrays, long/control-character
 names, and non-finite/out-of-range optional coordinates are rejected. Raw names are bounded before surrounding whitespace is trimmed; embedded controls are rejected. The October 2026 publisher data contains a leading tab in the Spanish country name for Guadeloupe, so surrounding whitespace is normalized rather than rejecting the whole dataset.
 
-| Limit | Country (unchanged) | City |
+| Limit | Country | City |
 | --- | ---: | ---: |
 | Input | 32 MiB | 256 MiB |
 | Network records | 2,000,000 | 32,000,000 |
+| Each place name | 256 bytes | 256 bytes |
 | Expanded graph visits | 8,000,001 | 128,000,001 |
 | Worker data allocation | 256 MiB | 768 MiB |
 | CPU | 30 s | 240 s |
 | Parent wall time | 60 s | 300 s |
+
+Lookups apply the same name limit again and need a two-letter country code, so a
+database placed by hand is covered too. An unusable country name is shown as the
+country code.
 
 The real early-CLI worker passed the separately downloaded, SHA256-verified
 October 2026 proof under these limits. An unoptimized developer build took
