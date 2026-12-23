@@ -25,7 +25,7 @@ tokio 1.40, tonic/tonic-build 0.12, prost 0.13, axum 0.7 (ws), tokio-tungstenite
 | snitchwatch-proto | tonic, prost (+tonic-build) |
 | snitchwatch-bridge | axum, hyper, tower, tokio-tungstenite, tonic, rusqlite, reqwest, ring, zbus |
 | snitchwatch-bridge-cli | bridge (no default features), proto, tonic, libc |
-| snitchwatch-kirigami | cxx =1.0.194, cxx-qt =0.9.1, cxx-qt-lib (qt_full), maxminddb 0.29, dns-lookup 2, reqwest, addr, notify-rust 4, zbus 5, scanner-broker, bridge, proto |
+| snitchwatch-kirigami | cxx =1.0.194, cxx-qt =0.9.1, cxx-qt-lib (qt_full), maxminddb 0.31, dns-lookup 2, reqwest, addr, notify-rust 4, zbus 5, scanner-broker, bridge, proto |
 | scanner-core / -cli / -privileged | rusqlite, sha2, chrono (core); core (cli); core, libc, rusqlite, chrono (privileged); none depend on proto |
 | scanner-broker | tokio, zbus 5, libc (dev: scanner-privileged) |
 
