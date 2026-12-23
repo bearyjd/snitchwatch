@@ -30,11 +30,16 @@ const calls = [];
 const missing = () => { const error = new Error('missing'); error.status = 404; throw error; };
 const repo = {owner: 'bearyjd', repo: 'snitchwatch'};
 const context = {repo, eventName: 'push', ref: 'refs/heads/r18-candidate', ...spec.context};
-// Answer only for the exact names and ids this workflow may use. Any other request is an
-// error without a 404 status, so it can never pass for "not there yet".
+// Answer only for the names and ids this workflow may use. Any other request throws without a
+// 404 status, so it can't pass for "not there yet", and is recorded: exercise() fails the test,
+// so the mock's own error can't pass for the workflow refusing.
+const unexpected = [];
 const only = (args, expected) => {
   for (const [key, value] of Object.entries({owner: 'bearyjd', repo: 'snitchwatch', ...expected}))
-    if (args[key] !== value) throw new Error(`unexpected API request: ${key}=${args[key]}`);
+    if (args[key] !== value) {
+      unexpected.push(`${key}=${args[key]}`);
+      throw new Error(`unexpected API request: ${key}=${args[key]}`);
+    }
 };
 const sha = process.env.GITHUB_SHA;
 const RELEASE_ID = 7;
@@ -72,8 +77,9 @@ const github = {rest: {
   actions: {
     listWorkflowRuns: async args => {only(args, {workflow_id: 'ci.yml', head_sha: sha}); return {data: {workflow_runs: spec.runs}};},
     listJobsForWorkflowRun: async args => {
-      only(args, {filter: 'latest'});
-      if (!spec.runs.some(run => run.id === args.run_id)) throw new Error('unexpected API request: run_id');
+      // Only a finished run may be judged by its jobs.
+      const run = spec.runs.find(run => run.id === args.run_id && run.status === 'completed');
+      only(args, {filter: 'latest', run_id: run ? run.id : 'a completed run'});
       return {data: {jobs: spec.jobs}};
     }
   }
@@ -87,9 +93,9 @@ const github = {rest: {
       fs.appendFileSync(process.env.RUNNER_TEMP + '/candidate-data/' + spec.afterValidation, 'tamper');
     }
     await new Function('github','context','core','require',`return (async () => {${spec.publish}})();`)(github, context, core, require);
-    console.log(JSON.stringify({ok:true, calls}));
+    console.log(JSON.stringify({ok:true, calls, unexpected}));
   } catch(error) {
-    console.log(JSON.stringify({ok:false, error:error.message, calls}));
+    console.log(JSON.stringify({ok:false, error:error.message, calls, unexpected}));
   }
 })();
 '''
@@ -186,7 +192,10 @@ class Publication(unittest.TestCase):
             harness.write_text(HARNESS)
             result = subprocess.run(['node', str(harness), str(fixture)], env=env, text=True,
                                     capture_output=True, timeout=20, check=True)
-            return json.loads(result.stdout)
+            result = json.loads(result.stdout)
+            self.assertEqual(result['unexpected'], [], 'the workflow asked for the wrong thing')
+            result['packet_sha256'] = digest(raw)
+            return result
 
     def refused(self, result):
         self.assertFalse(result['ok'], result)
@@ -195,14 +204,18 @@ class Publication(unittest.TestCase):
     def test_fixed_prerelease_success(self):
         result = self.exercise()
         self.assertTrue(result['ok'], result)
+        # Whole arguments: an extra or changed field could retarget or promote the release.
         create = next(call[1] for call in result['calls'] if call[0] == 'create')
-        self.assertEqual(create['tag_name'], 'r18-candidate')
-        self.assertEqual(create['target_commitish'], SHA)
-        self.assertEqual(create['name'], 'r18 system GUI candidate')
-        self.assertTrue(create['draft'])
-        self.assertTrue(create['prerelease'])
-        self.assertEqual(create['make_latest'], 'false')
-        self.assertEqual(result['calls'][-1][1]['draft'], False)
+        self.assertEqual(create, {
+            'owner': 'bearyjd', 'repo': 'snitchwatch', 'tag_name': 'r18-candidate',
+            'target_commitish': SHA, 'name': 'r18 system GUI candidate',
+            'prerelease': True, 'draft': True, 'make_latest': 'false',
+            'body': 'Candidate only. Runtime acceptance pending.\n'
+                    f'Source: {SHA}\nPacket SHA256: {result["packet_sha256"]}\nCI run: 12\n'
+                    'Preserve these bundle bytes for any accepted promotion.'})
+        self.assertEqual(result['calls'][-1], ['update', {
+            'owner': 'bearyjd', 'repo': 'snitchwatch', 'release_id': 7,
+            'draft': False, 'prerelease': True, 'make_latest': 'false'}])
         self.assertEqual(len(result['calls']), 12)
 
     def test_bundle_filename_contract(self):
