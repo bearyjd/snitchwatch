@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, r17-candidate]
+    branches: [main, r18-candidate]
   pull_request:
 
 permissions:

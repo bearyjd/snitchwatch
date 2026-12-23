@@ -1,12 +1,13 @@
-# r17 system GUI candidate CI
+# r18 system GUI candidate CI
 
-The fixed destinations are `r17-candidate` (branch, tag, draft prerelease).
+The fixed destinations are `r18-candidate` (branch, tag, draft prerelease).
 Earlier `r13-candidate`, `r14-candidate`, `r15-candidate`, `r15.1-candidate`,
-`r16-candidate`, `r16.1-candidate`, `r16.2-candidate`, and `r16.3-candidate`
+`r16-candidate`, `r16.1-candidate`, `r16.2-candidate`, `r16.3-candidate`, and
+`r17-candidate`
 records and prior stable releases retain their original assets. New builds name the bundle
-`snitchwatch-system-r17.flatpak`. The packet binds the exact commit and bundle bytes.
-The Flatpak ostree branch is `r17-candidate` and the Actions artifact name is
-`r17-system-gui-candidate`. Published releases and their identity packets
+`snitchwatch-system-r18.flatpak`. The packet binds the exact commit and bundle bytes.
+The Flatpak ostree branch is `r18-candidate` and the Actions artifact name is
+`r18-system-gui-candidate`. Published releases and their identity packets
 retain their original filenames and bytes.
 
 `.github/workflows/candidate-gui.yml` produces a clean system-profile GUI
@@ -17,12 +18,12 @@ not establish runtime acceptance or authorize stable publication.
 
 The primary must independently obtain resolved source/workflow reviews and
 successful native/QML CI at the immutable head. Only then may the primary set
-the repository variable `R17_CANDIDATE_REVIEWED_SHA` to that full lowercase SHA
-and push that same commit to `r17-candidate`. An absent or different variable
+the repository variable `R18_CANDIDATE_REVIEWED_SHA` to that full lowercase SHA
+and push that same commit to `r18-candidate`. An absent or different variable
 holds both build and publisher. Branch movement invalidates that authorization;
 a changed head needs fresh review and green CI. The variable is owner-managed
 authorization, not a candidate-authored PASS receipt. Review the workflow and
-credential scope before setting it. The r17 publication round requires its own exact-head review, green CI,
+credential scope before setting it. The r18 publication round requires its own exact-head review, green CI,
 and runtime acceptance; earlier release acceptance does not authorize it.
 
 The new workflow uses a branch push so it can run before any main merge. GitHub
@@ -70,7 +71,7 @@ restores caches, unpacks a Flatpak or executes candidate code. The write token
 is repository-wide; fixed reviewed publisher code enforces the target boundary.
 
 The publisher attests the validated bundle and packet as data. It explicitly
-creates the lightweight `refs/tags/r17-candidate` at the reviewed commit before
+creates the lightweight `refs/tags/r18-candidate` at the reviewed commit before
 creating a draft prerelease: GitHub draft releases do not create their tag.
 An existing tag must already point directly to that exact commit. Only a 404
 from the tag lookup permits creation; lookup errors and creation conflicts
