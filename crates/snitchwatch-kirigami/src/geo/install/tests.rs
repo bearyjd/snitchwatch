@@ -656,6 +656,30 @@ fn city_lookup_limits_text_from_an_unchecked_database() {
     assert!(blank.subdivisions.is_empty());
 }
 
+#[test]
+fn city_lookup_uses_the_region_name_when_its_code_is_unusable() {
+    use crate::geo::resolver::{CountryLookup, MmdbLookup};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("city.mmdb");
+    for (code, shown) in [("QC", "QC"), ("\u{200b}", "Quebec"), ("Q\tC", "Quebec")] {
+        let entry =
+            |header: u8, code: &str| [vec![header], string("iso_code"), string(code)].concat();
+        let mut region = entry(0xe2, code);
+        region.extend(string("names"));
+        region.push(0xe1);
+        region.extend(string("en"));
+        region.extend(string("Quebec"));
+        let mut bytes = test_fixtures::city_fixture("Montreal", None, None, 1);
+        replace(&mut bytes, &entry(0xe1, "QC"), &region);
+        std::fs::write(&path, bytes).unwrap();
+        let place = MmdbLookup::open(&path)
+            .unwrap()
+            .lookup_place("8.8.8.8".parse().unwrap())
+            .unwrap();
+        assert_eq!(place.subdivisions, [shown]);
+    }
+}
+
 // A database can also be placed by hand, or be imported by an older version,
 // so a lookup must limit what it copies without relying on the import check.
 #[test]
@@ -682,7 +706,9 @@ fn country_lookup_limits_text_from_an_unchecked_database() {
         ("\u{202e}United\u{200b} States\u{2069}", "United States"),
         ("\u{200b} United States \u{feff}", "United States"),
         ("\u{200b}\u{2800}", "US"),
+        ("\u{180b}", "US"),
         ("United\u{2028}States", "US"),
+        ("United\u{2029}States", "US"),
         ("Åland Islands", "Åland Islands"),
         ("Côte d’Ivoire", "Côte d’Ivoire"),
     ] {

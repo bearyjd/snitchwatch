@@ -381,8 +381,11 @@ impl CountryLookup for MmdbLookup {
                 .subdivisions
                 .iter()
                 .take(8)
-                .filter_map(|s| s.iso_code.or(s.names.english))
-                .filter_map(clean_text)
+                .filter_map(|s| {
+                    s.iso_code
+                        .and_then(clean_text)
+                        .or_else(|| s.names.english.and_then(clean_text))
+                })
                 .collect(),
             city,
             coordinates,
