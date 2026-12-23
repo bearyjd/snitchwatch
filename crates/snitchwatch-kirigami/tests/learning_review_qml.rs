@@ -173,7 +173,8 @@ fn each_rule_in_the_summary_has_its_own_clipped_frame() {
     let dialog = code_lines(source("LearningSummaryDialog.qml"));
     let list = &blocks(&dialog, "ListView {")[0];
     let frame = &blocks(list, "delegate: Rectangle {")[0];
-    assert!(frame.contains("border.width: 1") && frame.contains("clip: true"));
+    let own = frame.split("Column {").next().unwrap();
+    assert!(own.contains("border.width: 1") && own.contains("clip: true"));
     // The rule, the path and the name are separate labels, so text that
     // paints outside its own line cannot reach another part.
     let extras = &blocks(&dialog, "ListView {")[1];
@@ -181,11 +182,17 @@ fn each_rule_in_the_summary_has_its_own_clipped_frame() {
         let label = &blocks(part, "Controls.Label {")[0];
         assert!(part.contains(r#"model: dialog.parts("#), "{part}");
         assert!(label.contains("clip: true"), "{label}");
+        // The path is indented and shaded: none of its wrapped lines can
+        // start where our own sentence does.
+        assert!(label.contains("leftPadding: index === 1"), "{label}");
+        assert!(label.contains("visible: index === 1"), "{label}");
     }
     let row = code_lines(source("LearningReviewRow.qml"));
     for text in [
         "programPathFull",
         "row.noteText(modelData)",
+        "row.onlyText(modelData)",
+        "row.hostLine(modelData)",
         "text: modelData\n",
     ] {
         assert!(

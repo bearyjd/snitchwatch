@@ -152,6 +152,34 @@ fn a_long_host_is_shown_whole() {
 }
 
 #[test]
+fn a_host_is_escaped_the_same_everywhere_and_bound_as_it_is() {
+    let host = format!("e{}.example", "\u{301}".repeat(5));
+    let shown = crate::app_names::escape_hidden(&host);
+    assert_ne!(shown, host);
+    let s = session(vec![program("app", Some("/opt/app"), &[(&host, 3)])]);
+    let rows: Value = serde_json::from_str(&s.rows_json()).unwrap();
+    assert_eq!(rows[0]["top"][0]["host"], shown.as_str());
+    let only = rows[0]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["kind"] == "allow-hosts")
+        .unwrap();
+    assert_eq!(only["hosts"][0], shown.as_str());
+    let key = key_of(&s, "/opt/app");
+    let frozen = s.tick(&key, Some(K::AllowHosts)).unwrap().freeze().unwrap();
+    let line = &frozen.summary().unwrap().lines[0];
+    assert!(
+        line.contains(&format!("to {shown}, on any port")),
+        "{line:?}"
+    );
+    // The rule itself is made from the real name.
+    let row = s.proposals().iter().find(|p| p.key == key).unwrap();
+    assert!(row.choices.iter().any(|c| matches!(c,
+        crate::learning_review::Choice::AllowHosts(hosts) if *hosts == [host.clone()])));
+}
+
+#[test]
 fn no_text_shown_carries_a_control_or_bidi_character() {
     let evil = "x\n\r\t\u{7}\u{202e}\u{2066}y";
     let s = session(vec![

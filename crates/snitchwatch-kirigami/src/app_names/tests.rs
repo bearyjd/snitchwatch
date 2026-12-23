@@ -340,6 +340,8 @@ fn default_ignorable_characters_are_stripped() {
 fn private_use_and_blank_symbols_are_stripped() {
     for c in [
         '\u{1D159}',
+        '\u{13441}',
+        '\u{13442}',
         '\u{E000}',
         '\u{F8FF}',
         '\u{FDD0}',
@@ -358,22 +360,28 @@ fn escaped_text_has_no_gap_or_stack_that_could_break_a_line() {
     assert_eq!(escape_hidden("a   b"), "a \\u{20}\\u{20}b");
     assert_eq!(escape_hidden(" a "), "\\u{20}a\\u{20}");
     assert_eq!(escape_hidden("  "), "\\u{20}\\u{20}");
-    let marks = "\u{301}".repeat(4);
+    let marks = "\u{301}".repeat(5);
     assert_eq!(
         escape_hidden(&format!("e{marks}x")),
-        "e\u{301}\u{301}\\u{301}\\u{301}x"
+        "e\u{301}\u{301}\u{301}\\u{301}\\u{301}x"
     );
     // Every kind of mark counts, and mixing kinds does not start a new count.
     assert_eq!(
         escape_hidden("e\u{484}\u{301}\u{8e8}\u{301}"),
-        "e\u{484}\u{301}\\u{8e8}\\u{301}"
-    );
-    assert_eq!(
-        sanitize_display("e\u{484}\u{301}\u{8e8}"),
-        "e\u{484}\u{301}"
+        "e\u{484}\u{301}\u{8e8}\\u{301}"
     );
     // A mark on a space would make a gap that is not a run of spaces.
     assert_eq!(escape_hidden("a \u{323} b"), "a \\u{323} b");
+}
+
+#[test]
+fn ordinary_words_with_many_marks_keep_all_of_them() {
+    // Burmese, Tibetan, Hindi, Thai, Hebrew.
+    for word in ["ကျော်", "မြို့", "སྒྲོལ", "ज़िं", "क़ीं", "ที่นี่", "שָׁלוֹם"]
+    {
+        assert_eq!(sanitize_display(word), word);
+        assert_eq!(escape_hidden(word), word);
+    }
 }
 
 #[test]

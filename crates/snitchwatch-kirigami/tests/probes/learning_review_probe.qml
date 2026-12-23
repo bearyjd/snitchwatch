@@ -124,6 +124,12 @@ Window {
         return found;
     }
 
+    // How a label shows a path or host: a left-to-right mark at the start and
+    // after every slash and dot, so right-to-left parts keep their order.
+    function inOrder(text) {
+        return "\u200e" + text.replace(/[\/.]/g, "$&\u200e");
+    }
+
     function plainTextShowing(text) {
         const hits = win.collect(win.page, item => item.text === text && item.textFormat !== undefined);
         check(hits.length > 0, "text not shown: " + text);
@@ -196,11 +202,10 @@ Window {
 
         // Hostile text is shown as text.
         win.plainTextShowing(win.markup);
-        // The path has a left-to-right mark at its start and after every slash.
-        win.plainTextShowing("\u200e" + ("/tmp/" + win.markup).replace(/\//g, "/\u200e"));
+        win.plainTextShowing(win.inOrder("/tmp/" + win.markup));
         win.plainTextShowing("runs from /tmp " + win.markup);
-        win.plainTextShowing("Only: a." + win.markup + ", b.example");
-        win.plainTextShowing("a." + win.markup + "  (3)");
+        win.plainTextShowing(win.inOrder("Only: a." + win.markup + ", b.example"));
+        win.plainTextShowing(win.inOrder("a." + win.markup + "  (3)"));
         win.plainTextShowing("cannot make a rule: the program path is unknown");
         win.plainTextShowing("Programs recorded: 3. Saved in /home/u/" + win.markup + ".");
         // The limits are all there.
@@ -229,7 +234,7 @@ Window {
         const showMore = win.collect(page, item => item.clicked !== undefined && item.text === "Show the busiest destinations");
         check(showMore.length >= 1 && showMore[0].visible, "show-more button: " + showMore.length);
         showMore[0].clicked();
-        win.plainTextShowing(win.markup + "  (4)");
+        win.plainTextShowing(win.inOrder(win.markup + "  (4)"));
 
         // Clear is refused while learning (button off) and allowed otherwise.
         check(win.named("learningClearButton").enabled, "Clear disabled when idle");
@@ -303,8 +308,7 @@ Window {
         check(dialog.lineList.height > 0, "the rule list has no height");
         const cells = win.collect(dialog.lineList.contentItem, item => item.text !== undefined && item.text !== "");
         check(cells.length >= 1 && cells[0].height > 0, "a rule line has no height");
-        // Each part is its own label, and right-to-left folder names keep
-        // their order: a left-to-right mark stands after every slash.
+        // Each part is its own label.
         check(cells.some(c => c.text === "\u200e/\u200eopt/\u200e\u05d0/\u200e\u05d1/\u200eapp"),
               "path label: " + JSON.stringify(cells.map(c => c.text)));
         check(dialog.applyButton.enabled === false, "Apply enabled before the extra confirmation");
@@ -315,6 +319,16 @@ Window {
         ctl.summaryJson = JSON.stringify({ count: 3, lines: lines, extras: ["x"],
             confirmed: [true], droppedNames: 0 });
         check(dialog.applyButton.enabled, "Apply disabled after every confirmation");
+        // Every confirmation exists, so Tab reaches it, also out of view.
+        const many = Array.from({ length: 20 }, (_, i) => "warning " + i + "\n/usr/bin/app\nName: app");
+        ctl.summaryJson = JSON.stringify({ count: 3, lines: lines, extras: many,
+            confirmed: many.map(() => true), droppedNames: 0 });
+        // Rows out of view are made over the next frames.
+        const made = () => win.collect(dialog.contentItem, item => (item.objectName || "").indexOf("extra-") === 0).length;
+        for (let i = 0; i < 50 && made() < 20; i++) keys.wait(20);
+        check(made() === 20, "confirmations made: " + made());
+        ctl.summaryJson = JSON.stringify({ count: 3, lines: lines, extras: ["x"],
+            confirmed: [true], droppedNames: 0 });
         const applyText = win.collect(dialog.applyButton, item => item.text === "Apply 3 rules");
         check(applyText.length === 1 && applyText[0].textFormat === Text.PlainText, "Apply N rules");
         check(applyText[0].opacity === 1.0 && dialog.applyButton.Accessible.name === "Apply 3 rules",

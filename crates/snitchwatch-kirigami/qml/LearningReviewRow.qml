@@ -113,9 +113,7 @@ Rectangle {
             clip: true
             opacity: 0.7
             font: Kirigami.Theme.smallFont
-            // The marks keep right-to-left folder names in their real order.
-            text: row.info.programPathFull === undefined ? ""
-                : "\u200e" + row.info.programPathFull.replace(/\//g, "/\u200e")
+            text: row.info.programPathFull === undefined ? "" : Theme.inOrder(row.info.programPathFull)
         }
         Controls.Label {
             Layout.fillWidth: true
@@ -158,7 +156,8 @@ Rectangle {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
-                text: row.hostLine(modelData)
+                clip: true
+                text: Theme.inOrder(row.hostLine(modelData))
             }
         }
         RoundedButton {
@@ -228,7 +227,8 @@ Rectangle {
                     visible: row.onlyText(modelData) !== ""
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
-                    text: row.onlyText(modelData)
+                    clip: true
+                    text: Theme.inOrder(row.onlyText(modelData))
                 }
                 Controls.Label {
                     Layout.fillWidth: true
@@ -238,7 +238,7 @@ Rectangle {
                     wrapMode: Text.WrapAnywhere
                     clip: true
                     opacity: 0.8
-                    text: row.noteText(modelData)
+                    text: Theme.inOrder(row.noteText(modelData))
                 }
             }
         }

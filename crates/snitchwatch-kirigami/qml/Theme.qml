@@ -64,4 +64,11 @@ QtObject {
     readonly property int switchTrackWidth: 51
     readonly property int switchTrackHeight: 31
     readonly property int switchKnob: 27
+
+    // A path or host for a label: a left-to-right mark at the start and after
+    // every slash and dot keeps its parts in their real order when some are
+    // right-to-left. For showing only: never for Copy text or a rule.
+    function inOrder(text) {
+        return "\u200e" + text.replace(/[\/.]/g, "$&\u200e");
+    }
 }

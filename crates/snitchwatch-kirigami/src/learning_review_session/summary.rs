@@ -2,6 +2,7 @@
 //! and the extra confirmations that go with it.
 
 use super::{Refusal, ReviewSession};
+use crate::app_names::escape_hidden;
 use crate::bulk_rules::{BulkPlan, PlannedRule};
 use crate::learning_review::{rules_for, Choice, ProgramProposal};
 
@@ -81,6 +82,7 @@ fn sentences(row: &ProgramProposal, choice: &Choice, count: usize) -> Vec<String
             .iter()
             .take(count)
             .map(|host| {
+                let host = escape_hidden(host);
                 format!("Allow connections to {host}, on any port, from this program:\n{who}")
             })
             .collect(),

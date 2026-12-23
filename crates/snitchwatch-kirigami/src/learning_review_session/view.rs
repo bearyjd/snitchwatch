@@ -35,7 +35,11 @@ pub fn kind_from_token(token: &str) -> Option<ChoiceKind> {
 
 fn choice_json(row: &ProgramProposal, choice: &Choice) -> Option<Value> {
     let (title, hosts, note) = match choice {
-        Choice::AllowHosts(hosts) => ("Allow only these destinations", hosts.clone(), None),
+        Choice::AllowHosts(hosts) => (
+            "Allow only these destinations",
+            hosts.iter().map(|host| escape_hidden(host)).collect(),
+            None,
+        ),
         Choice::AllowAny => (
             "Allow any destination",
             Vec::new(),
