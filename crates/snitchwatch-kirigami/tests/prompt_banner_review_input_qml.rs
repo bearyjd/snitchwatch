@@ -111,6 +111,8 @@ Controls.ApplicationWindow {
         property string text: "app has been waiting for your answer."
     }
     ConnectionsModel { id: connModel }
+    // Holds one row at a time, so no other row's repaint says it went.
+    ConnectionsModel { id: loneModel }
     // A model that stops holding a row as pending with no signal.
     QtObject {
         id: quietModel
@@ -401,6 +403,17 @@ Controls.ApplicationWindow {
         probe.sheetSends("1:l2", "Decide later");
         probe.add(() => { feedStub.accept = true; probe.hold("1:l2"); });
         probe.add(() => probe.check(banner.actionable, "failed sends latched 1:l2"), () => probe.ticks > 10);
+        probe.add(() => {
+            probe.insert("1:l6", null);
+            probe.hold("1:l6");
+            feedStub.accept = false;
+        });
+        probe.add(() => {
+            tc.mouseClick(probe.button(banner, "Allow"));
+            feedStub.accept = true;
+        }, () => banner.actionable);
+        probe.add(() => probe.check(banner.actionable, "a failed send from the banner latched it"),
+                  () => probe.ticks > 40);
         // Answered from the banner.
         probe.add(() => { probe.insert("1:l3", null); probe.hold("1:l3"); });
         probe.add(() => {
@@ -505,6 +518,47 @@ Controls.ApplicationWindow {
         probe.add(() => sheet.model = connModel);
     }
 
+    // A row can go with nothing but the pending count to say so.
+    function alone() {
+        const message = action => loneModel.applyServerMessageJson(JSON.stringify(action));
+        const put = id => message({ action: "insertConnectionRows", rows: [probe.row(id, null)] });
+        const take = id => message({ action: "removeConnectionRows", ids: [id] });
+        probe.add(() => {
+            statusStub.held = false;
+            loneModel.setGroupedMode(false);
+            sheet.model = loneModel;
+            banner.model = loneModel;
+            put("1:z");
+            sheet.show("1:z");
+        });
+        probe.add(() => take("1:z"), probe.armed);
+        probe.add(() => probe.check(!sheet.decision.visible && probe.shown().indexOf("no longer waiting") >= 0,
+                                    "the only row gone, its answers stay"), () => probe.ticks > 5);
+        probe.closeSheet();
+        probe.add(() => {
+            put("1:y");
+            probe.hold("1:y");
+        });
+        probe.add(() => {
+            probe.sent = [];
+            tc.mouseClick(probe.button(banner, "Allow"));
+            probe.check(probe.sent.join() === "1:y allow", "sent " + probe.sent.join());
+            statusStub.held = false;
+            take("1:y");
+        }, () => banner.actionable);
+        probe.add(() => {
+            put("1:y");
+            probe.hold("1:y");
+        }, () => probe.ticks > 3);
+        probe.add(() => probe.check(banner.actionable, "gone and back, 1:y can't be answered"),
+                  () => probe.ticks > 40);
+        probe.add(() => {
+            sheet.model = connModel;
+            banner.model = connModel;
+            statusStub.held = false;
+        });
+    }
+
     // Right-to-left letters turn nothing round in the sheet either, and the
     // marks that see to it are neither read out nor copied.
     function marks() {
@@ -561,6 +615,7 @@ Controls.ApplicationWindow {
         probe.swapped(false, "1:s1", "1:s2");
         probe.swapped(true, "1:s3", "1:s4");
         probe.recheck();
+        probe.alone();
         probe.marks();
         probe.cost();
         probe.requestActivate();

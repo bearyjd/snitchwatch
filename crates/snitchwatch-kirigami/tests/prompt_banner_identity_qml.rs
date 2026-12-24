@@ -440,7 +440,7 @@ Controls.ApplicationWindow {
                 probe.pointSize + " pt, mixed scripts off at " + width + " wide") });
         }
         // Folders wider than a line can't be drawn: off, and said.
-        probe.holder(probe.by("/var/" + "w".repeat(150) + "/x/agent", "agent"), 500, 640, "folders wider than a line");
+        probe.holder(probe.by("/var/" + "w".repeat(150) + "/" + "x".repeat(200) + "/agent", "agent"), 500, 640, "folders wider than a line");
         probe.steps.push({ run: () => probe.check(!probe.last.enabled
             && probe.named("holderNote").text === "Too long: Review",
             probe.pointSize + " pt, folders wider than a line: enabled " + probe.last.enabled
