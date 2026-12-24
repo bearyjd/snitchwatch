@@ -48,6 +48,7 @@ Controls.ApplicationWindow {
     property int stalls: 0
     property bool stepping: false
     property bool slotReleased: false
+    property bool laterOffered: true
     property var bubbled: []
     readonly property var verdicts: ({ "Allow (Forever)": "allow", "Deny": "deny", "Decide later": "later" })
 
@@ -88,7 +89,7 @@ Controls.ApplicationWindow {
             probe.answered(rowId + ":" + choice);
             return true;
         }
-        function decideLaterFor(rowId) { return true; }
+        function decideLaterFor(rowId) { return probe.laterOffered; }
         function decideLater(rowId) { probe.answered(rowId + ":later"); return true; }
     }
     ConnectionsModel { id: connModel }
@@ -230,6 +231,22 @@ Controls.ApplicationWindow {
                         + " onto " + name + " answered the next holder: " + JSON.stringify(probe.sent));
         } });
     }
+    // Withdrawn while it has the focus: hidden, disabled, and no key reaches it.
+    function withdrawn() {
+        const name = "Decide later";
+        probe.steps.push({ name: name, run: () => {
+            probe.sent = [];
+            const b = probe.button(name);
+            b.forceActiveFocus();
+            probe.laterOffered = false;
+            probe.check(!b.visible, "Decide later is still shown");
+            probe.check(!b.enabled, "Decide later is hidden but enabled");
+            tc.keyClick(Qt.Key_Space);
+            tc.keyClick(Qt.Key_Select);
+            probe.check(probe.sent.length === 0, "a key reached the hidden Decide later: " + JSON.stringify(probe.sent));
+            probe.laterOffered = true;
+        } });
+    }
     // The same by mouse and by touch.
     function pointer(name, kind) {
         const button = () => probe.button(name);
@@ -274,6 +291,7 @@ Controls.ApplicationWindow {
 
     Component.onCompleted: {
         probe.nextHolder();
+        probe.withdrawn();
         for (const name of ["Allow (Forever)", "Deny", "Decide later"]) {
             for (const released of [false, true]) {
                 probe.held(name, Qt.Key_Space, "Space", released);

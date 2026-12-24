@@ -224,6 +224,8 @@ ColumnLayout {
                 text: "Decide later"
                 icon.name: "chronometer-pause"
                 visible: banner.decideLaterOffered
+                // Hidden keeps the focus; disabled, no key reaches it.
+                enabled: banner.actionable && banner.decideLaterOffered
                 onClicked: banner.putOff()
             }
             GuardedButton {
