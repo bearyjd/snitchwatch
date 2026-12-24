@@ -9,7 +9,7 @@ Window {
     id: probe
     visible: true
     width: 1000
-    height: 800
+    height: 600
     property var failures: []
     property int step: 0
     property int resets: 0
