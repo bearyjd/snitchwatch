@@ -3,9 +3,9 @@
 //! Wraps the bridge's existing [`TrafficBinner`] (already a fixed-window,
 //! Qt-free 1-second-bucket ring buffer, unit-tested in
 //! `snitchwatch-bridge/src/cache/traffic_bins.rs`) instead of re-implementing
-//! binning here — the bridge only exposes it via the WS `TrafficEvents`
-//! message today, so this module's job is: fold that message into the
-//! binner, and derive the display-ready bits (current in/out rate, a
+//! binning here. This module folds the WS `TrafficEvents` message into the
+//! binner (the bridge sends none today: opensnitchd reports no byte counts),
+//! and derives the display-ready bits (current in/out rate, a
 //! human-readable label per Task 11's "unit scaling helpers" requirement)
 //! that `TrafficModel` (the cxx-qt wrapper) exposes to QML.
 //!
@@ -193,8 +193,8 @@ mod tests {
     #[test]
     fn bridge_serialized_traffic_events_round_trip_into_the_store() {
         // Cross-crate end-to-end shape check (bridge TrafficEvents wiring):
-        // build the exact events the bridge's outbound traffic pump would
-        // compute from a connection row's byte counters
+        // build the events a byte source in the bridge would compute from a
+        // connection row's byte counters
         // (`snitchwatch_bridge::cache::traffic_tracker::TrafficTracker`,
         // wrapping the same `TrafficBinner` this store wraps), serialize them
         // the same way the bridge's outbound feed does (plain
