@@ -247,7 +247,7 @@ Controls.ApplicationWindow {
             probe.apply("insertConnectionRows", [probe.row(id, "/usr/bin/app")]);
         });
         probe.clickSends("a hidden grouped holder", "Allow (Forever)", "forever");
-        // Grouped, a batch that leaves the list alone says so only with
+        // Grouped, a batch into a list that stays empty says so only with
         // `liveUpdateApplied`: a change still reaches the banner, under a press
         // too, and another program's row turns nothing off.
         probe.pressAcross("a grouped hidden row's new destination", probe.allow, () => {

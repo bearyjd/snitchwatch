@@ -274,7 +274,9 @@ ColumnLayout {
         function onDataChanged() { banner.rowChanges += 1; }
         function onModelReset() { banner.rowChanges += 1; }
         function onRowsInserted() { banner.rowChanges += 1; }
-        // Grouped, a row the list doesn't show arrives with no other signal.
+        // Grouped, a batch into a list that stays empty (a filter or search
+        // that matches nothing) says so only here. The rule buttons' repaint
+        // covers a list with rows, which is not something to rely on.
         function onLiveUpdateApplied() { banner.rowChanges += 1; }
     }
 
