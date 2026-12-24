@@ -36,6 +36,7 @@ Controls.ApplicationWindow {
     ConnectionsModel { id: model }
     ConnectionsPage { id: page; anchors.fill: parent; model: model; bridgeFeed: feedStub }
     TextMetrics { id: metrics }
+    FontMetrics { id: font }
 
     function row(id, path, host, action) {
         return { id: id, process: path.split("/").pop(), processPath: path, dstHost: host,
@@ -77,6 +78,57 @@ Controls.ApplicationWindow {
         return metrics.elidedText;
     }
 
+    // A header's title is one line of name, count and pending chip, and its
+    // buttons one line: beside the title or right under it. A domain or host
+    // header that answers for a program names it.
+    function inspectHeader(owner, buttons) {
+        const pending = owner.groupPending > 0;
+        const kind = probe.shape + " header level " + owner.groupLevel + (pending ? "" : " settled");
+        let name = null, program = null, total = null, badge = null;
+        probe.visit(owner, it => {
+            if (it.programUnverified !== undefined) name = it.children[0];
+            if (it.objectName === "groupProgramLabel") program = it;
+            if (/^\d+ connections?$/.test(String(it.text))) total = it;
+            if (/^\d+ pending$/.test(String(it.text)) && it.objectName !== "verdictCount") badge = it;
+        });
+        if (!total || (pending && !badge)) return probe.fail(kind + ": no count or pending chip");
+        const box = it => probe.rect(it, owner);
+        const mid = it => (box(it).y + box(it).b) / 2;
+        const sameLine = (a, b) => Math.abs(mid(a) - mid(b)) < 4;
+        // At the usual font, every width here from 500 up holds one button line.
+        const usual = font.height < 24;
+        const roomy = usual && Math.round(probe.list.width) >= 500;
+        if (roomy && buttons.some(b => !sameLine(b, buttons[0]))) probe.fail(kind + ": the buttons take two lines");
+        if (roomy && !pending && !(mid(name) > box(buttons[0]).y && mid(name) < box(buttons[0]).b))
+            probe.fail(kind + ": a settled header takes a second line");
+        // The count, then the chip, after the name; straight after it when the
+        // buttons are on a line of their own.
+        const last = program && program.visible ? program : name;
+        if (roomy && !sameLine(total, name)) probe.fail(kind + ": the count is not on the name's line");
+        if (sameLine(total, name)) {
+            if (box(total).x < box(last).r - 1) probe.fail(kind + ": the count is before the name");
+            if (box(buttons[0]).y > box(name).b && box(total).x - box(last).r > 2 * probe.gu)
+                probe.fail(kind + ": the count is far from the name");
+        }
+        if (badge && sameLine(badge, total) && box(badge).x < box(total).r - 1)
+            probe.fail(kind + ": the chip is before the count");
+        for (const b of buttons)
+            for (const it of [total, badge, program])
+                if (it && it.visible && probe.overlap(b, it, owner)) probe.fail(kind + ": button over the title");
+        if (!pending || owner.groupLevel === 0) return;
+        const base = String(owner.ruleProgram).split("/").pop();
+        if (!program || !program.visible) return probe.fail(kind + ": the program is not named");
+        if (program.text.indexOf(base) < 0) probe.fail(kind + ": named " + program.text);
+        if (!probe.inside(program, owner)) probe.fail(kind + ": the program's name is outside its row");
+        if (program.width < Math.min(program.implicitWidth, 3 * probe.gu) - 1)
+            probe.fail(kind + ": the program's name is cut to nothing");
+        if (probe.overlap(program, name, owner)) probe.fail(kind + ": the program's name over the header's");
+        for (const b of buttons)
+            if (/^(Allow|Deny)/.test(String(b.text))
+                    && String(b.Accessible.name).indexOf(" for " + program.text + " to " + owner.programLabel) < 0)
+                probe.fail(kind + ": " + String(b.text).split(" (")[0] + " does not say which program and where");
+    }
+
     function inspectRow(owner) {
         const buttons = [];
         let name = null, host = null;
@@ -85,6 +137,7 @@ Controls.ApplicationWindow {
             if (it.objectName === "hostLabel") host = it;
             if (it.programUnverified !== undefined) name = it.children[0];
         });
+        if (owner.isGroupHeader) probe.inspectHeader(owner, buttons);
         if (!buttons.some(b => /^(Allow|Deny|Decide later)/.test(String(b.text)))) return false;
         const kind = (probe.shape + " " + (owner.isGroupHeader ? "header level " + owner.groupLevel : "leaf"));
         for (const b of buttons) {
@@ -142,7 +195,8 @@ Controls.ApplicationWindow {
                           probe.row("p2", probe.program, probe.longHost),
                           probe.row("p3", probe.program, probe.longHost),
                           probe.row("u1", probe.unverified, "api." + probe.longHost),
-                          probe.row("s1", "/usr/bin/curl", "example.org")];
+                          probe.row("s1", "/usr/bin/curl", "example.org"),
+                          probe.row("d1", "/usr/bin/wget", "mirror." + probe.longHost, "allow")];
             probe.apply("insertConnectionRows", { rows: rows });
         });
         if (grouped) probe.expandAll();
@@ -171,7 +225,7 @@ Controls.ApplicationWindow {
     function sweep(grouped) {
         probe.fill(grouped);
         // The list's own widths: its split minimum, the window's minimum and up.
-        for (const want of [18 * probe.gu, 500, 640, 720, 45 * probe.gu, 56 * probe.gu, 1080]) {
+        for (const want of [18 * probe.gu, 500, 640, 700, 45 * probe.gu, 858, 56 * probe.gu, 1080]) {
             // Beside it, the inspector column.
             probe.add(() => { probe.width = Math.ceil(want + 22 * probe.gu + 6); });
             probe.add(() => {

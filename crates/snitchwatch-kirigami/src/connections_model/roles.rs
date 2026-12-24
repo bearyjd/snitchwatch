@@ -101,3 +101,6 @@ pub(super) const ROLE_RETRIED_COUNT: i32 = 41;
 /// verdict present; `[]` on connection rows.
 pub(super) const ROLE_GROUP_LAST_HOUR: i32 = 42;
 pub(super) const ROLE_GROUP_TODAY: i32 = 43;
+/// The program a domain or host header answers for, as its program header
+/// names it (" ?" included when unverified); "" on every other entry.
+pub(super) const ROLE_GROUP_PROGRAM: i32 = 44;

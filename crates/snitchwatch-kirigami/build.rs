@@ -31,6 +31,7 @@ fn main() {
                 "qml/ConnectionRow.qml",
                 "qml/FitGrid.qml",
                 "qml/RowAnswers.qml",
+                "qml/HeaderTitle.qml",
                 "qml/PendingAgeTicker.qml",
                 "qml/ShownTicker.qml",
                 "qml/ConnectionActions.qml",

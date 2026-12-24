@@ -41,6 +41,8 @@ pub const CONNECTIONS_PAGE: &str = concat!(
     "\n",
     include_str!("../../qml/RowAnswers.qml"),
     "\n",
+    include_str!("../../qml/HeaderTitle.qml"),
+    "\n",
     include_str!("../../qml/VerdictButton.qml"),
     "\n",
     include_str!("../../qml/ConnectionsHeader.qml"),
@@ -215,6 +217,7 @@ pub const ALL_QML: &[(&str, &str)] = &[
     ),
     ("FitGrid.qml", include_str!("../../qml/FitGrid.qml")),
     ("RowAnswers.qml", include_str!("../../qml/RowAnswers.qml")),
+    ("HeaderTitle.qml", include_str!("../../qml/HeaderTitle.qml")),
     (
         "ConnectionsHeader.qml",
         include_str!("../../qml/ConnectionsHeader.qml"),

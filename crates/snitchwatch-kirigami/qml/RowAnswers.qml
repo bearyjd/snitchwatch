@@ -11,11 +11,13 @@ FitGrid {
     // Room for a program, a host and its end: some 34 characters and the
     // row's indent, glyph, icon and verdict.
     readonly property real textRoom: metrics.averageCharacterWidth * 34 + Kirigami.Units.gridUnit * 7
+    // What the row's own text wants beside the answers.
+    property real room: answers.textRoom
     // Neither before the row has its width.
     readonly property bool tight: answers.owner.width > 0 && answers.owner.width < answers.textRoom
     readonly property bool stacked: answers.owner.width > 0 && answers.oneLine > 0
         && answers.owner.width - answers.oneLine
-        < answers.owner.depth * Kirigami.Units.gridUnit + answers.textRoom
+        < answers.owner.depth * Kirigami.Units.gridUnit + answers.room
     readonly property real below: answers.owner.verdictCountsItem.height + Kirigami.Units.smallSpacing
     // What the text beside or above gives up.
     readonly property real claimRight: answers.stacked || answers.oneLine === 0 ? 0 : answers.width + answers.edge

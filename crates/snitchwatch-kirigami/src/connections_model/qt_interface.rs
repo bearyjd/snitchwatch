@@ -36,6 +36,15 @@ impl qobject::ConnectionsModel {
             let Some(entry) = self.grouped_projection.get(index.row() as usize) else {
                 return QVariant::default();
             };
+            if role == ROLE_GROUP_PROGRAM {
+                let key = match entry {
+                    VisibleEntry::DomainHeader { process_key, .. }
+                    | VisibleEntry::HostHeader { process_key, .. } => process_key,
+                    _ => return QVariant::from(&QString::from("")),
+                };
+                let raw = self.grouping.process_label(key);
+                return QVariant::from(&program_label::group_program(key, raw));
+            }
             return grouped_entry_data(entry, role, &self.store);
         }
         let Some(row) = self.store.visible_row(index.row() as usize) else {
@@ -55,7 +64,7 @@ impl qobject::ConnectionsModel {
             ROLE_DEPTH => QVariant::from(&0i32),
             ROLE_IS_GROUP_HEADER => QVariant::from(&false),
             ROLE_EXPANDED => QVariant::from(&false),
-            ROLE_GROUP_KEY | ROLE_GROUP_PARENT_KEY | ROLE_GROUP_LABEL => {
+            ROLE_GROUP_KEY | ROLE_GROUP_PARENT_KEY | ROLE_GROUP_LABEL | ROLE_GROUP_PROGRAM => {
                 QVariant::from(&QString::from(""))
             }
             ROLE_GROUP_TOTAL
@@ -108,6 +117,7 @@ impl qobject::ConnectionsModel {
         roles.insert(ROLE_GROUP_BLOCKLISTED, QByteArray::from("groupBlocklisted"));
         roles.insert(ROLE_GROUP_LAST_HOUR, QByteArray::from("groupLastHour"));
         roles.insert(ROLE_GROUP_TODAY, QByteArray::from("groupToday"));
+        roles.insert(ROLE_GROUP_PROGRAM, QByteArray::from("groupProgram"));
         roles.insert(ROLE_MATCHED_RULE, QByteArray::from("matchedRule"));
         roles.insert(
             ROLE_MATCHED_RULE_DISPLAY,

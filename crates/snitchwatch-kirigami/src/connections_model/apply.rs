@@ -602,6 +602,7 @@ impl qobject::ConnectionsModel {
         roles.append(ROLE_PROGRAM_LABEL_UNVERIFIED);
         roles.append(ROLE_PROGRAM_PATH_TAIL);
         roles.append(ROLE_PROGRAM_PATH_FULL);
+        roles.append(ROLE_GROUP_PROGRAM);
         self.as_mut().data_changed(&tl, &br, &roles);
     }
 

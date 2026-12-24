@@ -78,6 +78,14 @@ fn answer(name: &ProgramName, path: &str, role: i32) -> QVariant {
     }
 }
 
+/// A domain or host header's program, from its program's group key and raw name.
+pub(super) fn group_program(key: &str, raw: &str) -> QString {
+    let key = key.trim_start();
+    let name = program_label_for(key.starts_with('/').then_some(key), raw);
+    let marker = if name.needs_marker() { " ?" } else { "" };
+    QString::from(&format!("{}{marker}", name.label))
+}
+
 /// Program label roles of a connection row.
 pub(super) fn role_for_row(row: &ConnectionRow, role: i32) -> QVariant {
     let path = process_path_text(row);
@@ -105,6 +113,18 @@ mod tests {
     }
     fn flag(v: QVariant) -> bool {
         v.value::<bool>().unwrap()
+    }
+
+    #[test]
+    fn a_sub_header_names_its_program_as_the_program_header_does() {
+        let header = |key, raw| text(role_for_program_header(key, raw, ROLE_PROGRAM_LABEL));
+        assert_eq!(
+            group_program(VERSIONED, "2.1.308").to_string(),
+            "claude 2.1.308 ?"
+        );
+        let system = group_program("/usr/bin/curl", "curl").to_string();
+        assert_eq!(system, header("/usr/bin/curl", "curl"));
+        assert_eq!(system, "curl");
     }
 
     #[test]

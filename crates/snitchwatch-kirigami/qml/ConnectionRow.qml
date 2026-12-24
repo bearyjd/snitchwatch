@@ -37,6 +37,7 @@ Item {
     required property string groupLabel
     required property int groupTotal
     required property int groupPending
+    required property string groupProgram // domain and host headers only
     required property int groupAllowed
     required property int groupDenied
     required property int groupBlocklisted
@@ -262,31 +263,20 @@ Item {
             Layout.alignment: Qt.AlignVCenter
         }
 
-        ProgramLabel {
+        HeaderTitle {
+            id: title
             visible: row.isGroupHeader
             Layout.fillWidth: true
             src: row
-            bold: row.groupLevel < 2
-            elide: row.groupLevel > 0 ? Text.ElideMiddle : Text.ElideRight
-            labelColor: row.groupPending > 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+            packed: answers.stacked
         }
     }
 
     RowAnswers {
         id: answers
         owner: row
-        Controls.Label {
-            visible: row.isGroupHeader
-            text: row.actions.totalText(row)
-            color: Kirigami.Theme.disabledTextColor
-            Layout.alignment: Qt.AlignVCenter
-        }
-
-        GroupPendingBadge {
-            visible: row.isGroupHeader && row.groupPending > 0
-            count: row.groupPending
-        }
-
+        // A header's title stays whole beside its buttons, else they go under it.
+        room: row.isGroupHeader ? title.oneLine + Kirigami.Units.gridUnit * 3 : answers.textRoom
         // Batch pending decisions at every tree level. The subtree includes
         // collapsed and filtered descendants, always within this program.
         FitGrid {
@@ -298,6 +288,7 @@ Item {
                 answers: row
                 choice: "allow"
                 batch: true
+                Accessible.name: row.groupLevel > 0 ? text + " for " + row.groupProgram + " to " + row.programLabel : text
                 Keys.onBacktabPressed: row.ListView.view.focusCurrent()
                 enabled: !row.submitted
                 text: "Allow all (" + row.groupPending + ")"
@@ -309,6 +300,7 @@ Item {
                 answers: row
                 choice: "deny"
                 batch: true
+                Accessible.name: row.groupLevel > 0 ? text + " for " + row.groupProgram + " to " + row.programLabel : text
                 enabled: !row.submitted
                 text: "Deny all (" + row.groupPending + ")"
                 icon.name: "edit-delete-remove"
