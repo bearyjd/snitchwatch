@@ -31,7 +31,7 @@ fn producer_output_matches_the_shared_fixture() {
             detail: "enabled".into(),
         }],
         skipped: vec![SkippedCheck {
-            check: "rootkit",
+            check: "rootkit_signature",
             reason: "chkrootkit not installed".into(),
         }],
     };

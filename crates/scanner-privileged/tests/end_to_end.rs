@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use scanner_privileged::checks::base_tree::CommitEntry;
 use scanner_privileged::error::{Result, ScanError};
-use scanner_privileged::facts::SystemFacts;
+use scanner_privileged::facts::{ModuleOwner, SystemFacts};
 use scanner_privileged::{run_privileged_scan, ScanStore};
 
 #[derive(Default)]
@@ -50,8 +50,13 @@ impl SystemFacts for FakeFacts {
     fn base_tree_modules(&self) -> Result<Vec<String>> {
         Ok(self.base_tree.iter().cloned().collect())
     }
-    fn module_layered_package(&self, module: &str) -> Result<Option<String>> {
-        Ok(self.layered.get(module).cloned())
+    fn module_layered_package(&self, module: &str) -> Result<ModuleOwner> {
+        Ok(self
+            .layered
+            .get(module)
+            .map_or(ModuleOwner::Unowned, |pkg| {
+                ModuleOwner::Package(pkg.clone())
+            }))
     }
     fn module_signed(&self, module: &str) -> Result<bool> {
         Ok(self.signed.contains(module))

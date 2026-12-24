@@ -55,7 +55,8 @@ the watchdog still kills the group; the broker reports a generic failure because
 the termination cause is unknown. Unmarked SIGKILL, including possible OOM kills,
 is never assumed to be a timeout.
 
-Exit status: 0 clean, 1 the scan could not run, 2 new anomalies. 3 means the
+Exit status: 0 no new anomalies (a check may have been skipped, or an older
+finding may still be open; see the report), 1 the scan could not run, 2 new anomalies. 3 means the
 exit sweep of the scanner's descendants was incomplete (one may have survived);
 it takes precedence over 0, 1 and 2, and comes with a best-effort
 `SNITCHWATCH_SCANNER_EXIT_SWEEP_INCOMPLETE` marker on a stderr pipe. A hard

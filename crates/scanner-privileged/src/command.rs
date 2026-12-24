@@ -61,6 +61,11 @@ fn watchdog_state() -> MutexGuard<'static, WatchdogState> {
 /// execs (an atomic load is async-signal-safe), so a capture that resumes
 /// after the watchdog gave up waiting for it cannot start a primitive.
 static EXPIRING: AtomicBool = AtomicBool::new(false);
+/// Whether the watchdog has begun to expire the scanner. A primitive it kills
+/// fails like any other, so whoever records results has to ask.
+pub fn watchdog_expired() -> bool {
+    EXPIRING.load(Ordering::SeqCst)
+}
 /// How long the watchdog waits for the lock before it moves on to the
 /// scanner's own group (the lock is only ever held briefly).
 const WATCHDOG_LOCK_WAIT: Duration = Duration::from_millis(100);
@@ -603,6 +608,9 @@ enum Allow {
     /// `ostree ls -d -C <commit> <path>`: exit 1, empty stdout and exactly one
     /// of the pinned "path is not in the commit" stderr lines for this path.
     OstreeAbsent(String),
+    /// `modinfo -n <module>`: exit 1, empty stdout and kmod's one "not found"
+    /// line naming this module (kmod does not translate it).
+    ModuleAbsent(String),
 }
 
 fn allowance(program: &str, args: &[&str]) -> Allow {
@@ -619,6 +627,7 @@ fn allowance(program: &str, args: &[&str]) -> Allow {
         {
             Allow::OstreeAbsent((*path).to_string())
         }
+        ("modinfo", ["-n", module]) => Allow::ModuleAbsent((*module).to_string()),
         _ => Allow::Strict,
     }
 }
@@ -858,6 +867,10 @@ fn exit_allowed(allow: &Allow, exited: bool, code: i32, out: &[u8], err: &[u8]) 
         Allow::OstreeAbsent(path) => {
             exited && code == 1 && out.is_empty() && ostree_absent_stderr(path, err)
         }
+        Allow::ModuleAbsent(module) => {
+            let expected = format!("modinfo: ERROR: Module {module} not found.\n");
+            exited && code == 1 && out.is_empty() && err == expected.as_bytes()
+        }
         Allow::Strict => false,
     }
 }
@@ -881,6 +894,7 @@ mod tests {
     use crate::containment::test_fixtures::scanner_fixture::ScannerFixture;
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     mod exit_tests;
+    mod modinfo_exit_tests;
     mod ostree_exit_tests;
     mod verify_exit_tests;
     fn fixture(script: &str) -> io::Result<String> {

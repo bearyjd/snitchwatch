@@ -11,9 +11,14 @@
 //!   3. Neither → anomalous. Severity is informed by signature status: an
 //!      unsigned module outside both tiers is exactly the signal a
 //!      rootkit-installed module would produce.
+//!
+//! A loaded module with no module file on disk is anomalous too. A lookup that
+//! fails leaves that module unchecked; the others are still audited.
+
+use std::time::{Duration, Instant};
 
 use crate::error::Result;
-use crate::facts::SystemFacts;
+use crate::facts::{ModuleOwner, SystemFacts};
 use crate::model::{CheckType, Finding};
 
 /// Module provenance, mirroring the baseline spec's file-provenance tiers.
@@ -21,7 +26,11 @@ use crate::model::{CheckType, Finding};
 pub enum Provenance {
     BaseTree,
     LayeredPackage(String),
-    Anomalous { signed: bool },
+    /// Owned by no package.
+    Anomalous {
+        signed: Option<bool>,
+    },
+    NoFile,
 }
 
 /// Parse the module names (first whitespace-delimited column) from
@@ -47,45 +56,71 @@ pub fn classify_module(
     if base_tree.contains(module) {
         return Ok(Provenance::BaseTree);
     }
-    if let Some(pkg) = facts.module_layered_package(module)? {
-        return Ok(Provenance::LayeredPackage(pkg));
+    match facts.module_layered_package(module)? {
+        ModuleOwner::Package(pkg) => return Ok(Provenance::LayeredPackage(pkg)),
+        ModuleOwner::NoFile => return Ok(Provenance::NoFile),
+        ModuleOwner::Unowned => {}
     }
     // Tier 3: anomalous. Signature presence informs severity/detail.
-    // A signature-check failure is treated as "unsigned" (conservative:
-    // we could not prove it signed) rather than aborting the whole audit.
-    let signed = facts.module_signed(module).unwrap_or(false);
+    // A failed signature check leaves the finding, with the signature unknown.
+    let signed = facts.module_signed(module).ok();
     Ok(Provenance::Anomalous { signed })
+}
+
+/// Time the whole audit may spend before the remaining modules are left
+/// unchecked, so that hanging lookups cannot use up the scan watchdog. The sum
+/// is asserted next to `file_drift::FILE_DRIFT_BUDGET`.
+pub const MODULE_AUDIT_BUDGET: Duration = Duration::from_secs(8);
+
+/// What the audit found, and which modules it could not check and why.
+#[derive(Debug, Default)]
+pub struct ModuleAudit {
+    pub findings: Vec<Finding>,
+    pub unchecked: Vec<(String, String)>,
 }
 
 /// Audit all loaded modules, returning one finding per anomalous module.
 /// Base-tree and layered-package modules produce no finding (expected).
-pub fn audit_modules(facts: &dyn SystemFacts) -> Result<Vec<Finding>> {
+pub fn audit_modules(facts: &dyn SystemFacts) -> Result<ModuleAudit> {
+    audit_modules_within(facts, MODULE_AUDIT_BUDGET)
+}
+
+fn audit_modules_within(facts: &dyn SystemFacts, budget: Duration) -> Result<ModuleAudit> {
     let proc_modules = facts.proc_modules()?;
     let base_tree: std::collections::HashSet<String> =
         facts.base_tree_modules()?.into_iter().collect();
 
-    let mut findings = Vec::new();
+    let mut audit = ModuleAudit::default();
+    let started = Instant::now();
     for module in parse_loaded_modules(&proc_modules) {
-        match classify_module(&module, &base_tree, facts)? {
-            Provenance::BaseTree | Provenance::LayeredPackage(_) => {}
-            Provenance::Anomalous { signed } => {
-                let sig_note = if signed {
-                    "signed"
-                } else {
-                    "unsigned (modinfo sig_key empty)"
-                };
-                findings.push(Finding::anomalous(
-                    CheckType::ModuleAnomaly,
-                    format!("module:{module}"),
-                    format!(
-                        "loaded module '{module}' not found in base tree \
-                         /usr/lib/modules nor any layered package; {sig_note}"
-                    ),
-                ));
+        let provenance = if !base_tree.contains(&module) && started.elapsed() >= budget {
+            Err("module audit time budget exceeded".to_string())
+        } else {
+            classify_module(&module, &base_tree, facts).map_err(|e| e.to_string())
+        };
+        let why = match provenance {
+            Err(reason) => {
+                audit.unchecked.push((module, reason));
+                continue;
             }
-        }
+            Ok(Provenance::BaseTree | Provenance::LayeredPackage(_)) => continue,
+            Ok(Provenance::NoFile) => "there is no module file on disk for it".to_string(),
+            Ok(Provenance::Anomalous { signed }) => {
+                let sig_note = match signed {
+                    Some(true) => "signed",
+                    Some(false) => "unsigned (modinfo sig_key empty)",
+                    None => "its signature could not be checked",
+                };
+                format!("its module file is owned by no package; {sig_note}")
+            }
+        };
+        audit.findings.push(Finding::anomalous(
+            CheckType::ModuleAnomaly,
+            format!("module:{module}"),
+            format!("loaded module '{module}' not found in base tree /usr/lib/modules; {why}"),
+        ));
     }
-    Ok(findings)
+    Ok(audit)
 }
 
 #[cfg(test)]
@@ -128,7 +163,9 @@ nvidia 62640128 456 - Live 0xffffffffc0400000 (POE)
         let base = std::collections::HashSet::new();
         assert_eq!(
             classify_module("xyz_hidden", &base, &facts).unwrap(),
-            Provenance::Anomalous { signed: false }
+            Provenance::Anomalous {
+                signed: Some(false)
+            }
         );
     }
 
@@ -140,10 +177,21 @@ nvidia 62640128 456 - Live 0xffffffffc0400000 (POE)
             )
             .with_base_tree_modules(["xfs"])
             .with_layered_module("nvidia", "akmod-nvidia");
-        let findings = audit_modules(&facts).unwrap();
+        let findings = audit_modules(&facts).unwrap().findings;
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].path, "module:xyz_hidden");
         assert!(findings[0].detail.contains("unsigned"));
+    }
+
+    #[test]
+    fn a_failed_signature_check_is_not_reported_as_unsigned() {
+        let facts = SyntheticFacts::new()
+            .with_proc_modules("weird 1 0 - Live 0x0\n")
+            .with_failure("signature:weird");
+        let findings = audit_modules(&facts).unwrap().findings;
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].detail.ends_with("could not be checked"));
+        assert!(!findings[0].detail.contains("unsigned"));
     }
 
     #[test]
@@ -151,9 +199,38 @@ nvidia 62640128 456 - Live 0xffffffffc0400000 (POE)
         let facts = SyntheticFacts::new()
             .with_proc_modules("weird 1 0 - Live 0x0\n")
             .with_signed_module("weird");
-        let findings = audit_modules(&facts).unwrap();
+        let findings = audit_modules(&facts).unwrap().findings;
         assert_eq!(findings.len(), 1);
         assert!(findings[0].detail.contains("signed"));
         assert!(!findings[0].detail.contains("unsigned"));
+    }
+
+    #[test]
+    fn findings_say_whether_there_is_no_file_or_no_owner() {
+        let facts = SyntheticFacts::new()
+            .with_proc_modules("ghost 1 0 - Live 0x0\nloose 1 0 - Live 0x0\n")
+            .with_module_without_file("ghost");
+        let store = crate::store::ScanStore::open_in_memory().unwrap();
+        let report = crate::scan::run_privileged_scan(&facts, &store).unwrap();
+        let detail = |path: &str| {
+            let found = report.reconciled.new.iter().find(|f| f.path == path);
+            found.unwrap().detail.clone()
+        };
+        let ghost = detail("module:ghost");
+        assert!(ghost.contains("no module file"), "{ghost}");
+        assert!(!ghost.contains("sig_key"), "{ghost}");
+        let loose = detail("module:loose");
+        assert!(loose.contains("owned by no package"), "{loose}");
+    }
+
+    #[test]
+    fn modules_past_the_time_budget_are_unchecked_not_clean() {
+        let facts = SyntheticFacts::new()
+            .with_proc_modules("xfs 1\nrk 1\n")
+            .with_base_tree_modules(["xfs"]);
+        let audit = audit_modules_within(&facts, Duration::ZERO).unwrap();
+        assert!(audit.findings.is_empty());
+        assert_eq!(audit.unchecked.len(), 1);
+        assert_eq!(audit.unchecked[0].0, "rk");
     }
 }

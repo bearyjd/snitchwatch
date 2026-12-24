@@ -5,9 +5,10 @@
 //! Secure Boot/lockdown → chkrootkit (slowest, last, so a cancelled
 //! long-running scan still records the cheaper checks' results).
 //!
-//! A sub-check whose required primitive is unavailable is recorded as a
-//! `SkippedCheck` and the scan continues — a degraded scan is visibly
-//! degraded, never silently "all clear".
+//! A sub-check that is unavailable or fails is recorded as a `SkippedCheck`
+//! and the scan continues — a degraded scan is visibly degraded, never
+//! silently "all clear". Only a store failure or the whole-scan watchdog ends
+//! it without a report.
 
 use scanner_core::deployment::{parse_status_json, DeploymentState};
 
@@ -72,6 +73,9 @@ pub fn run_privileged_scan(facts: &dyn SystemFacts, store: &ScanStore) -> Result
     // Checks that ran to completion; only these may resolve prior findings.
     let mut completed: Vec<CheckType> = Vec::new();
 
+    // Secure Boot / lockdown values, stored together with the findings.
+    let mut snapshots: Vec<(&'static str, String)> = Vec::new();
+
     // 1. File-integrity/drift check (rpm -Va, classified per baseline spec §1).
     //    A failed primitive is a visible skip, never an abort: the cheaper
     //    checks below must still run (privileged spec §3).
@@ -89,34 +93,43 @@ pub fn run_privileged_scan(facts: &dyn SystemFacts, store: &ScanStore) -> Result
             anomalies.append(&mut f);
             completed.push(CheckType::KargsDrift);
         }
-        Err(ScanError::PrimitiveUnavailable(reason)) => skipped.push(SkippedCheck {
-            check: "kargs_drift",
-            reason,
-        }),
-        Err(e) => return Err(e),
+        Err(e) => skipped.push(failed("kargs_drift", e)),
     }
 
-    // 3. Loaded-module audit (cheap).
+    // 3. Loaded-module audit (cheap). It completes, and so may resolve earlier
+    //    findings, only if every module was checked.
     match modules::audit_modules(facts) {
-        Ok(mut f) => {
-            anomalies.append(&mut f);
-            completed.push(CheckType::ModuleAnomaly);
+        Ok(audit) => {
+            anomalies.extend(audit.findings);
+            if audit.unchecked.is_empty() {
+                completed.push(CheckType::ModuleAnomaly);
+            } else {
+                let names: Vec<String> = audit
+                    .unchecked
+                    .iter()
+                    .map(|(name, why)| file_drift::escape_untrusted(&format!("{name} ({why})")))
+                    .collect();
+                skipped.push(SkippedCheck {
+                    check: "module_anomaly_incomplete",
+                    reason: format!(
+                        "could not check loaded modules: {}; prior module findings kept open",
+                        names.join(", ")
+                    ),
+                });
+            }
         }
-        Err(ScanError::PrimitiveUnavailable(reason)) => skipped.push(SkippedCheck {
-            check: "module_anomaly",
-            reason,
-        }),
-        Err(e) => return Err(e),
+        Err(e) => skipped.push(failed("module_anomaly", e)),
     }
 
-    // 4. Secure Boot / lockdown state (cheap). Transition detection reads and
-    //    updates the state_snapshots table.
+    // 4. Secure Boot / lockdown state (cheap). Transition detection reads the
+    //    state_snapshots table.
     if run_state_checks(
         facts,
         store,
         &mut anomalies,
         &mut informational,
         &mut skipped,
+        &mut snapshots,
     )? {
         completed.push(CheckType::LockdownState);
     }
@@ -131,15 +144,20 @@ pub fn run_privileged_scan(facts: &dyn SystemFacts, store: &ScanStore) -> Result
             check: "rootkit_signature",
             reason,
         }),
-        Err(ScanError::PrimitiveUnavailable(reason)) => skipped.push(SkippedCheck {
-            check: "rootkit_signature",
-            reason,
-        }),
-        Err(e) => return Err(e),
+        Err(e) => skipped.push(failed("rootkit_signature_failed", e)),
     }
 
-    let reconciled = store.reconcile(scan_id, &anomalies, &completed)?;
-    store.finish_scan(scan_id)?;
+    // Any failure above may be the watchdog's kill: record and report nothing.
+    if facts.watchdog_expired() {
+        return Err(ScanError::Io {
+            path: "scan watchdog".to_string(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                crate::command::WatchdogExpired,
+            ),
+        });
+    }
+    let reconciled = store.record_scan(scan_id, &anomalies, &completed, &snapshots)?;
 
     Ok(ScanReport {
         scan_id,
@@ -147,6 +165,15 @@ pub fn run_privileged_scan(facts: &dyn SystemFacts, store: &ScanStore) -> Result
         informational,
         skipped,
     })
+}
+
+/// The skip note of a check that could not run or did not finish.
+fn failed(check: &'static str, error: ScanError) -> SkippedCheck {
+    let reason = match error {
+        ScanError::PrimitiveUnavailable(reason) => reason,
+        other => other.to_string(),
+    };
+    SkippedCheck { check, reason }
 }
 
 /// Constant coverage note: files under `/usr` that no package owns are not
@@ -178,14 +205,7 @@ fn run_file_drift_step(
     {
         Ok(outcome) => outcome,
         Err(error) => {
-            let reason = match error {
-                ScanError::PrimitiveUnavailable(reason) => reason,
-                other => other.to_string(),
-            };
-            skipped.push(SkippedCheck {
-                check: "file_drift",
-                reason,
-            });
+            skipped.push(failed("file_drift", error));
             return;
         }
     };
@@ -228,8 +248,8 @@ fn run_kargs(facts: &dyn SystemFacts) -> Result<Vec<Finding>> {
 
 /// Secure Boot + lockdown transition checks. Anomalous transitions go to
 /// `anomalies`; the current-state informational findings go to
-/// `informational`. Each dimension is independent: an unavailable primitive
-/// for one (e.g. `mokutil` absent) skips only that dimension. Returns whether
+/// `informational`; the values to remember go to `snapshots`. Each dimension
+/// is independent: a failed read skips only that dimension. Returns whether
 /// both dimensions ran, i.e. whether `LockdownState` findings may resolve.
 fn run_state_checks(
     facts: &dyn SystemFacts,
@@ -237,6 +257,7 @@ fn run_state_checks(
     anomalies: &mut Vec<Finding>,
     informational: &mut Vec<Finding>,
     skipped: &mut Vec<SkippedCheck>,
+    snapshots: &mut Vec<(&'static str, String)>,
 ) -> Result<bool> {
     let mut ran = 0;
     // Secure Boot.
@@ -244,15 +265,11 @@ fn run_state_checks(
         Ok(enabled) => {
             let prior = store.get_state_snapshot(lockdown::SNAP_SECURE_BOOT)?;
             let eval = lockdown::eval_secure_boot(prior.as_deref(), enabled);
-            store.set_state_snapshot(eval.snapshot_key, &eval.new_value)?;
+            snapshots.push((eval.snapshot_key, eval.new_value));
             route(eval.finding, anomalies, informational);
             ran += 1;
         }
-        Err(ScanError::PrimitiveUnavailable(reason)) => skipped.push(SkippedCheck {
-            check: "secure_boot",
-            reason,
-        }),
-        Err(e) => return Err(e),
+        Err(e) => skipped.push(failed("secure_boot", e)),
     }
 
     // Kernel lockdown.
@@ -260,15 +277,11 @@ fn run_state_checks(
         Ok(state) => {
             let prior = store.get_state_snapshot(lockdown::SNAP_LOCKDOWN)?;
             let eval = lockdown::eval_lockdown(prior.as_deref(), &state);
-            store.set_state_snapshot(eval.snapshot_key, &eval.new_value)?;
+            snapshots.push((eval.snapshot_key, eval.new_value));
             route(eval.finding, anomalies, informational);
             ran += 1;
         }
-        Err(ScanError::PrimitiveUnavailable(reason)) => skipped.push(SkippedCheck {
-            check: "lockdown",
-            reason,
-        }),
-        Err(e) => return Err(e),
+        Err(e) => skipped.push(failed("lockdown", e)),
     }
 
     Ok(ran == 2)
@@ -285,6 +298,7 @@ fn route(finding: Finding, anomalies: &mut Vec<Finding>, informational: &mut Vec
 mod tests {
     use super::*;
     use crate::facts::testing::SyntheticFacts;
+    use crate::store::NOT_RECHECKED;
 
     fn base_facts() -> SyntheticFacts {
         SyntheticFacts::new()
@@ -396,5 +410,143 @@ mod tests {
         let r2 = run_privileged_scan(&drift_facts("error: odd\n"), &store).unwrap();
         assert!(r2.skipped.iter().any(|s| s.check == "file_drift_unparsed"));
         assert!(r2.reconciled.resolved.is_empty(), "{:?}", r2.reconciled);
+    }
+
+    /// Facts under which every check but file_drift reports one anomaly.
+    fn noisy_facts() -> SyntheticFacts {
+        base_facts()
+            .with_committed_kargs("")
+            .with_proc_modules("rk 1 0 - Live 0x0\n")
+            .with_chkrootkit("/usr/sbin/chkrootkit", "Checking 'lkm'... INFECTED\n")
+    }
+
+    #[test]
+    fn a_failed_check_is_a_skip_and_resolves_nothing() {
+        for (failure, skip, finding) in [
+            ("committed_kargs", "kargs_drift", "kargs:quiet"),
+            ("proc_modules", "module_anomaly", "module:rk"),
+            ("secure_boot", "secure_boot", "lockdown:secureboot"),
+            ("lockdown", "lockdown", "lockdown:secureboot"),
+            (
+                "chkrootkit",
+                "rootkit_signature_failed",
+                "rootkit:chkrootkit:lkm",
+            ),
+        ] {
+            let store = ScanStore::open_in_memory().unwrap();
+            run_privileged_scan(&noisy_facts(), &store).unwrap();
+            // Secure Boot turns off, so there is a lockdown finding to keep.
+            run_privileged_scan(&noisy_facts().with_secure_boot(false), &store).unwrap();
+            let facts = noisy_facts().with_secure_boot(false).with_failure(failure);
+            let report = run_privileged_scan(&facts, &store)
+                .unwrap_or_else(|e| panic!("{failure} aborted the scan: {e}"));
+            let skipped = report.skipped.iter().find(|s| s.check == skip);
+            assert!(
+                skipped.is_some_and(|s| s.reason.contains("synthetic failure")),
+                "{failure}: {:?}",
+                report.skipped
+            );
+            let resolved = &report.reconciled.resolved;
+            assert!(
+                !resolved.iter().any(|f| f.path == finding),
+                "{failure}: {resolved:?}"
+            );
+            // Nor may it leave the report: that reads as "nothing left".
+            let open = &report.reconciled.still_outstanding;
+            assert!(
+                open.iter()
+                    .any(|f| f.path == finding && f.detail.ends_with(NOT_RECHECKED)),
+                "{failure}: {open:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_module_that_cannot_be_checked_does_not_stop_or_resolve_the_audit() {
+        let modules = |list: &str| base_facts().with_proc_modules(list);
+        let store = ScanStore::open_in_memory().unwrap();
+        run_privileged_scan(&modules("a 1\nb 1\n"), &store).unwrap();
+
+        let facts = modules("a 1\nc 1\n").with_failure("module:a");
+        let report = run_privileged_scan(&facts, &store).unwrap();
+        let new: Vec<_> = report.reconciled.new.iter().map(|f| &f.path).collect();
+        assert_eq!(new, ["module:c"]);
+        assert!(report.reconciled.resolved.is_empty(), "b stays open");
+        let open: Vec<_> = report.reconciled.still_outstanding.iter().collect();
+        assert_eq!(open.len(), 2, "{open:?}");
+        assert!(open.iter().all(|f| f.detail.ends_with(NOT_RECHECKED)));
+        assert_eq!((&*open[0].path, &*open[1].path), ("module:a", "module:b"));
+        let skip = report
+            .skipped
+            .iter()
+            .find(|s| s.check == "module_anomaly_incomplete");
+        assert!(
+            skip.is_some_and(|s| s.reason.contains("a (")),
+            "{:?}",
+            report.skipped
+        );
+
+        let report = run_privileged_scan(&modules("c 1\n"), &store).unwrap();
+        assert_eq!(report.reconciled.resolved.len(), 2);
+    }
+
+    #[test]
+    fn a_store_failure_aborts_and_keeps_the_secure_boot_transition() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("scans.db");
+        let store = ScanStore::open(&db).unwrap();
+        run_privileged_scan(&base_facts(), &store).unwrap();
+
+        let other = rusqlite::Connection::open(&db).unwrap();
+        other
+            .execute_batch(
+                "CREATE TRIGGER boom BEFORE INSERT ON findings \
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        let weaker = base_facts().with_secure_boot(false);
+        let error = run_privileged_scan(&weaker, &store).unwrap_err();
+        assert!(matches!(error, ScanError::Sqlite(_)), "{error}");
+
+        other.execute_batch("DROP TRIGGER boom").unwrap();
+        let report = run_privileged_scan(&weaker, &store).unwrap();
+        assert!(
+            report
+                .reconciled
+                .new
+                .iter()
+                .any(|f| f.path == "lockdown:secureboot"),
+            "the transition was lost: {:?}",
+            report.reconciled
+        );
+    }
+
+    #[test]
+    fn an_expired_watchdog_never_yields_or_records_a_report() {
+        // With and without a check failing: a primitive the watchdog killed
+        // can look like any failure, or be absorbed by the check that ran it.
+        for facts in [
+            noisy_facts().with_watchdog_expired(),
+            noisy_facts()
+                .with_failure("chkrootkit")
+                .with_watchdog_expired(),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("scans.db");
+            let store = ScanStore::open(&db).unwrap();
+            let result = run_privileged_scan(&facts, &store);
+            assert!(result.is_err(), "reported success: {result:?}");
+            let count: i64 = rusqlite::Connection::open(&db)
+                .unwrap()
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM findings) \
+                     + (SELECT COUNT(*) FROM state_snapshots) \
+                     + (SELECT COUNT(*) FROM scan_runs WHERE finished_at IS NOT NULL)",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "an expired scan recorded results");
+        }
     }
 }

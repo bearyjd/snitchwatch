@@ -21,11 +21,15 @@ const REPORT: &str = r#"{
   "resolved": [],
   "scan_id": 5,
   "skipped": [
-    {"check": "file_drift", "reason": "delegated to shared baseline cache (baseline.db); lands when Phase 5 merges"},
+    {"check": "file_drift_unowned", "reason": "unowned files under /usr are not enumerated"},
     {"check": "rootkit_signature", "reason": "chkrootkit not installed on this host"}
   ],
   "still_outstanding": []
 }"#;
+
+/// Nothing found, but one check did not finish: never drawn as a clean result.
+const INCOMPLETE: &str = r#"{"scan_id":8,"new":[],"still_outstanding":[],"resolved":[],
+    "informational":[],"skipped":[{"check":"module_anomaly_incomplete","reason":"r"}]}"#;
 
 struct Scenario {
     report: &'static str,
@@ -55,6 +59,11 @@ fn scenarios() -> Vec<Scenario> {
                 detail: "x".into(),
             }),
             finding_count: 0,
+        },
+        Scenario {
+            report: INCOMPLETE,
+            result: Ok(INCOMPLETE.into()),
+            finding_count: 1,
         },
     ]
 }
@@ -120,6 +129,7 @@ fn probe(scenarios: &[Scenario]) -> Vec<String> {
 const QML: &str = r#"
 import QtQuick
 import QtQuick.Window
+import org.kde.kirigami as Kirigami
 import com.snitchwatch.shell
 
 Window {
@@ -166,7 +176,9 @@ Window {
         const page = pages[idx];
         const s = summaryItem(page), h = headingItems(page);
         const above = s && h.length > 0 && s.mapToItem(null, 0, 0).y < h[0].mapToItem(null, 0, 0).y;
-        return "summary=" + JSON.stringify(s ? s.text : null) + " above=" + above
+        const looks = [[Kirigami.MessageType.Positive, "positive"], [Kirigami.MessageType.Warning, "warning"],
+                       [Kirigami.MessageType.Error, "error"]].find(l => s && l[0] === s.type);
+        return "look=" + (looks ? looks[1] : "none") + " summary=" + JSON.stringify(s ? s.text : null) + " above=" + above
             + " findings=" + JSON.stringify(texts(page)) + " headings=" + JSON.stringify(h.map(i => i.text));
     }
 
@@ -227,6 +239,13 @@ fn every_scan_outcome_is_stated_above_the_sections() {
             .find(|l| l.contains(&format!("idx={idx} ")))
             .unwrap()
     };
+    for (idx, look) in ["positive", "warning", "error", "warning"]
+        .iter()
+        .enumerate()
+    {
+        let line = find(idx);
+        assert!(line.contains(&format!("look={look} ")), "{line}");
+    }
     let summary = |idx: usize| summarize(&all[idx].result, "09:05").1;
 
     // Clean report: the explicit all-zero line, plus the real report still drawn.

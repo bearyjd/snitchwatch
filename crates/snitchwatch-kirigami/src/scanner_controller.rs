@@ -38,7 +38,7 @@ pub mod qobject {
         /// One line stating the outcome of the last scan attempt (clean,
         /// findings or failure); empty before the first attempt.
         #[qproperty(QString, summary_text, cxx_name = "summaryText")]
-        /// "clean", "findings" or "error"; empty before the first attempt.
+        /// "clean", "findings", "incomplete" or "error"; empty before the first attempt.
         #[qproperty(QString, summary_kind, cxx_name = "summaryKind")]
         type ScannerController = super::ScannerControllerRust;
 
