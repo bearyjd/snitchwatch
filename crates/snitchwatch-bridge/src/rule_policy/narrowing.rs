@@ -129,8 +129,21 @@ fn compiled(leaf: &Operator) -> Option<regex::Regex> {
 /// Lowercase destinations nobody writes a rule for, and the empty host of a
 /// connection by address. A pattern that matches one was not written for
 /// particular destinations.
-const UNRELATED_HOSTS: &[&str] = &["", "zz9-canary.invalid", "alpha-canary.test"];
-const UNRELATED_IPS: &[&str] = &["203.0.113.7", "198.51.100.249", "2001:db8:5:6::7"];
+const UNRELATED_HOSTS: &[&str] = &[
+    "",
+    "zz9-canary.invalid",
+    "alpha-canary.test",
+    "mid-canary-host.com",
+    "kq7-canary.net",
+    "h2-canary.org",
+    "tw-canary.io",
+];
+const UNRELATED_IPS: &[&str] = &[
+    "203.0.113.7",
+    "198.51.100.249",
+    "45.67.89.123",
+    "2001:db8:5:6::7",
+];
 
 /// Whether a destination leaf names particular destinations. Stricter than
 /// [`narrows`], for a caution only: nearly everything, one address family

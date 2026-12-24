@@ -392,6 +392,13 @@ fn an_allow_for_a_launcher_with_a_match_all_destination_starts_unticked() {
         leaf("network", "dest.network", "2000::/3"),
         // Any name with a dot; every connection without a name.
         leaf("regexp", "dest.host", r"\."),
+        // A whole top-level domain, or a letter most names have.
+        leaf("regexp", "dest.host", r"\.com$"),
+        leaf("regexp", "dest.host", r"\.(net|org|io)$"),
+        leaf("regexp", "dest.host", "^[b-y]"),
+        leaf("regexp", "dest.host", "o"),
+        leaf("regexp", "dest.ip", "^[3-9]"),
+        leaf("regexp", "dest.ip", r"^[0-9]{2}\."),
         leaf("regexp", "dest.host", "^$"),
         leaf("simple", "dest.host", ""),
     ] {
@@ -439,10 +446,16 @@ fn a_launcher_name_is_read_as_the_daemon_compares_it() {
         );
         assert!(preview_one(None, program(path, true)).ticked, "{path}");
     }
-    assert_unticked(
-        &preview_one(None, program("/usr/bin/node-22", true)),
-        "runs other programs",
-    );
+    for path in [
+        "/usr/bin/node-22",
+        "/usr/bin/tclsh9.0",
+        "/usr/bin/gjs-console",
+    ] {
+        assert_unticked(
+            &preview_one(None, program(path, true)),
+            "runs other programs",
+        );
+    }
 }
 
 // --- Shared with the rule editor (P2.1) -----------------------------------

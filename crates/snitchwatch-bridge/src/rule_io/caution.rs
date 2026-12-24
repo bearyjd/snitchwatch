@@ -55,6 +55,7 @@ const LAUNCHERS: &[&str] = &[
     "tclsh",
     "tcsh",
     "gjs",
+    "gjs-console",
     "pwsh",
     "java",
     "php",
@@ -91,9 +92,11 @@ fn is_launcher(path: &str) -> bool {
             .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
     };
     LAUNCHERS.contains(&name)
-        || ["python3.", "python", "php", "perl", "ruby", "lua", "node-"]
-            .iter()
-            .any(|prefix| versioned(prefix))
+        || [
+            "python3.", "python", "php", "perl", "ruby", "lua", "tclsh", "node-",
+        ]
+        .iter()
+        .any(|prefix| versioned(prefix))
         || name.starts_with("ld-linux")
         || name.starts_with("ld.so")
 }
