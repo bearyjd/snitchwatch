@@ -31,6 +31,7 @@ Item {
     // Nothing is cut to share a line: the counts go down first, then the
     // program, which has the width to itself.
     readonly property bool ownerBelow: title.named && title.width < title.names
+    // The width the program is sure of. It is drawn into what the name leaves too.
     readonly property real ownerWidth: title.named ? Math.min(title.ownerWant, title.width) : 0
     readonly property real lineHeight: Math.max(name.implicitHeight, title.beside ? counts.implicitHeight : 0,
         title.named && !title.ownerBelow ? owner.height : 0)
@@ -45,11 +46,12 @@ Item {
     ProgramLabel {
         id: name
         y: (title.lineHeight - name.height) / 2
-        width: Math.max(0, Math.min(title.nameWant,
+        width: Math.max(0, Math.min(name.fullWidth,
             title.width - (title.beside ? counts.implicitWidth + title.gap : 0)
             - (title.named && !title.ownerBelow ? title.ownerWidth + title.gap : 0)))
         height: name.implicitHeight
-        src: title.src
+        // Hidden on a connection's row, which must not lay its name out again.
+        src: title.src.isGroupHeader ? title.src : owner.src
         onImplicitWidthChanged: title.nameWant = name.implicitWidth
         Component.onCompleted: title.nameWant = name.implicitWidth
         showTail: title.src.programPathTail !== ""
@@ -66,7 +68,9 @@ Item {
         visible: title.named
         x: title.ownerBelow ? 0 : name.width + title.gap
         y: title.ownerBelow ? title.lineHeight : (title.lineHeight - owner.height) / 2
-        width: title.ownerWidth
+        width: title.named ? Math.max(0, Math.min(owner.fullWidth,
+            title.width - (title.ownerBelow ? 0 : name.width + title.gap)
+            - ((title.ownerBelow ? title.countsByOwner : title.beside) ? counts.implicitWidth + title.gap : 0))) : 0
         height: owner.implicitHeight
         src: QtObject {
             readonly property string programLabel: title.src.groupProgram
@@ -86,7 +90,7 @@ Item {
         id: counts
         spacing: title.gap
         readonly property real followed: (title.ownerBelow ? 0 : name.width + title.gap)
-            + (title.named ? title.ownerWidth + title.gap : 0)
+            + (title.named ? owner.width + title.gap : 0)
         x: title.beside ? (title.packed ? counts.followed : title.width - counts.width)
             : title.countsByOwner ? counts.followed : 0
         y: title.beside ? (title.lineHeight - counts.height) / 2 : title.countsTop

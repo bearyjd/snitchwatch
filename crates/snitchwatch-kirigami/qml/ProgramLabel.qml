@@ -45,7 +45,9 @@ Item {
     onWrapsChanged: part.place()
     Component.onCompleted: part.place()
 
+    // Asks for part of a long tail only, and draws it into any width it is given.
     implicitWidth: part.nameText + (part.showTail ? part.spacing + part.tailWant : 0)
+    readonly property real fullWidth: part.nameText + (part.showTail ? part.spacing + part.tailText : 0)
     implicitHeight: part.under ? name.implicitHeight + tail.implicitHeight
         : Math.max(name.implicitHeight, part.showTail ? tail.implicitHeight : 0)
 
@@ -70,8 +72,7 @@ Item {
         visible: part.showTail
         x: part.under ? 0 : name.width + part.spacing
         y: part.under ? name.height : (part.height - tail.height) / 2
-        width: Math.max(0, Math.min(part.tailText,
-            part.under ? part.width : Math.min(part.tailWant, part.width - tail.x)))
+        width: Math.max(0, Math.min(part.tailText, part.under ? part.width : part.width - tail.x))
         textFormat: Text.PlainText
         text: part.src.programPathTail
         opacity: part.small ? 1 : 0.7

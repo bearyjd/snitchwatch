@@ -7,7 +7,7 @@
 //! tail of the real path (the QML also shows the full path in a tooltip).
 
 use super::*;
-use crate::app_names::{escape_hidden, friendly_name, sanitize_display, ProgramName};
+use crate::app_names::{escape_hidden, friendly_name, ProgramName};
 
 /// Label for a program given its path (if known) and raw process name.
 pub(super) fn program_label_for(process_path: Option<&str>, raw: &str) -> ProgramName {
@@ -25,54 +25,40 @@ fn label_with(process_path: Option<&str>, raw: &str, desktop_name: Option<&str>)
     )
 }
 
-/// Last two components of `path`, `…/`-prefixed when others were dropped,
-/// each sanitized; empty for no path.
-pub fn path_tail(path: &str) -> String {
-    let parts: Vec<&str> = path.split('/').filter(|c| !c.trim().is_empty()).collect();
-    if parts.is_empty() {
-        return String::new();
-    }
-    let kept: Vec<String> = parts[parts.len().saturating_sub(2)..]
-        .iter()
-        .map(|c| sanitize_display(c))
-        .collect();
-    let prefix = if parts.len() > 2 {
-        "…/"
-    } else if path.starts_with('/') {
-        "/"
-    } else {
-        ""
-    };
-    format!("{prefix}{}", kept.join("/"))
+/// The components of an absolute path with no empty, "." or ".." one.
+fn normal_parts(path: &str) -> Option<Vec<&str>> {
+    let parts: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
+    let normal = parts.iter().all(|c| !matches!(*c, "" | "." | ".."));
+    normal.then_some(parts)
 }
 
-/// Longest `programPathFull`, in characters, ellipsis included.
-const MAX_FULL_CHARS: usize = 300;
-
-/// The full path for the tooltip, with every control, bidi, format or
-/// whitespace character other than a plain space replaced by a visible escape
-/// (`\n`, `\u{202e}`), never stripped, so an RLO cannot reorder the real
-/// path. Capped at [`MAX_FULL_CHARS`] with a trailing `…`; empty for no path.
-pub fn path_full_display(path: &str) -> String {
-    let escaped = escape_hidden(path);
-    if escaped.chars().count() <= MAX_FULL_CHARS {
-        return escaped;
+/// The end of `path` as [`path_full_display`] shows it: the last two
+/// components, `…/`-prefixed when others were dropped. A path not in normal
+/// form is shown whole, so what is odd about it is not dropped.
+pub fn path_tail(path: &str) -> String {
+    let shown = path_full_display(path);
+    if normal_parts(path).is_none_or(|parts| parts.len() <= 2) {
+        return shown;
     }
-    let mut capped: String = escaped.chars().take(MAX_FULL_CHARS - 1).collect();
-    capped.push('…');
-    capped
+    // Escaping adds no "/", so these are the path's own components.
+    let parts: Vec<&str> = shown.split('/').collect();
+    format!("…/{}", parts[parts.len() - 2..].join("/"))
+}
+
+/// The whole path, with every control, bidi, format or whitespace character
+/// other than a plain space between others replaced by a visible escape
+/// (`\n`, `\u{202e}`), never stripped or cut: what tells two programs apart
+/// can be anywhere in it, and an RLO cannot reorder it. Empty for no path.
+pub fn path_full_display(path: &str) -> String {
+    escape_hidden(path)
 }
 
 /// Whether `path` is a program under the system's own directories, where its
-/// bare name says which program it is. A "." or ".." component is not trusted.
+/// bare name says which program it is. Only a path in normal form is trusted.
 fn is_system_path(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix('/') else {
+    let Some(parts) = normal_parts(path) else {
         return false;
     };
-    let parts: Vec<&str> = rest.split('/').filter(|c| !c.is_empty()).collect();
-    if parts.iter().any(|c| *c == "." || *c == "..") {
-        return false;
-    }
     let parts = parts.strip_prefix(&["usr"]).unwrap_or(&parts);
     // The directory, then at least the program.
     parts.len() > 1
@@ -87,7 +73,7 @@ fn is_system_path(path: &str) -> bool {
 /// system's directories. Escaped like the full path; empty otherwise.
 fn shown_tail(name: &ProgramName, path: &str) -> String {
     if name.needs_marker() || (path.contains('/') && !is_system_path(path)) {
-        path_tail(&escape_hidden(path))
+        path_tail(path)
     } else {
         String::new()
     }
@@ -132,12 +118,13 @@ pub(super) fn role_for_program_header(key: &str, label: &str, role: i32) -> QVar
     answer(&name, path, role)
 }
 
-/// A program group's name, and the path its key is, leading whitespace
-/// dropped; "" for a bare process name.
+/// A program group's name, and the path its key is; "" for a bare process
+/// name. Nothing is trimmed off the path: leading whitespace is only looked
+/// past to tell that the key is one.
 fn header_program<'a>(key: &'a str, label: &str) -> (ProgramName, &'a str) {
-    let trimmed = key.trim_start();
-    let name = program_label_for(trimmed.starts_with('/').then_some(trimmed), label);
-    (name, if trimmed.contains('/') { trimmed } else { "" })
+    let is_path = key.trim_start().starts_with('/');
+    let name = program_label_for(is_path.then_some(key), label);
+    (name, if key.contains('/') { key } else { "" })
 }
 
 #[cfg(test)]
@@ -166,13 +153,16 @@ mod tests {
             "/usr/lib64/firefox/firefox",
             "/lib64/ld-linux.so.2",
             "/usr/libexec/flatpak-helper",
-            "//usr//bin/curl",
         ] {
             assert!(is_system_path(path), "{path}");
         }
         for path in [
             "/tmp/curl",
             "//tmp/curl",
+            "//usr/bin/curl",
+            "/usr/bin//curl",
+            "/usr/bin/curl/",
+            " /usr/bin/curl",
             "/usr/bin/../../tmp/curl",
             "/usr//bin/../../tmp/curl",
             "/usr/bin/./curl",
@@ -201,27 +191,56 @@ mod tests {
         );
         assert_eq!(text(answer_tail("/usr/bin/curl", "curl")), "");
         assert_eq!(text(answer_tail("", "curl")), "");
-        // Not an absolute path, so not one of the system's. A header's key
-        // loses its leading space first (`header_key_with_leading_whitespace_
-        // is_still_a_path`), a row's path does not.
-        for (path, row, header) in [
-            ("tmp/curl", "tmp/curl", "tmp/curl"),
-            (" /tmp/curl", "…/tmp/curl", "/tmp/curl"),
-            (" /usr/bin/curl", "…/bin/curl", ""),
+        assert_eq!(text(answer_tail("tmp/curl", "curl")), "tmp/curl");
+    }
+
+    #[test]
+    fn a_path_not_in_normal_form_is_shown_whole_and_never_trimmed() {
+        for (path, shown) in [
+            (" /usr/bin/curl", "\\u{20}/usr/bin/curl"),
+            ("\u{b}/usr/bin/curl", "\\u{b}/usr/bin/curl"),
+            ("\u{a0}/usr/bin/curl", "\\u{a0}/usr/bin/curl"),
+            ("//usr/bin/curl", "//usr/bin/curl"),
+            ("/usr/bin//curl", "/usr/bin//curl"),
+            ("/usr/bin/../../tmp/curl", "/usr/bin/../../tmp/curl"),
         ] {
-            assert_eq!(text(answer_tail(path, "curl")), row, "{path:?}");
-            assert_eq!(
-                text(role_for_program_header(
-                    path,
-                    "curl",
-                    ROLE_PROGRAM_PATH_TAIL
-                )),
-                header,
-                "{path:?}"
-            );
-            let sub = role_for_group_program(path, "curl", ROLE_GROUP_PROGRAM_TAIL);
-            assert_eq!(text(sub), header, "{path:?}");
+            for (tail, full) in [
+                (ROLE_PROGRAM_PATH_TAIL, ROLE_PROGRAM_PATH_FULL),
+                (ROLE_GROUP_PROGRAM_TAIL, ROLE_GROUP_PROGRAM_PATH),
+            ] {
+                for role in [tail, full] {
+                    let got = match role {
+                        ROLE_GROUP_PROGRAM_TAIL | ROLE_GROUP_PROGRAM_PATH => {
+                            role_for_group_program(path, "curl", role)
+                        }
+                        _ => role_for_program_header(path, "curl", role),
+                    };
+                    assert_eq!(text(got), shown, "{path:?}");
+                }
+            }
+            let name = program_label_for(Some(path), "curl");
+            let row = |role| answer(&name, path, role);
+            let header = |role| role_for_program_header(path, "curl", role);
+            for role in [ROLE_PROGRAM_PATH_TAIL, ROLE_PROGRAM_PATH_FULL] {
+                assert_eq!(text(row(role)), shown, "row {path:?}");
+            }
+            let role = ROLE_PROGRAM_LABEL;
+            assert_eq!(text(row(role)), text(header(role)), "{path:?}");
+            let role = ROLE_PROGRAM_LABEL_UNVERIFIED;
+            assert_eq!(flag(row(role)), flag(header(role)), "{path:?}");
         }
+    }
+
+    #[test]
+    fn paths_that_differ_only_far_along_stay_apart() {
+        let long = format!("/tmp/{}/{}", "a".repeat(200), "b".repeat(100));
+        let [one, two] = ["one", "two"].map(|d| format!("{long}/{d}/bin/curl"));
+        assert_ne!(path_full_display(&one), path_full_display(&two));
+        assert!(path_full_display(&one).ends_with("/one/bin/curl"));
+        // A long name keeps its end in the tail.
+        let [one, two] = [1, 2].map(|n| format!("/tmp/{}{n}", "x".repeat(200)));
+        assert_ne!(path_tail(&one), path_tail(&two));
+        assert!(path_tail(&one).ends_with("x1"), "{}", path_tail(&one));
     }
 
     #[test]
@@ -370,15 +389,16 @@ mod tests {
     #[test]
     fn path_tail_cases() {
         assert_eq!(path_tail(""), "");
-        assert_eq!(path_tail("   "), "");
         assert_eq!(path_tail("/curl"), "/curl");
         assert_eq!(path_tail("/usr/curl"), "/usr/curl");
         assert_eq!(path_tail("/usr/bin/curl"), "…/bin/curl");
         assert_eq!(path_tail("/a/b/c/d/e"), "…/d/e");
-        assert_eq!(path_tail("/a/b/c/"), "…/b/c");
-        assert_eq!(path_tail("/a//b///c"), "…/b/c");
-        assert_eq!(path_tail("/x/ev\u{202E}il\n/b\u{0}in"), "…/evil/bin");
-        assert_eq!(path_tail("/x/y\u{7}/\u{202E}"), "…/y/<unnamed>");
+        assert_eq!(path_tail("/a/b/c/"), "/a/b/c/");
+        assert_eq!(path_tail("/a//b///c"), "/a//b///c");
+        assert_eq!(
+            path_tail("/x/ev\u{202E}il\n/b\u{0}in"),
+            "…/ev\\u{202e}il\\n/b\\u{0}in"
+        );
     }
 
     fn no_raw_unsafe_char(s: &str) -> bool {
@@ -395,15 +415,9 @@ mod tests {
     }
 
     #[test]
-    fn full_path_is_capped_with_an_ellipsis() {
+    fn full_path_is_never_cut() {
         let long = format!("/{}", "a".repeat(10_000));
-        let shown = path_full_display(&long);
-        assert_eq!(shown.chars().count(), 300);
-        assert!(shown.ends_with('…'));
-        let nasty = "\u{202E}".repeat(10_000);
-        let shown = path_full_display(&nasty);
-        assert!(shown.chars().count() <= 300 && no_raw_unsafe_char(&shown));
-        assert_eq!(path_full_display(&"b".repeat(300)).chars().count(), 300);
+        assert_eq!(path_full_display(&long), long);
     }
 
     #[test]
@@ -437,7 +451,7 @@ mod tests {
                 "2.1.308",
                 ROLE_PROGRAM_PATH_FULL
             )),
-            VERSIONED
+            format!("\\u{{20}}\\u{{20}}{VERSIONED}")
         );
     }
 

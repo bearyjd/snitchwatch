@@ -108,9 +108,9 @@ Controls.ApplicationWindow {
         // buttons are on a line of their own.
         const last = program && program.visible ? program : name.parent;
         // A name too long to leave the counts room keeps the line to itself.
-        const short = name.parent.implicitWidth + (program && program.visible ? program.implicitWidth : 0)
+        const fits = name.parent.implicitWidth + (program && program.visible ? program.implicitWidth : 0)
             + 12 * probe.gu <= name.parent.parent.width;
-        if (roomy && short && !sameLine(total, name))
+        if (roomy && fits && !sameLine(total, name))
             probe.fail(kind + ": the count is not on the name's line, name " + Math.round(name.parent.implicitWidth)
                 + " title " + Math.round(name.parent.parent.width));
         if (sameLine(total, name)) {
@@ -192,12 +192,28 @@ Controls.ApplicationWindow {
             }
         }
     }
+    // A path's end is shortened only when nothing on its line is left free.
+    function inspectTail(owner, kind, part) {
+        const tail = part.children[1];
+        if (!tail.visible || !tail.truncated) return;
+        const line = probe.rect(tail, owner);
+        let free = part.parent.width, items = 0;
+        for (const it of part.parent.children) {
+            if (!it.visible || it.width === 0) continue;
+            const at = probe.rect(it, owner);
+            if (at.y < line.b - 1 && line.y < at.b - 1) { free -= it.width; items++; }
+        }
+        if (tail.x + tail.width < part.width - 2 || free - (items - 1) * Kirigami.Units.largeSpacing > 2 * probe.gu)
+            probe.fail(kind + ": a path's end is cut beside free width");
+    }
     function inspectRow(owner) {
         const buttons = [];
         let name = null, host = null;
         probe.visit(owner, it => {
             if (it.clicked !== undefined && it.text !== undefined) buttons.push(it);
             if (it.objectName === "hostLabel") host = it;
+            if (it.programUnverified !== undefined)
+                probe.inspectTail(owner, probe.shape + (owner.isGroupHeader ? " header" : " leaf"), it);
             if (it.programUnverified !== undefined && it.objectName !== "groupProgramLabel") name = it.children[0];
         });
         probe.inspectText(owner, (probe.shape + " " + (owner.isGroupHeader ? "header level " + owner.groupLevel : "leaf")));
@@ -205,6 +221,11 @@ Controls.ApplicationWindow {
         if (!buttons.some(b => /^(Allow|Deny|Decide later)/.test(String(b.text)))) return false;
         const kind = (probe.shape + " " + (owner.isGroupHeader ? "header level " + owner.groupLevel : "leaf"));
         probe.inspectIdentity(owner, kind, name, buttons);
+        if (!owner.isGroupHeader && name.truncated)
+            for (const b of buttons)
+                if (probe.rect(b, owner).y < probe.rect(name, owner).b - 1
+                        && probe.rect(name, owner).y < probe.rect(b, owner).b - 1)
+                    probe.fail(kind + ": the name is cut beside " + String(b.text).split(" (")[0]);
         for (const b of buttons) {
             if (!probe.inside(b, owner)) probe.fail(kind + ": " + String(b.text).split(" (")[0] + " outside its row");
             for (const other of buttons)
@@ -265,6 +286,7 @@ Controls.ApplicationWindow {
                           probe.row("s1", "/usr/bin/curl", "api.example.org"),
                           probe.row("t1", "/tmp/curl", "api.example.org"),
                           probe.row("w1", "/tmp/network-synchronisation-daemon-helper", "api.example.org"),
+                          probe.row("l1", "/usr/bin/" + "very-long-program-name-".repeat(2) + "end", "a.example"),
                           probe.row("d1", "/usr/bin/wget", "mirror." + probe.longHost, "allow")];
             probe.apply("insertConnectionRows", { rows: rows });
         });
@@ -387,6 +409,9 @@ Controls.ApplicationWindow {
                     Qt.quit();
                     return;
                 }
+                // For a hang: the last step begun, and where.
+                console.warn("NARROW_AT step " + probe.step + " " + probe.shape + " width " + Math.round(probe.list.width)
+                    + " font " + Qt.application.font.pixelSize + "px " + Qt.application.font.family);
                 probe.steps[probe.step++]();
             } catch (e) {
                 running = false;

@@ -200,8 +200,8 @@ Window {
             const tail = probe.shownTexts(unverified, []).filter(t => t === unverified.programPathTail);
             probe.expect(tail.length === 1 && tail[0].endsWith("/versions/2.1.3"),
                          "fixture: visible tail " + JSON.stringify(tail));
-            probe.expect(unverified.programPathFull.length <= 300 && unverified.programPathFull.indexOf("2.1.3") < 0,
-                         "fixture: full path not capped short of the tail: " + unverified.programPathFull.length);
+            probe.expect(unverified.programPathFull.length > 300 && unverified.programPathFull.endsWith("/versions/2.1.3"),
+                         "the full path is cut: " + unverified.programPathFull.length);
             probe.inOrder(verText, [unverified.programLabel + " ?", tail[0], "v.example:443  tcp"], "unverified");
             probe.expect(verText.split("\n").indexOf(unverified.programPathFull) >= 0, "no fuller path line: " + verText);
         });

@@ -96,8 +96,7 @@ Item {
     // elided on screen), and the program's whole path.
     function rowText(row) {
         const label = row.programLabel + (row.programLabelUnverified ? " ?" : "");
-        // The fuller path first, then the tail exactly as shown (the full path
-        // is capped, so it can lack the tail's trailing components).
+        // The whole path first, then the tail exactly as shown.
         const path = [row.programPathFull].concat(
             row.programPathTail === row.programPathFull ? [] : [row.programPathTail]);
         const lines = row.isGroupHeader
