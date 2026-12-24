@@ -28,8 +28,11 @@ was stored before the findings, so a later failure lost the transition.
 - When a weakening counts as resolved (owner decision).
 - Exit statuses: the broker shows a report only for 0 and 2.
 
-## Follow-up (outside this change)
+## Report and page
 
-The GUI summary reads as clean whenever there are no new or outstanding
-findings, whatever was skipped. It needs to tell a failed check from the
-routine skips (`file_drift_unowned`, `rootkit_signature`).
+- An open finding whose check did not finish is still listed as outstanding,
+  marked "not rechecked by this scan".
+- The page calls a scan with an unfinished check incomplete, not clean. The
+  routine skips (`file_drift_unowned`, `rootkit_signature`,
+  `file_drift_base_tree`) don't count.
+- Update the app before the scanner: an older app shows skips as clean.

@@ -43,6 +43,7 @@ Window {
     property var failures: []
     property int phase: 0
     property bool stepping: false
+    property int stalls: 0
     readonly property real future: Date.now() + 3600000
 
     ConnectionsModel { id: model }
@@ -91,7 +92,10 @@ Window {
             if (probe.stepping) return;
             if (!probe.active) {
                 probe.requestActivate();
-                return;
+                if (++probe.stalls < 600) return;
+                stop();
+                Qt.quit();
+                throw new Error("chips probe: the window never became active");
             }
             probe.stepping = true;
             let done = false;

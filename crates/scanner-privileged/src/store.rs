@@ -21,7 +21,7 @@
 //! here). Lockdown/Secure-Boot *transitions* are detected via the separate
 //! `state_snapshots` table, not via persisted findings.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -93,6 +93,9 @@ pub struct ScanStore {
     conn: Mutex<Connection>,
 }
 
+/// Ends the detail of an open finding whose check did not finish this time.
+pub const NOT_RECHECKED: &str = "(not rechecked by this scan)";
+
 impl ScanStore {
     pub fn open(path: &Path) -> Result<Self> {
         Self::initialize(Connection::open(path)?)
@@ -129,7 +132,7 @@ impl ScanStore {
     ///
     /// Only prior open findings whose `check_type` is in `completed` may be
     /// resolved: a skipped or failed check says nothing about its earlier
-    /// findings, so they stay open (a row with an unknown `check_type` is
+    /// findings, so they stay open and are reported as such (a row with an unknown `check_type` is
     /// never resolved either).
     pub fn reconcile(
         &self,
@@ -158,18 +161,23 @@ impl ScanStore {
         let conn = self.lock()?;
         let tx = conn.unchecked_transaction()?;
 
-        // Prior still-open findings, keyed by path, with their check type.
-        let mut prior_open: HashMap<String, Option<CheckType>> = HashMap::new();
+        // Prior still-open findings, keyed by path, with their check type
+        // and detail.
+        let mut prior_open: BTreeMap<String, (Option<CheckType>, String)> = BTreeMap::new();
         {
             let mut stmt = tx.prepare(
-                "SELECT path, check_type FROM findings WHERE resolved_at_scan_id IS NULL",
+                "SELECT path, check_type, detail FROM findings WHERE resolved_at_scan_id IS NULL",
             )?;
             let rows = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?;
             for row in rows {
-                let (path, check_type) = row?;
-                prior_open.insert(path, CheckType::from_db(&check_type));
+                let (path, check_type, detail) = row?;
+                prior_open.insert(path, (CheckType::from_db(&check_type), detail));
             }
         }
 
@@ -212,10 +220,19 @@ impl ScanStore {
             }
         }
 
-        // Prior open findings of a completed check, absent now → resolved.
-        for (path, check_type) in &prior_open {
-            let completed_check = check_type.is_some_and(|c| completed.contains(&c));
-            if completed_check && !current_paths.contains(path.as_str()) {
+        // Prior open findings absent now: resolved if their check completed,
+        // else still open, and reported so.
+        for (path, (check_type, detail)) in &prior_open {
+            if current_paths.contains(path.as_str()) {
+                continue;
+            }
+            if !check_type.is_some_and(|c| completed.contains(&c)) {
+                report.still_outstanding.push(ReconciledFinding {
+                    path: path.clone(),
+                    status: DiffStatus::StillOutstanding,
+                    detail: format!("{detail} {NOT_RECHECKED}"),
+                });
+            } else {
                 tx.execute(
                     "UPDATE findings SET resolved_at_scan_id = ?1 \
                      WHERE path = ?2 AND resolved_at_scan_id IS NULL",

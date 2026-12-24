@@ -478,8 +478,8 @@ pub mod testing {
             self
         }
         /// The named read fails with a generic I/O error: `committed_kargs`,
-        /// `secure_boot`, `lockdown`, `chkrootkit`, `proc_modules` or
-        /// `module:<name>` (its owner lookup).
+        /// `secure_boot`, `lockdown`, `chkrootkit`, `proc_modules`,
+        /// `module:<name>` (its owner lookup) or `signature:<name>`.
         pub fn with_failure(mut self, what: impl Into<String>) -> Self {
             self.failures.insert(what.into());
             self
@@ -636,6 +636,7 @@ pub mod testing {
             self.expired
         }
         fn module_signed(&self, module: &str) -> Result<bool> {
+            self.fail_if(&format!("signature:{module}"))?;
             Ok(self.signed.contains(module))
         }
         fn lockdown_state(&self) -> Result<String> {

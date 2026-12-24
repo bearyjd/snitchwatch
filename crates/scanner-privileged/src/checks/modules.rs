@@ -28,7 +28,7 @@ pub enum Provenance {
     LayeredPackage(String),
     /// Owned by no package.
     Anomalous {
-        signed: bool,
+        signed: Option<bool>,
     },
     NoFile,
 }
@@ -62,9 +62,8 @@ pub fn classify_module(
         ModuleOwner::Unowned => {}
     }
     // Tier 3: anomalous. Signature presence informs severity/detail.
-    // A signature-check failure is treated as "unsigned" (conservative:
-    // we could not prove it signed) rather than aborting the whole audit.
-    let signed = facts.module_signed(module).unwrap_or(false);
+    // A failed signature check leaves the finding, with the signature unknown.
+    let signed = facts.module_signed(module).ok();
     Ok(Provenance::Anomalous { signed })
 }
 
@@ -107,10 +106,10 @@ fn audit_modules_within(facts: &dyn SystemFacts, budget: Duration) -> Result<Mod
             Ok(Provenance::BaseTree | Provenance::LayeredPackage(_)) => continue,
             Ok(Provenance::NoFile) => "there is no module file on disk for it".to_string(),
             Ok(Provenance::Anomalous { signed }) => {
-                let sig_note = if signed {
-                    "signed"
-                } else {
-                    "unsigned (modinfo sig_key empty)"
+                let sig_note = match signed {
+                    Some(true) => "signed",
+                    Some(false) => "unsigned (modinfo sig_key empty)",
+                    None => "its signature could not be checked",
                 };
                 format!("its module file is owned by no package; {sig_note}")
             }
@@ -164,7 +163,9 @@ nvidia 62640128 456 - Live 0xffffffffc0400000 (POE)
         let base = std::collections::HashSet::new();
         assert_eq!(
             classify_module("xyz_hidden", &base, &facts).unwrap(),
-            Provenance::Anomalous { signed: false }
+            Provenance::Anomalous {
+                signed: Some(false)
+            }
         );
     }
 
@@ -180,6 +181,17 @@ nvidia 62640128 456 - Live 0xffffffffc0400000 (POE)
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].path, "module:xyz_hidden");
         assert!(findings[0].detail.contains("unsigned"));
+    }
+
+    #[test]
+    fn a_failed_signature_check_is_not_reported_as_unsigned() {
+        let facts = SyntheticFacts::new()
+            .with_proc_modules("weird 1 0 - Live 0x0\n")
+            .with_failure("signature:weird");
+        let findings = audit_modules(&facts).unwrap().findings;
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].detail.ends_with("could not be checked"));
+        assert!(!findings[0].detail.contains("unsigned"));
     }
 
     #[test]

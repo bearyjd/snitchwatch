@@ -298,6 +298,7 @@ fn route(finding: Finding, anomalies: &mut Vec<Finding>, informational: &mut Vec
 mod tests {
     use super::*;
     use crate::facts::testing::SyntheticFacts;
+    use crate::store::NOT_RECHECKED;
 
     fn base_facts() -> SyntheticFacts {
         SyntheticFacts::new()
@@ -450,6 +451,13 @@ mod tests {
                 !resolved.iter().any(|f| f.path == finding),
                 "{failure}: {resolved:?}"
             );
+            // Nor may it leave the report: that reads as "nothing left".
+            let open = &report.reconciled.still_outstanding;
+            assert!(
+                open.iter()
+                    .any(|f| f.path == finding && f.detail.ends_with(NOT_RECHECKED)),
+                "{failure}: {open:?}"
+            );
         }
     }
 
@@ -464,6 +472,10 @@ mod tests {
         let new: Vec<_> = report.reconciled.new.iter().map(|f| &f.path).collect();
         assert_eq!(new, ["module:c"]);
         assert!(report.reconciled.resolved.is_empty(), "b stays open");
+        let open: Vec<_> = report.reconciled.still_outstanding.iter().collect();
+        assert_eq!(open.len(), 2, "{open:?}");
+        assert!(open.iter().all(|f| f.detail.ends_with(NOT_RECHECKED)));
+        assert_eq!((&*open[0].path, &*open[1].path), ("module:a", "module:b"));
         let skip = report
             .skipped
             .iter()
