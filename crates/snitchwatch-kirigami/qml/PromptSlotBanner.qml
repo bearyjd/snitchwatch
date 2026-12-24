@@ -222,18 +222,12 @@ ColumnLayout {
         id: verdicts
         model: banner.model
         bridgeFeed: banner.bridgeFeed
-        onExplained: text => {
-            // Nothing was sent, so no answer hides the banner.
-            if (text === verdicts.decideLaterNotSentSentence)
-                banner.answered = false;
-            banner.explained(text);
-        }
+        onExplained: text => banner.explained(text)
     }
 
     // Disabled (answered, next holder, free slot) cancels a press and hands the
-    // focus to the row. GuardedButton ignores a Space auto-repeat; Qt's other
-    // click keys (Return under some themes) must not repeat onto a later holder
-    // either.
+    // focus to the row. GuardedButton keeps a held key from repeating onto a
+    // later holder.
     component AnswerButton: GuardedButton {
         enabled: banner.actionable
         onEnabledChanged: {
@@ -242,12 +236,6 @@ ColumnLayout {
                 answers.focus = true;
             }
         }
-        function dropRepeat(event) {
-            if (event.isAutoRepeat && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select].includes(event.key))
-                event.accepted = true;
-        }
-        Keys.onPressed: event => dropRepeat(event)
-        Keys.onReleased: event => dropRepeat(event)
     }
 
     // What Allow and Deny would send, as a list row's buttons say it.
@@ -286,6 +274,8 @@ ColumnLayout {
         function onDataChanged() { banner.rowChanges += 1; }
         function onModelReset() { banner.rowChanges += 1; }
         function onRowsInserted() { banner.rowChanges += 1; }
+        // Grouped, a row the list doesn't show arrives with no other signal.
+        function onLiveUpdateApplied() { banner.rowChanges += 1; }
     }
 
     function answer(choice) {
@@ -312,7 +302,8 @@ ColumnLayout {
         }
         banner.answeredRowId = banner.rowId;
         banner.answered = true;
-        verdicts.decideLater(banner.rowId);
+        if (!verdicts.decideLater(banner.rowId))
+            banner.answered = false;
     }
 
     FontMetrics { id: metrics }

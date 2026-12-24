@@ -247,6 +247,19 @@ Controls.ApplicationWindow {
             probe.apply("insertConnectionRows", [probe.row(id, "/usr/bin/app")]);
         });
         probe.clickSends("a hidden grouped holder", "Allow (Forever)", "forever");
+        // Grouped, a batch that leaves the list alone says so only with
+        // `liveUpdateApplied`: a change still reaches the banner, under a press
+        // too, and another program's row turns nothing off.
+        probe.pressAcross("a grouped hidden row's new destination", probe.allow, () => {
+            const changed = probe.row(statusStub.rowId, "/usr/bin/app");
+            changed.dstHost = "elsewhere.example";
+            probe.apply("updateConnectionRows", [changed]);
+        });
+        probe.answering(() => {
+            probe.identity("a grouped hidden row after the change", "/usr/bin/app", "elsewhere.example:443");
+            probe.apply("insertConnectionRows", [probe.row("1:unrelated", "/usr/bin/other")]);
+            probe.check(banner.armed, "another program's row turned the answers off");
+        });
         // Flat, the same filter: named before its row, then changing under a press.
         probe.steps.push(() => {
             connModel.setGroupedMode(false);
