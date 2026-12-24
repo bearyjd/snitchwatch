@@ -531,8 +531,8 @@ async fn request_snapshot_rebroadcasts_bridge_owned_state() {
     // (no insert — the cache is empty), then blocklists, profiles, and
     // the current tray value. The latter lets a GUI that subscribed after
     // a state transition render the service-owned shell state correctly.
-    // Ignore unrelated interleavings (e.g. traffic pump output) but bound
-    // the wait so a missing snapshot fails rather than hangs.
+    // Ignore unrelated interleavings but bound the wait so a missing
+    // snapshot fails rather than hangs.
     let mut saw_clear = false;
     let mut saw_blocklists = false;
     let mut saw_profiles = false;
@@ -559,79 +559,6 @@ async fn request_snapshot_rebroadcasts_bridge_owned_state() {
             _ => {}
         }
     }
-    bridge.shutdown();
-}
-
-#[tokio::test]
-async fn synthetic_connection_activity_is_rebroadcast_as_traffic_events() {
-    use snitchwatch_bridge::ws_messages::ConnectionRow;
-
-    let dir = tempfile::tempdir().unwrap();
-    let cfg = BridgeConfig {
-        cache_capacity: 64,
-        ..BridgeConfig::user_unix_for_tests(dir.path())
-    };
-    let bridge = run(cfg).await.expect("run failed");
-    let mut rx = bridge.broadcast_tx.subscribe();
-
-    // Simulate what `UiService::ask_rule` broadcasts on a real connection
-    // (a synthetic row with non-zero byte counters, since production
-    // `ask_rule` rows start at zero — this exercises the pump's mapping
-    // end-to-end regardless of what today's actual producer sends).
-    let row = ConnectionRow {
-        id: "ask-1".into(),
-        process: "curl".into(),
-        process_path: Some("/usr/bin/curl".into()),
-        dst_host: "example.com".into(),
-        dst_ip: "93.184.216.34".into(),
-        dst_port: 443,
-        protocol: "tcp".into(),
-        src_ip: None,
-        src_port: None,
-        direction: "outgoing".into(),
-        action: None,
-        bytes_sent: 1234,
-        bytes_received: 5678,
-        started_at_ms: 0,
-        matched_rule: None,
-        auto_answer: None,
-        answer_deadline_ms: None,
-        deferred: false,
-        decided_by_default: false,
-    };
-    bridge
-        .broadcast_tx
-        .send(ServerMessage::InsertConnectionRows {
-            rows: vec![row.clone()],
-        })
-        .expect("broadcast send failed");
-
-    // First: the original InsertConnectionRows, echoed to every subscriber
-    // (including this test's own, exactly like a browser WS client).
-    let first = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-        .await
-        .expect("no broadcast within timeout")
-        .expect("broadcast channel closed");
-    assert_eq!(
-        first,
-        ServerMessage::InsertConnectionRows { rows: vec![row] }
-    );
-
-    // Second: the traffic pump's derived TrafficEvents, mapping
-    // bytes_sent -> bytesOut and bytes_received -> bytesIn.
-    let second = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-        .await
-        .expect("no TrafficEvents broadcast within timeout")
-        .expect("broadcast channel closed");
-    match second {
-        ServerMessage::TrafficEvents { events } => {
-            assert_eq!(events.len(), 1);
-            assert_eq!(events[0].bytes_in, 5678);
-            assert_eq!(events[0].bytes_out, 1234);
-        }
-        other => panic!("expected TrafficEvents, got {other:?}"),
-    }
-
     bridge.shutdown();
 }
 

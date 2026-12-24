@@ -5,6 +5,10 @@
 //! the consumer side of this same [`TrafficBinner`], which today only reads
 //! it via that message).
 //!
+//! The bridge sends no [`ServerMessage::TrafficEvents`] today: opensnitchd
+//! reports no byte counts, so they would all be zero. This stays for a byte
+//! source, and GUIs still accept the message.
+//!
 //! Additive only: this module doesn't touch
 //! [`ServerMessage::SetTrafficData`]/[`ServerMessage::UpdateTrafficData`] (the
 //! legacy `uPlot`-shaped blobs the vendored web frontend expects) — nothing

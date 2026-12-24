@@ -861,8 +861,6 @@ where
         }
     });
 
-    relays::spawn_traffic_pump(&broadcast_tx);
-
     Ok(RunningBridge {
         ws_socket_path: config.ws_socket_path,
         ws_token_path,

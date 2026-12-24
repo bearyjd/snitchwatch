@@ -1,10 +1,9 @@
 //! Small background tasks `run` starts that only forward one internal source
 //! onto the outbound broadcast: tray and desktop notices, the filtering
-//! pause's expiry, profile events and the traffic pump. Moved out of `lib.rs`
-//! unchanged; each takes exactly what it forwards.
+//! pause's expiry and profile events. Moved out of `lib.rs` unchanged; each
+//! takes exactly what it forwards.
 
 use snitchwatch_bridge::cache::connections::ConnectionCache;
-use snitchwatch_bridge::cache::traffic_tracker::TrafficTracker;
 use snitchwatch_bridge::filter_pause::FilterPause;
 use snitchwatch_bridge::notice::{Notice, NoticeBus};
 use snitchwatch_bridge::profiles::ProfilesManager;
@@ -14,11 +13,6 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex};
 use tokio::task::JoinHandle;
 use tracing::warn;
-
-/// Rolling window kept by the traffic pump's [`TrafficTracker`], matching
-/// `snitchwatch-kirigami::traffic::ring_store::DEFAULT_WINDOW_SECONDS` (the
-/// consumer side of the same underlying `TrafficBinner`).
-const TRAFFIC_WINDOW_SECONDS: usize = 300;
 
 /// After any pause change, show the current pause state everywhere: on the
 /// tray (through the cache, which publishes `FilterOff` while a pause is
@@ -149,50 +143,6 @@ pub(crate) fn spawn_profile_event_relay(
                     if let Ok(m) = build_set_profiles(&profiles_for_events).await {
                         let _ = bc_tx.send(m);
                     }
-                }
-            }
-        }
-    });
-}
-
-/// Traffic pump: connection-row byte counters → binned `TrafficEvents`.
-/// Additive: subscribes to the same outbound broadcast every other
-/// consumer uses and folds each connection-row batch's byte counters
-/// through `TrafficTracker` (wrapping the existing, already-tested
-/// `TrafficBinner`), re-broadcasting the result as `TrafficEvents` — the
-/// one typed traffic variant the native Kirigami shell's `TrafficModel`
-/// consumes (`bridge_dispatch::interests_traffic`). Never touches the
-/// legacy `SetTrafficData`/`UpdateTrafficData` variants.
-pub(crate) fn spawn_traffic_pump(broadcast_tx: &broadcast::Sender<ServerMessage>) {
-    let mut traffic_rx = broadcast_tx.subscribe();
-    let traffic_tx = broadcast_tx.clone();
-    tokio::spawn(async move {
-        let mut tracker = TrafficTracker::new(TRAFFIC_WINDOW_SECONDS);
-        loop {
-            let msg = match traffic_rx.recv().await {
-                Ok(msg) => msg,
-                Err(broadcast::error::RecvError::Lagged(n)) => {
-                    warn!(skipped = n, "traffic pump lagged behind broadcast");
-                    continue;
-                }
-                Err(broadcast::error::RecvError::Closed) => break,
-            };
-            let rows = match &msg {
-                ServerMessage::InsertConnectionRows { rows } => rows,
-                ServerMessage::UpdateConnectionRows { rows } => rows,
-                _ => continue,
-            };
-            if rows.is_empty() {
-                continue;
-            }
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            let events = tracker.record_rows(now_ms, rows);
-            if traffic_tx.receiver_count() > 0 {
-                if let Err(e) = traffic_tx.send(ServerMessage::TrafficEvents { events }) {
-                    warn!(error = %e, "traffic pump: broadcast send failed");
                 }
             }
         }
