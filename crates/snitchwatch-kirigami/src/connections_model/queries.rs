@@ -7,6 +7,8 @@ impl qobject::ConnectionsModel {
     /// the bridge and not displayed — issue #49) for a single row, for the
     /// pending-decision dialog's insight panel.
     pub(super) fn row_details_json(&self, id: &QString) -> QString {
+        use super::shown_names::{atoms, destination_keep, program_keep};
+
         let id = id.to_string();
         let Some(row) = self.store.row_by_id(&id) else {
             return QString::from("{}");
@@ -42,6 +44,16 @@ impl qobject::ConnectionsModel {
             shown_program: String,
             #[serde(rename = "shownDestination")]
             shown_destination: String,
+            /// Those in the pieces the banner may cut between, and how many
+            /// of the last pieces it must show (shown_names.rs).
+            #[serde(rename = "shownProgramAtoms")]
+            shown_program_atoms: Vec<String>,
+            #[serde(rename = "shownProgramKeep")]
+            shown_program_keep: usize,
+            #[serde(rename = "shownDestinationAtoms")]
+            shown_destination_atoms: Vec<String>,
+            #[serde(rename = "shownDestinationKeep")]
+            shown_destination_keep: usize,
         }
 
         let shown = |text: &str| match crate::app_names::escape_hidden(text) {
@@ -51,11 +63,13 @@ impl qobject::ConnectionsModel {
         let host = Some(&row.dst_host)
             .filter(|h| !h.is_empty())
             .unwrap_or(&row.dst_ip);
-        let host = match shown(host) {
+        let shown_host = match shown(host) {
             v6 if v6.contains(':') => format!("[{v6}]"),
             host => host,
         };
+        let destination = format!("{shown_host}:{}", row.dst_port);
         let program = row.process_path.as_deref().filter(|p| !p.is_empty());
+        let shown_program = shown(program.unwrap_or(&row.process));
 
         let details = RowDetails {
             process_path: row.process_path.as_deref().unwrap_or_default(),
@@ -71,8 +85,12 @@ impl qobject::ConnectionsModel {
                 row.process_path.as_deref().unwrap_or_default(),
             ),
             also_listed_by_default: crate::connections::outcome::may_be_listed_again(row),
-            shown_program: shown(program.unwrap_or(&row.process)),
-            shown_destination: format!("{host}:{}", row.dst_port),
+            shown_program_atoms: atoms(&shown_program),
+            shown_program_keep: program_keep(&shown_program, program.is_some()),
+            shown_destination_atoms: atoms(&destination),
+            shown_destination_keep: destination_keep(host, &shown_host, row.dst_port),
+            shown_program,
+            shown_destination: destination,
         };
         QString::from(&serde_json::to_string(&details).unwrap_or_else(|e| {
             tracing::error!(error = %e, "ConnectionsModel: row details serialize failed");

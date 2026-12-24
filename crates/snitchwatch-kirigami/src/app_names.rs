@@ -87,7 +87,7 @@ fn is_combining(c: char) -> bool {
 }
 
 /// Any Unicode mark that is drawn over or under its letter and so can stack.
-fn is_stacking(c: char) -> bool {
+pub(crate) fn is_stacking(c: char) -> bool {
     static MARK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[\p{Mn}\p{Me}]").expect("a fixed, valid pattern"));
     !c.is_ascii() && MARK.is_match(c.encode_utf8(&mut [0; 4]))

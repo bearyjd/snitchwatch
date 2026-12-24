@@ -8,11 +8,18 @@
 // a PlainText label.
 //
 // Its program and destination (host and port, from the model row) come first,
-// shortened in the middle: side by side when the window is short, where the
-// heading goes too. Then the answers, then the waiting text, which scrolls in
-// what is left. No answer works unless the program and destination are wholly
-// inside the window. When the answers move or change size, as when a banner
-// above arrives, they are armed afresh.
+// in an area whose height depends on the room and the font, never on who
+// holds, so no answer moves. They wrap there; too long, each loses its start,
+// cut between whole characters and escapes, marked "…", and where there is
+// more than one line another says so. The heading shows where they leave it
+// room. Then the answers, then the waiting text,
+// which scrolls in what is left.
+//
+// No answer works unless the program's file name and the host's registrable
+// domain with the port (all of an address) are on screen, inside the window;
+// otherwise a line stands for both and says to open the connection from
+// Review, whose details name it in full. When the answers move or change size,
+// as when a banner above arrives, they are armed afresh.
 //
 // "Allow" and "Deny" answer the holder with the Connections page's inline
 // semantics (InlineVerdicts.qml). As on a list row, Allow names the duration it
@@ -88,12 +95,24 @@ ColumnLayout {
     readonly property real room: banner.Window.height - banner.windowTop
     readonly property real identityRoom: banner.room - answerBlock.implicitHeight - Kirigami.Units.smallSpacing
     readonly property real lineHeight: Math.ceil(metrics.height)
-    readonly property bool identityStacked: banner.identityRoom >= banner.lineHeight * 2
-    readonly property bool headingShown: banner.identityRoom
-        >= heading.implicitHeight + banner.lineHeight * 4
-    // The program and destination are both there, whole, inside the window.
+    // Lines of the program and destination: up to six, three where the waiting
+    // text would otherwise have under two, never more than fit.
+    readonly property int identityLines: {
+        const fit = Math.max(0, Math.floor((banner.identityRoom - Kirigami.Units.smallSpacing)
+                                           / banner.lineHeight));
+        return Math.min(fit, Math.max(3, Math.min(6, fit - 2)));
+    }
+    readonly property string shortenedNote: "Full name: Review, open it"
+    readonly property string tooLongNote: "Too long: Review, open it"
+    // What the area draws, and whether an answer may rest on it.
+    readonly property var names: banner.layOut(identityBlock.width - Kirigami.Units.smallSpacing * 2,
+                                               banner.identityLines)
+    // It is drawn as laid out, inside the window.
     readonly property bool identityShown: banner.programText !== "" && banner.destinationText !== ""
-        && identityBlock.width > 0 && identityBlock.height >= identityBlock.implicitHeight - 0.5
+        && banner.names.ok === true
+        && programLabel.contentWidth <= programLabel.width + 0.5
+        && destinationLabel.contentWidth <= destinationLabel.width + 0.5
+        && identityBlock.height >= identityBlock.implicitHeight - 0.5
         && banner.windowTop + identityBlock.y >= 0
         && banner.windowTop + identityBlock.y + identityBlock.height <= banner.Window.height + 0.5
 
@@ -308,76 +327,193 @@ ColumnLayout {
             banner.answered = false;
     }
 
-    FontMetrics { id: metrics }
-
-    // Kept at its own height inside: Kirigami gives a hidden one none, and the
-    // layout is decided from it.
-    Item {
-        Layout.fillWidth: true
-        implicitHeight: banner.headingShown ? heading.implicitHeight : 0
-        // A layout takes an implicit height of 0 to mean "keep the old one".
-        Layout.preferredHeight: implicitHeight
-        opacity: banner.headingShown ? 1 : 0
-        clip: true
-
-        Kirigami.InlineMessage {
-            id: heading
-            width: parent.width
-            visible: true
-            property bool textTraceable: true
-            type: Kirigami.MessageType.Warning
-            text: "A connection is waiting for your answer."
-        }
+    FontMetrics {
+        id: metrics
+        font.bold: true
     }
 
-    // External text: PlainText, shortened in the middle so both ends stay.
+    // The width `text` takes, with a pixel to spare.
+    function wide(text) {
+        return metrics.advanceWidth(text) + 1;
+    }
+
+    // `atoms` in at most `max` lines of `width`, filled from the end so the
+    // end stays together on the last line. `lead` starts the first line, with
+    // "…" after it when atoms are left out. `kept` atoms are drawn.
+    function fill(atoms, lead, width, max) {
+        const lines = [];
+        let end = atoms.length;
+        // Where the longest run ending at `end` that fits after `head` starts.
+        const reach = head => {
+            let low = 0, high = end;
+            while (low < high) {
+                const middle = (low + high) >> 1;
+                if (banner.wide(head + atoms.slice(middle, end).join("")) <= width)
+                    high = middle;
+                else
+                    low = middle + 1;
+            }
+            return high;
+        };
+        while (end > 0 && lines.length < max) {
+            let start = reach(lead);
+            if (start === 0) {
+                lines.unshift(lead + atoms.slice(0, end).join(""));
+                end = 0;
+                break;
+            }
+            if (lines.length === max - 1) {
+                const cut = reach(lead + "…");
+                lines.unshift(lead + "…" + atoms.slice(cut, end).join(""));
+                end = cut;
+                break;
+            }
+            // All of it fits only without the lead: leave some for that line.
+            start = reach("") || start;
+            if (start === end)
+                break;
+            lines.unshift(atoms.slice(start, end).join(""));
+            end = start;
+        }
+        return { lines: lines, kept: atoms.length - end, cut: end > 0 };
+    }
+
+    // The fewest lines, up to `max`, that show the last `keep` atoms.
+    function fewest(atoms, lead, width, max, keep) {
+        for (let n = 1; n <= max; ++n)
+            if (banner.fill(atoms, lead, width, n).kept >= keep)
+                return n;
+        return max + 1;
+    }
+
+    // Both names whole; or cut, with a line saying so if there is one to spare;
+    // or a line alone when what says who they are doesn't fit.
+    function layOut(width, max) {
+        const id = banner.identity;
+        const program = id.shownProgramAtoms, destination = id.shownDestinationAtoms;
+        const nothing = { program: [], destination: [], note: "", side: false, ok: false };
+        // Read so a font change lays out again.
+        if (!program || !destination || !metrics.font || width <= 0 || max < 1)
+            return nothing;
+        if (max === 1) {
+            // Side by side, with no line for the note: "…" alone marks a cut.
+            const rest = width - Kirigami.Units.largeSpacing;
+            const keep = id.shownProgramKeep;
+            const shortest = (keep < program.length ? "…" : "") + program.slice(-keep).join("");
+            const d = banner.fill(destination, "→ ", rest - banner.wide(shortest), 1);
+            const p = banner.fill(program, "", rest - banner.wide(d.lines[0]), 1);
+            if (d.kept >= id.shownDestinationKeep && p.kept >= keep)
+                return { program: p.lines, destination: d.lines, note: "", side: true, ok: true,
+                         programCut: p.cut, destinationCut: d.cut };
+        } else {
+            let p = banner.fill(program, "", width, max);
+            let d = banner.fill(destination, "→ ", width, max);
+            if (!p.cut && !d.cut && p.lines.length + d.lines.length <= max)
+                return { program: p.lines, destination: d.lines, note: "", side: false, ok: true };
+            const left = max - (banner.wide(banner.shortenedNote) <= width ? 1 : 2);
+            const least = banner.fewest(program, "", width, left, id.shownProgramKeep);
+            if (least + banner.fewest(destination, "→ ", width, left, id.shownDestinationKeep) <= left) {
+                // The destination grows first, the program takes what is left.
+                d = banner.fill(destination, "→ ", width, left - least);
+                p = banner.fill(program, "", width, left - d.lines.length);
+                return { program: p.lines, destination: d.lines, note: banner.shortenedNote,
+                         side: false, ok: true, programCut: p.cut, destinationCut: d.cut };
+            }
+        }
+        return { program: [], destination: [], note: banner.tooLongNote, side: false, ok: false };
+    }
+
+    // External text: PlainText, in the lines laid out for it.
     component IdentityLabel: Controls.Label {
         id: part
+        property var lines: []
         property string full: ""
-        height: banner.lineHeight
+        property bool cut: false
+        visible: part.lines.length > 0
+        height: part.lines.length * banner.lineHeight
+        text: part.lines.join("\n")
         textFormat: Text.PlainText
-        elide: Text.ElideMiddle
-        font.bold: true
-        verticalAlignment: Text.AlignVCenter
+        font: metrics.font
+        lineHeightMode: Text.FixedHeight
+        lineHeight: banner.lineHeight
+        Accessible.name: part.full
         HoverTip {
             text: part.full
-            onlyWhen: part.truncated
+            onlyWhen: part.cut
         }
     }
 
     Rectangle {
         id: identityBlock
         Layout.fillWidth: true
-        implicitHeight: (banner.identityStacked ? 2 : 1) * banner.lineHeight + Kirigami.Units.smallSpacing
+        implicitHeight: banner.identityLines > 0
+            ? banner.identityLines * banner.lineHeight + Kirigami.Units.smallSpacing : 0
+        // A layout takes an implicit height of 0 to mean "keep the old one".
+        Layout.preferredHeight: implicitHeight
         color: Kirigami.Theme.backgroundColor
+        clip: true
 
-        // Side by side, neither takes the other's half.
+        readonly property real textWidth: identityBlock.width - Kirigami.Units.smallSpacing * 2
+        // The names sit on the answers; `namesTop` is where they begin.
+        readonly property int noteLines: banner.names.note === "" ? 0 : noteLabel.lineCount
+        readonly property real used: banner.lineHeight * (identityBlock.noteLines
+            + (banner.names.side ? 1 : banner.names.program.length + banner.names.destination.length))
+        readonly property real namesTop: identityBlock.height - identityBlock.used - Kirigami.Units.smallSpacing / 2
+
+        // Kept at its own height inside: Kirigami gives a hidden one none, and
+        // whether it fits is decided from it.
         Item {
-            id: identityLine
-            anchors.fill: parent
-            anchors.leftMargin: Kirigami.Units.smallSpacing
-            anchors.rightMargin: Kirigami.Units.smallSpacing
-            readonly property real half: (identityLine.width - Kirigami.Units.largeSpacing) / 2
+            readonly property bool shown: heading.implicitHeight <= identityBlock.namesTop
+            width: parent.width
+            height: heading.implicitHeight
+            opacity: shown ? 1 : 0
 
-            IdentityLabel {
-                id: programLabel
-                objectName: "holderProgram"
-                text: banner.programText
-                full: banner.programText
-                width: banner.identityStacked ? identityLine.width : Math.min(programLabel.implicitWidth,
-                    Math.max(identityLine.half, identityLine.width - Kirigami.Units.largeSpacing
-                             - destinationLabel.implicitWidth))
+            Kirigami.InlineMessage {
+                id: heading
+                width: parent.width
+                visible: true
+                property bool textTraceable: true
+                type: Kirigami.MessageType.Warning
+                text: "A connection is waiting for your answer."
             }
-            IdentityLabel {
-                id: destinationLabel
-                objectName: "holderDestination"
-                text: "→ " + banner.destinationText
-                full: "to " + banner.destinationText
-                Accessible.name: destinationLabel.full
-                x: banner.identityStacked ? 0 : programLabel.width + Kirigami.Units.largeSpacing
-                y: banner.identityStacked ? banner.lineHeight : 0
-                width: identityLine.width - destinationLabel.x
-            }
+        }
+
+        IdentityLabel {
+            id: programLabel
+            objectName: "holderProgram"
+            x: Kirigami.Units.smallSpacing
+            y: identityBlock.namesTop
+            width: banner.names.side ? banner.wide(programLabel.text) : identityBlock.textWidth
+            lines: banner.names.program
+            full: banner.programText
+            cut: banner.names.programCut === true
+        }
+        IdentityLabel {
+            id: destinationLabel
+            objectName: "holderDestination"
+            x: banner.names.side ? programLabel.x + programLabel.width + Kirigami.Units.largeSpacing
+                                 : Kirigami.Units.smallSpacing
+            y: banner.names.side ? identityBlock.namesTop : identityBlock.namesTop + programLabel.lines.length * banner.lineHeight
+            width: identityBlock.width - destinationLabel.x - Kirigami.Units.smallSpacing
+            lines: banner.names.destination
+            full: "to " + banner.destinationText
+            cut: banner.names.destinationCut === true
+        }
+        Controls.Label {
+            id: noteLabel
+            objectName: "holderNote"
+            visible: banner.names.note !== ""
+            x: Kirigami.Units.smallSpacing
+            y: identityBlock.height - identityBlock.noteLines * banner.lineHeight - Kirigami.Units.smallSpacing / 2
+            width: identityBlock.textWidth
+            textFormat: Text.PlainText
+            text: banner.names.note
+            wrapMode: Text.Wrap
+            lineHeightMode: Text.FixedHeight
+            lineHeight: banner.lineHeight
+            // With no names drawn, this is what names them.
+            Accessible.name: banner.names.ok ? banner.names.note
+                : banner.names.note + ". " + banner.programText + " to " + banner.destinationText
         }
     }
 

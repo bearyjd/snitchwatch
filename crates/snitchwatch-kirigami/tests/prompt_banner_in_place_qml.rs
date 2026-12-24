@@ -265,6 +265,13 @@ QtObject {
     // The holder text's viewport: what of it is on screen.
     function viewport() { return probe.banner.label.parent.parent; }
 
+    // The line that stands for names too long to show (the identity test
+    // covers what may be cut).
+    function tooLong() {
+        const note = probe.named("holderNote");
+        return note !== null && note.visible && note.text.startsWith("Too long");
+    }
+
     // One layout case: the holder's names, under the health banner or not.
     function layout(height, above, names) {
         const at = probe.pointSize + " pt, 500x" + height + (above ? ", under the health banner" : "")
@@ -281,18 +288,28 @@ QtObject {
             probe.check(probe.main.width === 500, at + "width " + probe.main.width);
             const n = probe.names[names];
             const ends = { "holderProgram": n.path, "holderDestination": n.host + ":443" };
+            // Only one line of room and a long file name leaves too little.
+            const off = probe.tooLong();
+            probe.check(off === (probe.pointSize === 24 && height === 400 && above && names === "long"),
+                        at + "too long: " + off);
             for (const what in ends) {
+                if (off) break;
                 const l = probe.named(what);
                 if (!l) { probe.check(false, at + "no " + what); continue; }
                 const r = probe.rect(l);
                 probe.check(l.visible && inside(r) && r.h >= l.implicitHeight - 0.5,
                             at + what + " not on screen whole: " + JSON.stringify(r));
-                probe.check(l.text.endsWith(ends[what]), at + what + " says '" + l.text + "'");
-                probe.check(l.elide === Text.ElideMiddle && l.textFormat === Text.PlainText, at + what + " format");
+                let drawn = l.text.replace(/\n/g, "").replace(/^→ /, "");
+                const cut = drawn.startsWith("…");
+                if (cut) drawn = drawn.slice(1);
+                probe.check(cut ? ends[what].endsWith(drawn) : drawn === ends[what],
+                            at + what + " says '" + l.text + "'");
+                // One line of room there, so even short names share it.
+                probe.check(!cut || names === "long" || (probe.pointSize === 24 && height === 400 && above),
+                            at + what + " is cut");
+                probe.check(!l.truncated && l.contentWidth <= l.width + 0.5, at + what + " overflows");
+                probe.check(l.textFormat === Text.PlainText, at + what + " format");
                 probe.check(l.font.pointSize === probe.pointSize, at + what + " font " + l.font.pointSize);
-                // Shortened, both ends still have room to show.
-                probe.check(!l.truncated || l.width >= 200, at + what + " is squeezed to " + l.width);
-                probe.check(names !== "long" || l.truncated, at + what + " was to be shortened");
                 for (const name of probe.answers) {
                     const b = probe.button(name);
                     probe.check(b !== null && probe.rect(b).y >= r.y + r.h - 0.5,
@@ -304,7 +321,7 @@ QtObject {
                 if (!b) { probe.check(false, at + name + " is not in the banner"); continue; }
                 probe.check(b.font.pointSize === probe.pointSize, at + name + " font " + b.font.pointSize);
                 probe.check(inside(probe.rect(b)), at + name + " outside: " + JSON.stringify(probe.rect(b)));
-                probe.check(b.enabled, at + name + " is disabled");
+                probe.check(b.enabled === (name === "Review" || !off), at + name + " enabled: " + b.enabled);
             }
             // The waiting-time prose comes last and scrolls, in what is left.
             const label = probe.banner.label;
@@ -339,7 +356,7 @@ QtObject {
             probe.tc.keyClick(Qt.Key_End);
             probe.check(end() <= bottom, at + "End cannot reach the last line");
             view.contentY = 0;
-        }, () => probe.armed() && probe.ticks > 6);
+        }, () => (probe.armed() || probe.tooLong()) && probe.ticks > 6);
     }
 
     // No answer (nor Review) moves between prompts, whatever Allow says and

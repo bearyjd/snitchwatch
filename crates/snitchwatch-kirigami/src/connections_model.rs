@@ -52,6 +52,7 @@ mod qt_interface;
 mod queries;
 mod retries;
 mod roles;
+mod shown_names;
 #[cfg(test)]
 mod tests;
 mod toggles;
