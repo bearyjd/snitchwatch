@@ -26,6 +26,7 @@ pub(crate) fn config() -> CaptureConfig {
         queue_max_count: super::writer::QUEUE_MAX_COUNT,
         admission,
         heartbeat_every: std::time::Duration::from_secs(3600),
+        idle_beat_every: std::time::Duration::from_secs(3600),
         pause_min: std::time::Duration::from_millis(500),
         pause_max: std::time::Duration::from_secs(60),
         expiry_every: std::time::Duration::from_secs(600),

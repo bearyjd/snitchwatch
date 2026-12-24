@@ -70,6 +70,8 @@ Window {
 
     function expect(ok, what) { if (!ok) probe.failures.push(what); }
     function elapsed() { return Date.now() - probe.phaseStart; }
+    // Saving syncs to disk, which can take over a second on a busy machine.
+    function ready(done) { return done || probe.elapsed() > 5000; }
     function next() { probe.phase++; probe.phaseStart = Date.now(); }
 
     Timer {
@@ -96,7 +98,7 @@ Window {
                     sc.refreshPreferences();
                     sc.chooseDefaultDuration("until_quit");
                     probe.next();
-                } else if (probe.phase === 1 && probe.elapsed() > 400) {
+                } else if (probe.phase === 1 && probe.ready(sc.preferencesLoaded && sc.defaultDuration === "until_restart")) {
                     probe.expect(sc.preferencesLoaded === true, "preferences loaded");
                     probe.expect(sc.defaultDuration === "until_restart",
                                  "the old token is renamed: " + sc.defaultDuration);
@@ -111,7 +113,7 @@ Window {
                     choice.reviewButton.clicked();
                     probe.expect(probe.reviewAsked === true, "the recommended-rules page is requested");
                     probe.next();
-                } else if (probe.phase === 2 && probe.elapsed() > 400) {
+                } else if (probe.phase === 2 && probe.ready(sc.silentMode === "deny")) {
                     probe.expect(sc.silentMode === "deny", "Deny saved: " + sc.silentMode);
                     sc.chooseSilentMode("bogus");
                     choice.selected = "allow";
@@ -119,7 +121,7 @@ Window {
                     choice.continueButton.clicked();
                     probe.expect(probe.chosenSignalled === true, "Continue reports the choice");
                     probe.next();
-                } else if (probe.phase === 3 && probe.elapsed() > 400) {
+                } else if (probe.phase === 3 && probe.ready(sc.silentMode === "allow")) {
                     probe.expect(sc.silentMode === "allow", "Allow saved over Deny: " + sc.silentMode);
                     done = true;
                 }

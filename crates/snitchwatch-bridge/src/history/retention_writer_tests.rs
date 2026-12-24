@@ -187,7 +187,8 @@ fn the_writer_seeds_admission_from_the_database_then_expires_and_releases() {
 
 #[test]
 fn a_pass_after_a_clock_jump_is_skipped_and_the_next_one_goes_ahead() {
-    let live = live(4, |_| {});
+    // It counts beats, so it wants one on every tick.
+    let live = live(4, |c| c.idle_beat_every = c.heartbeat_every);
     // The writer has taken its clock baseline once it has beaten twice.
     wait_for("the baseline", || live.capture.stats().heartbeats >= 2);
     live.clock.store(NOW + 365 * DAY_MS, Ordering::SeqCst);
