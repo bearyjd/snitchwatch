@@ -25,8 +25,8 @@ Status: in progress, 2026-12-23. Component A, bridge only.
    and retried after a pause, on the GUI's and the daemon's listener. Any other
    error still ends the server.
 4. If the GUI or the daemon server ends without a shutdown request, the bridge
-   saves its state and exits non-zero, so systemd restarts it. Unfinished
-   blocking work can delay that exit by 8 s at most. The daemon server ends
+   saves its state and exits non-zero, so systemd restarts it. A stuck save
+   or other blocking work can delay that exit by 8 s at most. The daemon server ends
    only once its open connections have, which the daemon does on GOAWAY.
 
 ## Not changed

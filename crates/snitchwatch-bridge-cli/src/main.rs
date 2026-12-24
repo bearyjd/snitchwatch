@@ -137,12 +137,30 @@ async fn run_bridge() -> Result<()> {
         }
         server = bridge.server_ended() => Some(server),
     };
+    if failed.is_some() {
+        exit_after(EXIT_GRACE)?;
+    }
     bridge.shutdown();
     match failed {
         None => Ok(()),
         // A failed exit, so `Restart=on-failure` starts a working bridge.
         Some(server) => anyhow::bail!("the {server} server stopped unexpectedly"),
     }
+}
+
+/// Exit with a failure `grace` from now, whatever is still running then.
+/// `RunningBridge::shutdown` saves state on this thread, and a save stuck on
+/// a bad disk must not keep a bridge that stopped serving from restarting.
+fn exit_after(grace: std::time::Duration) -> Result<()> {
+    std::thread::Builder::new()
+        .name("exit-deadline".into())
+        .spawn(move || {
+            std::thread::sleep(grace);
+            tracing::error!("the final saves did not finish in time; exiting without them");
+            std::process::exit(1);
+        })
+        .context("failed to start the exit deadline")?;
+    Ok(())
 }
 
 /// Block until the process is asked to stop.
