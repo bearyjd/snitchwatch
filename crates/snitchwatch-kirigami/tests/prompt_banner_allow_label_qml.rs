@@ -103,6 +103,20 @@ Controls.ApplicationWindow {
     function allow() {
         return probe.find(banner, it => String(it.text).startsWith("Allow") && it.clicked !== undefined && it.visible);
     }
+    function holderWith(fields) {
+        const id = "1:" + (++probe.holders);
+        probe.apply("insertConnectionRows", [Object.assign(probe.row(id, "/usr/bin/app"), fields)]);
+        statusStub.rowId = id;
+    }
+    function identity(what, program, destination) {
+        const text = name => {
+            const l = probe.find(banner, it => it.objectName === name);
+            return l ? String(l.Accessible.name) : "(none)";
+        };
+        probe.check(text("holderProgram") === program, what + ": program '" + text("holderProgram") + "'");
+        probe.check(text("holderDestination") === "to " + destination,
+                    what + ": destination '" + text("holderDestination") + "'");
+    }
     function deny() { return probe.find(banner, it => it.text === "Deny" && it.clicked !== undefined && it.visible); }
     function ready() { const b = probe.allow(); return banner.armed && b !== null && b.enabled && b.width > 0; }
     // What a press is aimed by: the banner's items and the focus.
@@ -185,6 +199,28 @@ Controls.ApplicationWindow {
         probe.steps.push(() => { Durations.defaultToken = "forever"; });
         probe.pressAcross("an unannounced bridge change (Deny)", probe.deny, () => { probe.bridge.appBound = false; });
         probe.denySends("after an unannounced bridge change", "too old", "this_time");
+        // The identity is the model row's, with hidden characters shown.
+        const identities = [
+            ["a path and host", {}, "/usr/bin/app", "example.com:443"],
+            ["no path", { processPath: null }, "app", "example.com:443"],
+            ["no host name", { dstHost: "" }, "/usr/bin/app", "1.1.1.1:443"],
+            ["an IPv6 address", { dstHost: "", dstIp: "2001:db8::1" }, "/usr/bin/app", "[2001:db8::1]:443"],
+            ["bidi and control characters", { processPath: "/tmp/\u202egnp.exe", dstHost: "a\u200b.example\n.com" },
+             "/tmp/\\u{202e}gnp.exe", "a\\u{200b}.example\\n.com:443"],
+        ];
+        for (const [what, fields, program, destination] of identities) {
+            probe.steps.push(() => { probe.holderWith(fields); });
+            probe.answering(() => { probe.identity(what, program, destination); });
+        }
+        // The destination changing under a press: nothing is sent.
+        for (const button of [probe.allow, probe.deny]) {
+            probe.pressAcross("a new destination", button, () => {
+                const changed = probe.row(statusStub.rowId, "/usr/bin/app");
+                changed.dstHost = "elsewhere.example";
+                probe.apply("updateConnectionRows", [changed]);
+            });
+            probe.answering(() => { probe.identity("after the change", "/usr/bin/app", "elsewhere.example:443"); });
+        }
         probe.changedUnderPress("a Settings duration change", () => { Durations.defaultToken = "for_5_minutes"; },
                                 "Allow (5 minutes)", "for_5_minutes");
         probe.steps.push(() => { Durations.defaultToken = "this_time"; probe.holder("/usr/bin/app", true); });

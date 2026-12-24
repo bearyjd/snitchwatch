@@ -43,12 +43,14 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
         5,
         &[],
     ),
-    // Left: Deny's tooltip, which the pointer can't reach to select.
+    // Left: Deny's tooltip, which the pointer can't reach to select, and the
+    // program and destination, which shorten in the middle (a TextEdit can't;
+    // the waiting text below them is selectable).
     (
         "PromptSlotBanner.qml",
         include_str!("../qml/PromptSlotBanner.qml"),
         1,
-        &["color: palette.toolTipText"],
+        &["color: palette.toolTipText", "elide: Text.ElideMiddle"],
     ),
     (
         "BackgroundGroupBar.qml",

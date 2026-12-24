@@ -1,8 +1,11 @@
 //! `PromptSlotBanner.qml` where it really sits: the real `main.qml`, over a
 //! real page, at the minimum window width and at three font sizes.
 //!
-//!   * Every answer is in the banner's own row, inside the window, and the
-//!     holder line can be read.
+//!   * The program and destination and every answer are inside the window, at
+//!     both heights, under the daemon-health banner or not, for short and very
+//!     long names. With them off the window, nothing answers.
+//!   * No answer moves from one prompt to the next, and the area of an
+//!     answered last prompt keeps pointer input for one double-click.
 //!   * The banner takes every click, touch, wheel turn and hover over its own
 //!     area, so a second click on a just-disabled answer reaches nothing
 //!     beneath; outside it, and with it hidden, the page gets them.
@@ -113,7 +116,22 @@ QtObject {
     property int holders: 0
     property string still: ""
     property bool stepping: false
+    property int reviews: 0
+    property int enabledChanges: 0
+    // Not a property: counted from inside the banner's bindings.
+    readonly property var counts: ({ reads: 0 })
+    property bool later: true
+    property bool freeOnAnswer: false
 
+    // What the daemon-health banner says of a problem (daemon_health_model.rs).
+    readonly property string healthProblem: "Daemon or firewall issue reported — see Daemon Health for details"
+    readonly property var names: ({
+        "ordinary": { path: "/usr/bin/app", host: "example.com" },
+        "long": { path: "/opt/vendor-with-a-long-name/releases/2026.12.24/lib/helpers/background-sync-agent",
+                  host: "telemetry-ingest.eu-central-1.internal.analytics.vendor-with-a-long-name.example.com" },
+        "unknown": { path: null, host: "example.com" }
+    })
+    property string firstProse: ""
     property QtObject statusStub: QtObject {
         property bool supported: true
         property bool held: false
@@ -125,12 +143,14 @@ QtObject {
     }
     property QtObject feedStub: QtObject {
         property bool ok: true
-        function appBoundRulesFor(rowId) { return true; }
+        function appBoundRulesFor(rowId) { probe.counts.reads += 1; return true; }
         function submitVerdict(rowId, choice, scope, duration, bindable) {
             probe.sent = probe.sent.concat([rowId + ":" + choice]);
+            // The last prompt: the slot is free at once.
+            if (probe.freeOnAnswer) probe.statusStub.held = false;
             return true;
         }
-        function decideLaterFor(rowId) { return true; }
+        function decideLaterFor(rowId) { return probe.later; }
         function decideLater(rowId) { probe.sent = probe.sent.concat([rowId + ":later"]); return true; }
     }
     property TestCase tc: TestCase { name: "inPlace"; when: false }
@@ -172,14 +192,15 @@ QtObject {
         probe.tc.mouseMove(probe.main.contentItem, p.x, p.y);
     }
 
-    function nextHolder() {
+    function nextHolder(names) {
         const id = "1:" + (++probe.holders);
         probe.main.connectionsModelRef.applyServerMessageJson(JSON.stringify(
-            { action: "insertConnectionRows", rows: [probe.row(id)] }));
+            { action: "insertConnectionRows", rows: [probe.row(id, names)] }));
         probe.statusStub.rowId = id;
     }
-    function row(id) {
-        return { id: id, process: "app", processPath: "/usr/bin/app", dstHost: "example.com",
+    function row(id, names) {
+        const n = probe.names[names || "ordinary"];
+        return { id: id, process: "app", processPath: n.path, dstHost: n.host,
                  dstIp: "1.1.1.1", dstPort: 443, protocol: "tcp", direction: "outgoing",
                  action: null, bytesSent: 0, bytesReceived: 0, startedAtMs: 1 };
     }
@@ -188,12 +209,41 @@ QtObject {
     }
     // What a press is aimed by: the banner's items and the focus.
     function signature(item) {
-        let out = item.visible + "," + item.enabled + "," + Math.round(item.x) + "," + Math.round(item.y) + ","
+        let out = (item === probe.banner ? probe.rect(item).y + ";" : "") + item.visible + "," + item.enabled + "," + Math.round(item.x) + "," + Math.round(item.y) + ","
             + Math.round(item.width) + "," + Math.round(item.height) + ";";
         for (let i = 0; i < item.children.length; ++i) out += probe.signature(item.children[i]);
         return out;
     }
     function add(run, ready) { probe.steps.push({ run: run, ready: ready }); }
+    function named(name) { return probe.find(probe.banner, it => it.objectName === name); }
+    function inBanner(item) {
+        for (let it = item; it; it = it.parent) if (it === probe.banner) return true;
+        return false;
+    }
+    // The offscreen focus-in is queued until a synthetic key flushes it.
+    function activate() { probe.main.requestActivate(); probe.tc.keyClick(Qt.Key_Shift); }
+    // The daemon-health banner: the sibling whose action is "Details".
+    function health() {
+        const siblings = probe.banner.parent.children;
+        for (let i = 0; i < siblings.length; ++i) {
+            const s = siblings[i];
+            if (s.actions !== undefined && s.actions.length === 1 && s.actions[0].text === "Details") return s;
+        }
+        return null;
+    }
+    // That banner alone above the prompt, or nothing: a held prompt means a
+    // connected bridge, so the bridge banner is never there with it.
+    function setAbove(text) {
+        const siblings = probe.banner.parent.children;
+        for (let i = 0; i < siblings.length; ++i)
+            if (siblings[i] !== probe.banner && siblings[i].z === 999) siblings[i].visible = false;
+        const health = probe.health();
+        probe.check(health !== null, "no daemon-health banner");
+        if (health && text !== "") {
+            health.text = text;
+            health.visible = true;
+        }
+    }
 
     // Enabled page controls (not the banner's) whose rectangle passes `matches`.
     function pageControls(matches) {
@@ -212,43 +262,129 @@ QtObject {
     // The holder text's viewport: what of it is on screen.
     function viewport() { return probe.banner.label.parent.parent; }
 
-    // `above`: another banner sits over this one, which may then run short of
-    // height at the minimum window.
-    function layout(height, above) {
-        probe.add(() => { probe.main.height = height; });
+    // One layout case: the holder's names, under the health banner or not.
+    function layout(height, above, names) {
+        const at = probe.pointSize + " pt, 500x" + height + (above ? ", under the health banner" : "")
+            + ", " + names + " names: ";
         probe.add(() => {
-            const at = probe.pointSize + " pt, 500x" + height + (above ? ", under a banner" : "") + ": ";
-            const inside = r => r.x >= 0 && r.y >= 0 && r.x + r.w <= probe.main.width + 0.5
+            probe.main.height = height;
+            probe.setAbove(above ? probe.healthProblem : "");
+            probe.nextHolder(names);
+        });
+        probe.add(() => {
+            probe.activate();
+            const inside = r => r.x >= -0.5 && r.y >= -0.5 && r.x + r.w <= probe.main.width + 0.5
                 && r.y + r.h <= probe.main.height + 0.5;
             probe.check(probe.main.width === 500, at + "width " + probe.main.width);
+            const n = probe.names[names];
+            const ends = { "holderProgram": n.path, "holderDestination": n.host + ":443" };
+            for (const what in ends) {
+                const l = probe.named(what);
+                if (!l) { probe.check(false, at + "no " + what); continue; }
+                const r = probe.rect(l);
+                probe.check(l.visible && inside(r) && r.h >= l.implicitHeight - 0.5,
+                            at + what + " not on screen whole: " + JSON.stringify(r));
+                probe.check(l.text.endsWith(ends[what]), at + what + " says '" + l.text + "'");
+                probe.check(l.elide === Text.ElideMiddle && l.textFormat === Text.PlainText, at + what + " format");
+                probe.check(l.font.pointSize === probe.pointSize, at + what + " font " + l.font.pointSize);
+                // Shortened, both ends still have room to show.
+                probe.check(!l.truncated || l.width >= 200, at + what + " is squeezed to " + l.width);
+                probe.check(names !== "long" || l.truncated, at + what + " was to be shortened");
+                for (const name of probe.answers) {
+                    const b = probe.button(name);
+                    probe.check(b !== null && probe.rect(b).y >= r.y + r.h - 0.5,
+                                at + what + " does not come before " + name);
+                }
+            }
             for (const name of probe.answers.concat(["Review"])) {
                 const b = probe.button(name);
                 if (!b) { probe.check(false, at + name + " is not in the banner"); continue; }
                 probe.check(b.font.pointSize === probe.pointSize, at + name + " font " + b.font.pointSize);
                 probe.check(inside(probe.rect(b)), at + name + " outside: " + JSON.stringify(probe.rect(b)));
+                probe.check(b.enabled, at + name + " is disabled");
             }
+            // The waiting-time prose comes last and scrolls, in what is left.
             const label = probe.banner.label;
-            probe.check(label.font.pointSize === probe.pointSize, at + "holder font " + label.font.pointSize);
-            probe.check(label.contentWidth <= label.width + 0.5, at + "holder line cut at the side");
             const view = probe.viewport();
-            const shown = probe.rect(view);
-            const text = probe.rect(label);
-            // The first two lines carry "program → host".
-            const two = 2 * label.contentHeight / Math.max(1, label.lineCount);
-            probe.notes.push(at + "banner " + Math.round(probe.banner.height) + ", text " + Math.round(text.h)
-                             + " shown " + Math.round(Math.min(shown.h, text.h)));
-            if (above && height < 640) return;
-            probe.check(shown.x >= 0 && shown.x + shown.w <= probe.main.width + 0.5 && text.y >= shown.y - 0.5
-                        && text.y + two <= Math.min(shown.y + shown.h, probe.main.height) + 0.5,
-                        at + "program and host not on screen: " + JSON.stringify(text));
-            probe.check(inside(shown) || inside(text), at + "holder text runs off the window: " + JSON.stringify(shown));
+            const top = probe.rect(view);
+            const line = label.contentHeight / Math.max(1, label.lineCount);
+            probe.notes.push(at + "banner top " + Math.round(probe.rect(probe.banner).y) + ", height "
+                             + Math.round(probe.banner.height) + ", prose viewport " + Math.round(view.height));
+            if (view.height < line) return;
+            probe.check(top.y + top.h <= probe.main.height + 0.5, at + "prose viewport runs off the window");
+            if (!view.interactive) return;
+            const bar = probe.find(view, it => it.orientation === Qt.Vertical && it.policy !== undefined);
+            probe.check(bar !== null && probe.rect(label).x + label.width <= probe.rect(bar).x + 0.5,
+                        at + "the scroll bar covers the text");
             const end = () => { const t = probe.rect(label); return t.y + t.h; };
-            const bottom = Math.min(shown.y + shown.h, probe.main.height) + 0.5;
-            const middle = { x: shown.x + shown.w / 2, y: shown.y + Math.min(shown.h, text.h) / 2 };
-            for (let i = 0; i < 40 && end() > bottom; ++i) { probe.wheel(middle); probe.tc.wait(50); }
+            const bottom = top.y + top.h + 0.5;
+            const middle = { x: top.x + top.w / 2, y: top.y + top.h / 2 };
+            for (let i = 0; i < 60 && end() > bottom; ++i) { probe.wheel(middle); probe.tc.wait(50); }
             probe.tc.wait(600);
-            probe.check(end() <= bottom, at + "the last line cannot be reached: ends at " + end() + " of " + bottom);
-            if (view.contentY !== undefined) view.contentY = 0;
+            probe.check(end() <= bottom, at + "the wheel cannot reach the last line: " + end() + " of " + bottom);
+            view.contentY = 0;
+            // And by keyboard, after Review in the Tab order.
+            probe.button("Review").forceActiveFocus(Qt.TabFocusReason);
+            probe.tc.keyClick(Qt.Key_Tab);
+            probe.check(probe.main.activeFocusItem === view, at + "Tab from Review reaches "
+                        + probe.main.activeFocusItem);
+            probe.check(String(view.Accessible.name) !== "", at + "the scrolling text has no name");
+            for (let i = 0; i < 60 && end() > bottom; ++i) probe.tc.keyClick(Qt.Key_Down);
+            probe.check(end() <= bottom, at + "Down cannot reach the last line");
+            probe.tc.keyClick(Qt.Key_Home);
+            probe.check(view.contentY === 0, at + "Home leaves " + view.contentY);
+            probe.tc.keyClick(Qt.Key_End);
+            probe.check(end() <= bottom, at + "End cannot reach the last line");
+            view.contentY = 0;
+        }, () => probe.armed() && probe.ticks > 6);
+    }
+
+    // No answer (nor Review) moves between prompts, whatever Allow says and
+    // whether "Decide later" is offered.
+    function steady(width) {
+        const seen = {};
+        const rows = {};
+        const all = probe.answers.concat(["Review"]);
+        const states = [["until_restart", "ordinary"], ["forever", "ordinary"],
+                        ["until_restart", "unknown"], ["for_5_minutes", "ordinary"]];
+        for (const later of [true, false]) {
+            for (const state of states) {
+                const at = probe.pointSize + " pt, " + width + " wide, " + state.join(" ")
+                    + (later ? "" : ", no Decide later") + ": ";
+                probe.add(() => {
+                    probe.main.width = width;
+                    probe.main.height = 640;
+                    probe.later = later;
+                    Durations.defaultToken = state[0];
+                    probe.nextHolder(state[1]);
+                });
+                probe.add(() => {
+                    for (const name of all) {
+                        const b = name.startsWith("Allow")
+                            ? probe.find(probe.banner, it => String(it.text).startsWith("Allow")
+                                         && it.clicked !== undefined && it.visible)
+                            : probe.button(name);
+                        if (name === "Decide later" && !later) {
+                            probe.check(b === null, at + "Decide later is shown");
+                            continue;
+                        }
+                        if (!b) { probe.check(false, at + name + " is not there"); continue; }
+                        const r = probe.rect(b);
+                        const now = [r.x, r.y, r.w, r.h].map(Math.round).join(",");
+                        rows[Math.round(r.y)] = true;
+                        if (seen[name] === undefined) seen[name] = now;
+                        probe.check(seen[name] === now, at + name + " moved from " + seen[name] + " to " + now);
+                    }
+                }, () => probe.banner.armed && probe.ticks > 4);
+            }
+        }
+        probe.add(() => {
+            probe.notes.push(probe.pointSize + " pt, " + width + " wide: answers on "
+                             + Object.keys(rows).length + " row(s)");
+            probe.main.width = 500;
+            probe.later = true;
+            Durations.defaultToken = "until_restart";
+            probe.nextHolder();
         });
     }
 
@@ -274,6 +410,7 @@ QtObject {
         probe.banner.status = probe.statusStub;
         probe.banner.bridgeFeed = probe.feedStub;
         probe.banner.armDelayMs = 150;
+        probe.firstProse = probe.statusStub.text;
         // The longest Allow label.
         Durations.defaultToken = "until_restart";
 
@@ -291,18 +428,87 @@ QtObject {
             probe.statusStub.held = true;
         });
         probe.add(() => {}, () => probe.armed() && probe.ticks > 6);
-        // With the bridge banner above, then without it, as when a prompt is
-        // held: a held prompt means a connected bridge.
-        probe.layout(400, true);
-        probe.layout(640, true);
+        for (const height of [400, 640])
+            for (const above of [true, false])
+                for (const names of ["ordinary", "long"])
+                    probe.layout(height, above, names);
+        probe.add(() => { probe.main.height = 640; probe.setAbove(""); });
+        for (const width of [500, 900, 1400])
+            probe.steady(width);
+        // Neither the health banner arriving nor the waiting time moving on
+        // turns an answer off.
+        probe.add(() => { probe.main.height = 400; });
         probe.add(() => {
-            const siblings = probe.banner.parent.children;
-            for (let i = 0; i < siblings.length; ++i)
-                if (siblings[i] !== probe.banner && siblings[i].z === 999) siblings[i].visible = false;
+            for (const name of ["Allow (Until firewall restarts)", "Deny"])
+                probe.button(name).enabledChanged.connect(() => probe.enabledChanges += 1);
+            probe.health().text = probe.healthProblem;
+            probe.health().visible = true;
+        }, () => probe.armed() && probe.ticks > 6);
+        probe.add(() => {
+            probe.check(probe.enabledChanges === 0, "the health banner arriving toggled an answer "
+                        + probe.enabledChanges + " times");
+            probe.statusStub.text = "app → example.com has been waiting for your answer for 59 s.";
+        }, () => probe.ticks > 10);
+        probe.add(() => { probe.statusStub.text = probe.firstProse; }, () => probe.ticks > 10);
+        probe.add(() => {
+            probe.check(probe.enabledChanges === 0, "the prose changing toggled an answer "
+                        + probe.enabledChanges + " times");
+        }, () => probe.ticks > 10);
+        // Pushed off the window: nothing answers, Review still works, and back
+        // on it the arming delay runs again.
+        probe.add(() => {
+            probe.banner.reviewRequested.connect(() => probe.reviews += 1);
+            probe.banner.armDelayMs = 1500;
+            probe.nextHolder();
         });
-        probe.add(() => {}, () => probe.armed() && probe.ticks > 6);
-        probe.layout(400, false);
-        probe.layout(640, false);
+        probe.add(() => {
+            probe.health().text = probe.healthProblem + (" " + probe.healthProblem).repeat(40);
+        }, () => probe.armed() && probe.ticks > 3);
+        probe.add(() => {
+            probe.activate();
+            const l = probe.named("holderDestination");
+            probe.check(l !== null && probe.rect(l).y + probe.rect(l).h > probe.main.height,
+                        "the forced case does not push the destination off the window");
+            probe.sent = [];
+            for (const name of probe.answers) {
+                const b = probe.button(name);
+                probe.check(b !== null && !b.enabled, name + " is enabled with the destination off the window");
+                if (!b) continue;
+                probe.click(probe.centre(b));
+                b.forceActiveFocus(Qt.TabFocusReason);
+                probe.tc.keyClick(Qt.Key_Space);
+                probe.tc.keyClick(Qt.Key_Select);
+                b.clicked();
+            }
+            probe.check(probe.sent.length === 0, "off the window, sent " + JSON.stringify(probe.sent));
+        }, () => probe.ticks > 40);
+        probe.add(() => { probe.health().text = probe.healthProblem; }, () => probe.ticks > 3);
+        probe.add(() => {
+            const b = probe.button("Deny");
+            probe.check(b !== null && !b.enabled, "Deny is enabled the moment the destination is back");
+        });
+        probe.add(() => {
+            probe.check(probe.armed(), "never armed once back on the window");
+            probe.health().text = probe.healthProblem + (" " + probe.healthProblem).repeat(40);
+        }, () => probe.armed() && probe.ticks > 3);
+        probe.add(() => {
+            probe.activate();
+            const review = probe.button("Review");
+            probe.check(review !== null && review.enabled, "Review is disabled with the destination off the window");
+            probe.reviews = 0;
+            review.forceActiveFocus(Qt.TabFocusReason);
+            probe.tc.keyClick(Qt.Key_Space);
+            probe.check(probe.reviews === 1, "Review emitted " + probe.reviews + " times");
+            probe.banner.armDelayMs = 150;
+        }, () => probe.ticks > 6);
+        // Back over a real page with rows to hit, with nothing above.
+        probe.add(() => {
+            probe.main.pageStack.clear();
+            probe.main.pageStack.push(probe.main.globalDrawer.pages.connections.createObject(probe.main));
+            probe.setAbove("");
+            probe.main.height = 640;
+            probe.nextHolder();
+        });
 
         // A second click on a just-answered button: nothing beneath gets it.
         for (const name of probe.answers) {
@@ -496,6 +702,92 @@ QtObject {
         probe.add(() => {
             for (const kind in kinds)
                 probe.check(got(kind, was["holder text"]), "with the banner hidden, " + kind + " was not heard");
+        });
+        // The last prompt answered: its area keeps pointer input for one
+        // double-click, and no longer. The keyboard is never held up.
+        const prompt = () => {
+            probe.freeOnAnswer = false;
+            probe.banner.armDelayMs = 150;
+            probe.statusStub.held = true;
+            probe.nextHolder();
+        };
+        const answerLast = () => {
+            const p = probe.centre(probe.button("Deny"));
+            probe.freeOnAnswer = true;
+            probe.sent = [];
+            probe.click(p);
+            probe.check(probe.sent.length === 1 && !probe.banner.visible, "the last answer: " + probe.sent);
+            return p;
+        };
+        const pointerKinds = ["left", "right", "double", "touch", "wheel", "hover"];
+        probe.add(prompt);
+        probe.add(() => {
+            probe.activate();
+            const p = answerLast();
+            for (const kind of pointerKinds)
+                probe.check(!got(kind, p), "just after the last answer, " + kind + " went through: "
+                            + JSON.stringify(probe.heard));
+            const field = probe.find(probe.main.pageStack, it => it.cursorPosition !== undefined && it.readOnly === false
+                                     && it.visible && it.enabled);
+            field.forceActiveFocus();
+            field.text = "";
+            probe.tc.keyClick(Qt.Key_A);
+            probe.check(field.text === "a", "just after the last answer the keyboard typed '" + field.text + "'");
+            field.text = "";
+            // A new prompt inside the interval is not covered by the old area.
+            probe.freeOnAnswer = false;
+            probe.statusStub.held = true;
+            probe.nextHolder();
+        }, () => probe.armed() && probe.ticks > 3);
+        probe.add(() => {
+            probe.reviews = 0;
+            probe.click(probe.centre(probe.button("Review")));
+            probe.check(probe.reviews === 1, "Review of the next prompt is covered");
+        });
+        probe.add(prompt);
+        probe.add(() => {
+            const p = answerLast();
+            probe.tc.wait(Qt.styleHints.mouseDoubleClickInterval + 200);
+            for (const kind of pointerKinds)
+                probe.check(got(kind, p), "a double-click interval later, " + kind + " is still swallowed");
+        }, () => probe.armed() && probe.ticks > 3);
+        probe.add(prompt);
+        probe.add(() => {
+            const p = probe.centre(probe.button("Deny"));
+            probe.statusStub.held = false;
+            for (const kind of pointerKinds)
+                probe.check(got(kind, p), "hidden without an answer, " + kind + " was swallowed");
+        }, () => probe.armed() && probe.ticks > 3);
+        // Hidden, the model changing is not read.
+        probe.add(() => {
+            probe.counts.reads = 0;
+            probe.main.connectionsModelRef.applyServerMessageJson(JSON.stringify(
+                { action: "updateConnectionRows", rows: [probe.row(probe.statusStub.rowId, "long")] }));
+            probe.check(probe.counts.reads === 0, "hidden, the banner read the model " + probe.counts.reads + " times");
+        }, () => probe.ticks > 6);
+        // The focus after an answer is on a named, outlined row; when the
+        // banner goes it returns to where it was.
+        let before = null;
+        probe.add(prompt);
+        probe.add(() => {
+            probe.activate();
+            before = probe.find(probe.main.pageStack, it => it.cursorPosition !== undefined && it.readOnly === false
+                                && it.visible && it.enabled);
+            before.forceActiveFocus();
+            probe.button("Deny").forceActiveFocus(Qt.TabFocusReason);
+            probe.tc.keyClick(Qt.Key_Space);
+            const spot = probe.main.activeFocusItem;
+            probe.check(probe.inBanner(spot) && String(spot.Accessible.name) !== "",
+                        "after an answer the focus is on an unnamed " + spot);
+            const ring = probe.named("answersFocus");
+            probe.check(ring !== null && ring.visible, "the focused row shows nothing");
+            probe.statusStub.held = false;
+        }, () => probe.armed() && probe.ticks > 3);
+        probe.add(() => {
+            probe.check(probe.main.activeFocusItem === before, "with the banner gone the focus is on "
+                        + probe.main.activeFocusItem);
+        }, () => probe.ticks > 4);
+        probe.add(() => {
             probe.sentinel.destroy();
             probe.statusStub.held = true;
             probe.banner.armDelayMs = 150;
@@ -508,7 +800,7 @@ QtObject {
 
     // A hang still reports: quit, and the missing marker fails the test.
     property Timer watchdog: Timer {
-        interval: 100000
+        interval: 170000
         running: true
         onTriggered: {
             probe.failures.push("watchdog: stuck at step " + probe.step + " of " + probe.steps.length);
