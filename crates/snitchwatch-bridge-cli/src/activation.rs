@@ -1,6 +1,7 @@
 //! Strict systemd socket-activation loader for the system bridge mode.
 use anyhow::{bail, Context, Result};
 use snitchwatch_bridge::daemon_peer::UnixPeerInfo;
+use snitchwatch_bridge::ws_server::{accept_error_passes, ACCEPT_RETRY};
 use std::collections::HashMap;
 use std::os::fd::{FromRawFd, RawFd};
 use std::pin::Pin;
@@ -248,6 +249,24 @@ impl AsyncWrite for UnixPeerStream {
     }
 }
 
+/// tonic stops serving for good on an accept error such as EMFILE, so a
+/// passing one is held back here and accept is tried again after a pause.
+fn after_accept_error<T>(
+    error: std::io::Error,
+    cx: &mut TaskContext<'_>,
+) -> Poll<Option<std::io::Result<T>>> {
+    if !accept_error_passes(&error) {
+        return Poll::Ready(Some(Err(error)));
+    }
+    warn!(%error, "could not accept a firewall connection; retrying");
+    let waker = cx.waker().clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(ACCEPT_RETRY).await;
+        waker.wake();
+    });
+    Poll::Pending
+}
+
 fn poll_accept_filtered(
     listener: &UnixListener,
     cx: &mut TaskContext<'_>,
@@ -257,7 +276,7 @@ fn poll_accept_filtered(
     for _ in 0..32 {
         match listener.poll_accept(cx) {
             Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(error)) => return Poll::Ready(Some(Err(error))),
+            Poll::Ready(Err(error)) => return after_accept_error(error, cx),
             Poll::Ready(Ok((stream, _))) => match stream.peer_cred() {
                 Ok(cred) if allow(cred.uid()) => return Poll::Ready(Some(Ok((stream, cred)))),
                 Ok(cred) => warn!(uid = cred.uid(), "rejected unauthorized daemon peer"),
@@ -276,6 +295,27 @@ mod tests {
     use super::*;
     use std::os::fd::{AsRawFd, IntoRawFd};
     use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn a_passing_accept_error_is_retried_and_a_lasting_one_is_reported() {
+        // An error handed to tonic ends the daemon's server for good.
+        let mut polls = 0;
+        let retried = std::future::poll_fn(|cx| {
+            polls += 1;
+            match polls {
+                1 => after_accept_error::<()>(std::io::Error::from_raw_os_error(libc::EMFILE), cx),
+                _ => Poll::Ready(None),
+            }
+        });
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), retried)
+            .await
+            .expect("accept was never tried again");
+        assert!(outcome.is_none());
+        let lasting = std::future::poll_fn(|cx| {
+            after_accept_error::<()>(std::io::Error::from_raw_os_error(libc::EBADF), cx)
+        });
+        assert!(lasting.await.unwrap().is_err());
+    }
 
     #[test]
     fn activation_metadata_is_strict_and_accepts_either_fd_order() {

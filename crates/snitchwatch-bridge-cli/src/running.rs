@@ -4,9 +4,9 @@ use crate::config::GrpcEndpoint;
 use snitchwatch_bridge::auth::Token;
 use snitchwatch_bridge::blocklists::worker::BlocklistTasks;
 use snitchwatch_bridge::cache::rule_hits_handle::RuleHitsHandle;
+use snitchwatch_bridge::corr::Inbound;
 use snitchwatch_bridge::curated::manager::CuratedDefaults;
 use snitchwatch_bridge::tray_state::TrayState;
-use snitchwatch_bridge::corr::Inbound;
 use snitchwatch_bridge::ws_messages::ServerMessage;
 use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -48,6 +48,7 @@ pub struct RunningBridge {
     /// The version the daemon's pings reported, as the rule checks read it.
     #[cfg(test)]
     pub(crate) daemon_version: snitchwatch_bridge::daemon_config::SharedDaemonVersion,
+    pub(crate) servers: Servers,
     pub(crate) ws_shutdown_tx: Option<oneshot::Sender<()>>,
     pub(crate) grpc_shutdown_tx: Option<oneshot::Sender<()>>,
     /// The daemon-down watchdog task (`daemon_watchdog::run`). It has no
@@ -83,7 +84,31 @@ pub struct RunningBridge {
     pub(crate) threat_feed_task: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// The two server tasks. Neither ends before [`RunningBridge::shutdown`]
+/// unless it failed.
+pub(crate) struct Servers {
+    pub(crate) gui: tokio::task::JoinHandle<()>,
+    pub(crate) daemon: tokio::task::JoinHandle<()>,
+}
+
 impl RunningBridge {
+    /// Wait until a server ended on its own (an error or a panic) and name
+    /// it. The process must not stay up without one: it would look healthy
+    /// while no GUI, or no daemon, can connect.
+    pub async fn server_ended(&mut self) -> &'static str {
+        // A handle may be awaited only once; this can be asked again.
+        if self.servers.gui.is_finished() {
+            return "GUI";
+        }
+        if self.servers.daemon.is_finished() {
+            return "daemon";
+        }
+        tokio::select! {
+            _ = &mut self.servers.gui => "GUI",
+            _ = &mut self.servers.daemon => "daemon",
+        }
+    }
+
     /// Generation bumped each time a daemon `Notifications` stream says HELLO
     /// and becomes the one rule commands are correlated with. Wait with a
     /// level check, `wait_for(|g| *g >= 1)`: `changed()` hangs when the HELLO

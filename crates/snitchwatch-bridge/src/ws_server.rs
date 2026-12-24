@@ -25,22 +25,27 @@ use crate::profiles::ProfilesManager;
 use crate::ws_messages::{ClientMessage, DaemonPolicy, ServerMessage};
 use anyhow::Context;
 use axum::{
-    Extension, Router,
-    extract::State,
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::State,
     response::IntoResponse,
     routing::get,
+    Extension, Router,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
+mod admission;
 mod history_control;
 mod threat_feeds;
+
+pub use admission::{accept_error_passes, ACCEPT_RETRY};
+use admission::{WaitingSlot, WaitingSlots, HANDSHAKE_TIMEOUT};
 
 /// Channels the bridge core uses to talk to the WS server.
 #[derive(Clone)]
@@ -70,6 +75,7 @@ struct AppState {
     token: Token,
     history_control: Option<history_control::Service>,
     threat_feeds: Option<Arc<crate::threat_feeds::service::ThreatFeeds>>,
+    handshake_timeout: Duration,
 }
 
 /// The connecting peer's uid from `SO_PEERCRED`, captured at accept so the
@@ -85,6 +91,8 @@ pub struct WsServer {
     history_gate: Option<crate::history::control::ControlGate>,
     history_rules: Option<crate::cache::rules::SharedRulesCache>,
     threat_feeds: Option<Arc<crate::threat_feeds::service::ThreatFeeds>>,
+    /// [`HANDSHAKE_TIMEOUT`], except in tests.
+    handshake_timeout: Duration,
 }
 
 impl WsServer {
@@ -96,6 +104,7 @@ impl WsServer {
             history_gate: None,
             history_rules: None,
             threat_feeds: None,
+            handshake_timeout: HANDSHAKE_TIMEOUT,
         }
     }
 
@@ -193,35 +202,58 @@ impl WsServer {
             token: self.token,
             history_control,
             threat_feeds: self.threat_feeds,
+            handshake_timeout: self.handshake_timeout,
         };
         let app = Self::router(state);
 
         tokio::select! {
-            result = Self::accept(listener, app) => result,
+            result = Self::accept(listener, app, self.handshake_timeout) => result,
             () = history_control::work(pending) => Err(std::io::Error::other("history control worker stopped")),
         }
     }
 
-    async fn accept(listener: UnixListener, app: Router) -> std::io::Result<()> {
+    async fn accept(
+        listener: UnixListener,
+        app: Router,
+        handshake_timeout: Duration,
+    ) -> std::io::Result<()> {
+        let slots = WaitingSlots::new();
         loop {
-            let (stream, _peer_addr) = listener.accept().await?;
+            let free = slots.free().await?;
+            let (stream, _peer_addr) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(e) if accept_error_passes(&e) => {
+                    warn!(error = %e, "could not accept a GUI connection; retrying");
+                    tokio::time::sleep(ACCEPT_RETRY).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let peer_uid = PeerUid(stream.peer_cred().ok().map(|cred| cred.uid()));
+            let Some(slot) = slots.take(free, peer_uid.0) else {
+                debug!("connection closed: its user has too many waiting");
+                continue;
+            };
             let tower_service = app.clone();
             tokio::spawn(async move {
                 let io = hyper_util::rt::TokioIo::new(stream);
                 let hyper_service = hyper::service::service_fn(
                     move |mut request: hyper::Request<hyper::body::Incoming>| {
                         request.extensions_mut().insert(peer_uid);
+                        request.extensions_mut().insert(slot.clone());
                         tower::Service::call(&mut tower_service.clone(), request)
                     },
                 );
-                if let Err(err) = hyper_util::server::conn::auto::Builder::new(
+                let builder = hyper_util::server::conn::auto::Builder::new(
                     hyper_util::rt::TokioExecutor::new(),
-                )
-                .serve_connection_with_upgrades(io, hyper_service)
-                .await
-                {
-                    debug!(error = %err, "connection error");
+                );
+                // Ends when the socket is handed to the upgraded session, so
+                // this limit never reaches a running one.
+                let http = builder.serve_connection_with_upgrades(io, hyper_service);
+                match tokio::time::timeout(handshake_timeout, http).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => debug!(error = %err, "connection error"),
+                    Err(_) => debug!("connection closed: no WebSocket upgrade in time"),
                 }
             });
         }
@@ -236,6 +268,7 @@ async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     peer: Option<Extension<PeerUid>>,
+    Extension(slot): Extension<WaitingSlot>,
 ) -> impl IntoResponse {
     let peer_uid = peer.and_then(|Extension(PeerUid(uid))| uid);
     // The connection's number, taken once where it is accepted: it names this
@@ -243,7 +276,7 @@ async fn ws_handler(
     let conn = crate::corr::next_conn();
     ws.max_message_size(MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state, peer_uid, conn))
+        .on_upgrade(move |socket| handle_socket(socket, state, peer_uid, conn, slot))
 }
 
 /// Wait for the handshake token as the first WS frame. Returns `true` if the
@@ -272,20 +305,37 @@ where
     }
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>, conn: u64) {
+async fn handle_socket(
+    socket: WebSocket,
+    state: AppState,
+    peer_uid: Option<u32>,
+    conn: u64,
+    slot: WaitingSlot,
+) {
     use futures_util::{SinkExt, StreamExt};
     let AppState {
         handles,
         token,
         history_control,
         threat_feeds,
+        handshake_timeout,
     } = state;
     let (mut sender, mut receiver) = socket.split();
 
-    if !await_handshake(&mut receiver, &token).await {
-        let _ = sender.send(Message::Close(None)).await;
+    let handshake = await_handshake(&mut receiver, &token);
+    let accepted = tokio::time::timeout(handshake_timeout, handshake)
+        .await
+        .unwrap_or_else(|_| {
+            debug!("WS client rejected: no handshake token in time");
+            false
+        });
+    if !accepted {
+        // Bounded too: a peer that reads nothing must not keep its slot.
+        let close = sender.send(Message::Close(None));
+        let _ = tokio::time::timeout(handshake_timeout, close).await;
         return;
     }
+    slot.release();
 
     // A successful write of the token does not prove to a client that the
     // server accepted it: the peer could close immediately after reading it.
@@ -294,7 +344,8 @@ async fn handle_socket(socket: WebSocket, state: AppState, peer_uid: Option<u32>
     // handshake. The daemon's policy follows it (`DAEMON_POLICY_V1`):
     // subscribed first, so a version change after this read is re-sent.
     let history_client = history_control.and_then(history_control::Service::connect);
-    let capabilities = crate::bridge_capabilities::for_services(history_client.is_some(), threat_feeds.is_some());
+    let capabilities =
+        crate::bridge_capabilities::for_services(history_client.is_some(), threat_feeds.is_some());
     let authenticated = ServerMessage::Authenticated { capabilities };
     if !send_frame(
         &mut sender,
@@ -488,14 +539,16 @@ async fn pump_authenticated<S, R>(
                             if let Some(request_id) = error.request_id {
                                 let _ = reply_to.try_send(ServerMessage::ProcessDetails {
                                     request_id,
-                                    outcome: crate::ws_messages::ProcessDetailsOutcome::InvalidRequest,
+                                    outcome:
+                                        crate::ws_messages::ProcessDetailsOutcome::InvalidRequest,
                                 });
                             }
                         } else if error.profile_audit {
                             if let Some(request_id) = error.request_id {
                                 let _ = reply_to.try_send(ServerMessage::ProfileAudit {
                                     request_id,
-                                    outcome: crate::ws_messages::ProfileAuditOutcome::InvalidRequest,
+                                    outcome:
+                                        crate::ws_messages::ProfileAuditOutcome::InvalidRequest,
                                 });
                             }
                         } else if error.threat_feeds {
@@ -889,3 +942,7 @@ mod corr_tests;
 #[cfg(test)]
 #[path = "ws_server/daemon_policy_tests.rs"]
 mod daemon_policy_tests;
+
+#[cfg(test)]
+#[path = "ws_server/admission_tests.rs"]
+mod admission_tests;

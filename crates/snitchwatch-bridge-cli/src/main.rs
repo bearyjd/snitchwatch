@@ -53,6 +53,10 @@ use snitchwatch_bridge_cli::{
 };
 use tracing::info;
 
+/// How long unfinished blocking work may hold up the exit; below the unit's
+/// `TimeoutStopSec`.
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
+
 fn main() -> Result<()> {
     // Before anything else — before the async runtime, tracing, or any
     // socket/token/bind: these flags must never touch the socket, the token
@@ -68,11 +72,15 @@ fn main() -> Result<()> {
     }
 
     // The same runtime `#[tokio::main]` would build.
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("failed to build the tokio runtime")?
-        .block_on(run_bridge())
+        .context("failed to build the tokio runtime")?;
+    let outcome = runtime.block_on(run_bridge());
+    // Dropping the runtime would wait without limit for blocking work, and a
+    // bridge that stopped serving must exit to be restarted.
+    runtime.shutdown_timeout(EXIT_GRACE);
+    outcome
 }
 
 /// Write the `--help` / `--version` text to stdout. Not `print!`: that panics
@@ -90,7 +98,7 @@ fn print_early_exit(early: EarlyExit) -> std::io::Result<()> {
 async fn run_bridge() -> Result<()> {
     snitchwatch_bridge_cli::logging::init();
 
-    let bridge = match std::env::var_os("SNITCHWATCH_SYSTEM_BRIDGE") {
+    let mut bridge = match std::env::var_os("SNITCHWATCH_SYSTEM_BRIDGE") {
         Some(mode) if mode == std::ffi::OsStr::new("1") => {
             reject_dev_tcp_in_system_mode(std::env::var_os(DEV_TCP_ENV).as_deref())?;
             run_system(activation::load().context("system socket activation failed")?).await?
@@ -121,9 +129,37 @@ async fn run_bridge() -> Result<()> {
     println!("WS_SOCKET_PATH={}", bridge.ws_socket_path.display());
     println!("WS_TOKEN_PATH={}", bridge.ws_token_path.display());
 
-    wait_for_shutdown_signal().await?;
-    info!("shutdown signal received");
+    let failed = tokio::select! {
+        signal = wait_for_shutdown_signal() => {
+            signal?;
+            info!("shutdown signal received");
+            None
+        }
+        server = bridge.server_ended() => Some(server),
+    };
+    if failed.is_some() {
+        exit_after(EXIT_GRACE)?;
+    }
     bridge.shutdown();
+    match failed {
+        None => Ok(()),
+        // A failed exit, so `Restart=on-failure` starts a working bridge.
+        Some(server) => anyhow::bail!("the {server} server stopped unexpectedly"),
+    }
+}
+
+/// Exit with a failure `grace` from now, whatever is still running then.
+/// `RunningBridge::shutdown` saves state on this thread, and a save stuck on
+/// a bad disk must not keep a bridge that stopped serving from restarting.
+fn exit_after(grace: std::time::Duration) -> Result<()> {
+    std::thread::Builder::new()
+        .name("exit-deadline".into())
+        .spawn(move || {
+            std::thread::sleep(grace);
+            tracing::error!("the final saves did not finish in time; exiting without them");
+            std::process::exit(1);
+        })
+        .context("failed to start the exit deadline")?;
     Ok(())
 }
 
