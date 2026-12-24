@@ -7,7 +7,7 @@ impl qobject::ConnectionsModel {
     /// the bridge and not displayed — issue #49) for a single row, for the
     /// pending-decision dialog's insight panel.
     pub(super) fn row_details_json(&self, id: &QString) -> QString {
-        use super::shown_names::{atoms, destination_keep, program_keep};
+        use super::shown_names::{atoms, destination_keep, program_head, program_keep};
 
         let id = id.to_string();
         let Some(row) = self.store.row_by_id(&id) else {
@@ -45,15 +45,20 @@ impl qobject::ConnectionsModel {
             #[serde(rename = "shownDestination")]
             shown_destination: String,
             /// Those in the pieces the banner may cut between, and how many
-            /// of the last pieces it must show (shown_names.rs).
+            /// of the first and last pieces it must show (shown_names.rs).
             #[serde(rename = "shownProgramAtoms")]
             shown_program_atoms: Vec<String>,
             #[serde(rename = "shownProgramKeep")]
             shown_program_keep: usize,
+            #[serde(rename = "shownProgramHead")]
+            shown_program_head: usize,
             #[serde(rename = "shownDestinationAtoms")]
             shown_destination_atoms: Vec<String>,
             #[serde(rename = "shownDestinationKeep")]
             shown_destination_keep: usize,
+            /// As the list's role: -1 if the bridge never answers it itself.
+            #[serde(rename = "answerDeadlineMs")]
+            answer_deadline_ms: f64,
         }
 
         let shown = |text: &str| match crate::app_names::escape_hidden(text) {
@@ -87,10 +92,12 @@ impl qobject::ConnectionsModel {
             also_listed_by_default: crate::connections::outcome::may_be_listed_again(row),
             shown_program_atoms: atoms(&shown_program),
             shown_program_keep: program_keep(&shown_program, program.is_some()),
+            shown_program_head: program_head(&shown_program, program.is_some()),
             shown_destination_atoms: atoms(&destination),
             shown_destination_keep: destination_keep(host, &shown_host, row.dst_port),
             shown_program,
             shown_destination: destination,
+            answer_deadline_ms: super::helpers::answer_deadline_ms(row),
         };
         QString::from(&serde_json::to_string(&details).unwrap_or_else(|e| {
             tracing::error!(error = %e, "ConnectionsModel: row details serialize failed");

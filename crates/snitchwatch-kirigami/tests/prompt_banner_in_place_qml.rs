@@ -262,6 +262,28 @@ QtObject {
         return out;
     }
 
+    // What Review opened over the page, shut again.
+    // A control the banner covers can lie under Review, which then opens a
+    // sheet over everything: close it, or the next clicks prove nothing.
+    function dismissReview() {
+        const window = probe.banner.Window.contentItem;
+        const opened = Array.from(window.children).some(c => Array.from(c.children).some(
+            k => k.visible && String(k).indexOf("PromptReviewSheet") >= 0));
+        if (opened) probe.closeReview();
+    }
+    function closeReview() {
+        const open = () => {
+            const it = probe.find(probe.banner.Window.contentItem, it => it.objectName === "reviewDecision");
+            // Its column: this window's own feed is down, so it shows no answers.
+            return it !== null && it.parent.visible && it.rowId === probe.banner.rowId;
+        };
+        probe.tc.wait(600);
+        probe.check(open(), "Review opened nothing");
+        probe.tc.keyClick(Qt.Key_Escape);
+        probe.tc.wait(600);
+        probe.check(!open(), "Escape leaves what Review opened");
+    }
+
     // The holder text's viewport: what of it is on screen.
     function viewport() { return probe.banner.label.parent.parent; }
 
@@ -288,9 +310,9 @@ QtObject {
             probe.check(probe.main.width === 500, at + "width " + probe.main.width);
             const n = probe.names[names];
             const ends = { "holderProgram": n.path, "holderDestination": n.host + ":443" };
-            // Only one line of room and a long file name leaves too little.
+            // One line of room has none for the note, so no name is cut there.
             const off = probe.tooLong();
-            probe.check(off === (probe.pointSize === 24 && height === 400 && above && names === "long"),
+            probe.check(off === (probe.pointSize === 24 && height === 400 && above),
                         at + "too long: " + off);
             for (const what in ends) {
                 if (off) break;
@@ -299,14 +321,14 @@ QtObject {
                 const r = probe.rect(l);
                 probe.check(l.visible && inside(r) && r.h >= l.implicitHeight - 0.5,
                             at + what + " not on screen whole: " + JSON.stringify(r));
-                let drawn = l.text.replace(/\n/g, "").replace(/^→ /, "");
-                const cut = drawn.startsWith("…");
-                if (cut) drawn = drawn.slice(1);
-                probe.check(cut ? ends[what].endsWith(drawn) : drawn === ends[what],
+                const drawn = l.text.replace(/\n|\u200e/g, "").replace(/^→ /, "");
+                // A cut program keeps its first folder before the "…".
+                const at_ = drawn.indexOf("…");
+                const cut = at_ >= 0;
+                probe.check(cut ? ends[what].startsWith(drawn.slice(0, at_)) && ends[what].endsWith(drawn.slice(at_ + 1))
+                            : drawn === ends[what],
                             at + what + " says '" + l.text + "'");
-                // One line of room there, so even short names share it.
-                probe.check(!cut || names === "long" || (probe.pointSize === 24 && height === 400 && above),
-                            at + what + " is cut");
+                probe.check(!cut || names === "long", at + what + " is cut");
                 probe.check(!l.truncated && l.contentWidth <= l.width + 0.5, at + what + " overflows");
                 probe.check(l.textFormat === Text.PlainText, at + what + " format");
                 probe.check(l.font.pointSize === probe.pointSize, at + what + " font " + l.font.pointSize);
@@ -458,7 +480,12 @@ QtObject {
         // The health banner moving the answers turns them off once, and on
         // once the arming delay has passed; the waiting time moving on doesn't.
         let deny = null;
-        probe.add(() => { probe.main.height = 400; probe.banner.armDelayMs = 1500; probe.nextHolder(); });
+        // At 24 pt, 400 high under that banner has one line, which cuts no name.
+        probe.add(() => {
+            probe.main.height = probe.pointSize === 24 ? 480 : 400;
+            probe.banner.armDelayMs = 1500;
+            probe.nextHolder();
+        });
         probe.add(() => {
             for (const name of ["Allow (Until firewall restarts)", "Deny"])
                 probe.button(name).enabledChanged.connect(() => probe.enabledChanges += 1);
@@ -558,6 +585,7 @@ QtObject {
             review.forceActiveFocus(Qt.TabFocusReason);
             probe.tc.keyClick(Qt.Key_Space);
             probe.check(probe.reviews === 1, "Review emitted " + probe.reviews + " times");
+            probe.closeReview();
             probe.banner.armDelayMs = 150;
         }, () => probe.ticks > 6);
         // Back over a real page with rows to hit, with nothing above.
@@ -608,7 +636,9 @@ QtObject {
                 if (control.clicked !== undefined) control.clicked.connect(() => probe.reached.push(what));
                 probe.reached = [];
                 probe.click(mid(probe.rect(control)));
+                probe.dismissReview();
                 probe.tap(mid(probe.rect(control)));
+                probe.dismissReview();
                 probe.check(probe.reached.length === 0, "a click on the banner reached " + what);
                 probe.check(control.activeFocus !== true, "a click on the banner focused " + what);
             }
@@ -802,6 +832,7 @@ QtObject {
             probe.reviews = 0;
             probe.click(probe.centre(probe.button("Review")));
             probe.check(probe.reviews === 1, "Review of the next prompt is covered");
+            probe.closeReview();
         });
         probe.add(prompt);
         probe.add(() => {

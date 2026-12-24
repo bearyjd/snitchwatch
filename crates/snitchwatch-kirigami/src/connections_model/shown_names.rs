@@ -1,6 +1,6 @@
 //! What the prompt banner may cut from a program and destination, and what
-//! must be on screen for an answer: the program's file name, and the host's
-//! registrable domain (or more) with the port.
+//! must be on screen for an answer: the program's first folder and file name,
+//! and the host's registrable domain (or more) with the port.
 
 use crate::app_names::is_stacking;
 
@@ -41,6 +41,17 @@ pub(super) fn program_keep(shown: &str, is_path: bool) -> usize {
         _ => shown,
     };
     atoms(name).len()
+}
+
+/// How many of the first [`atoms`] of a path are its first folder, slashes
+/// included: none where it has no folder. `/tmp/...` must not pass for
+/// `/var/...` once cut.
+pub(super) fn program_head(shown: &str, is_path: bool) -> usize {
+    let start = shown.len() - shown.trim_start_matches('/').len();
+    match shown[start..].find('/') {
+        Some(at) if is_path => atoms(&shown[..=start + at]).len(),
+        _ => 0,
+    }
 }
 
 /// How many of the last [`atoms`] of `shown:port` say who the host is: its
@@ -115,6 +126,24 @@ mod tests {
         assert_eq!(program_keep("/usr/lib/x/", true), 11);
         assert_eq!(program_keep("kworker/0:1", false), 11);
         assert_eq!(program_keep("app", true), 3);
+    }
+
+    #[test]
+    fn a_path_keeps_its_first_folder() {
+        for (path, head) in [
+            ("/tmp/.x/var/lib/steam", "/tmp/"),
+            ("/var/lib/steam", "/var/"),
+            ("//tmp/x", "//tmp/"),
+            ("/usr/lib/x/", "/usr/"),
+            ("/app", ""),
+            ("app", ""),
+            ("/", ""),
+            ("", ""),
+        ] {
+            assert_eq!(program_head(path, true), atoms(head).len(), "{path}");
+        }
+        assert_eq!(program_head("kworker/0:1", false), 0);
+        assert_eq!(program_head(&escape_hidden("/a\u{202e}/b"), true), 4);
     }
 
     #[test]

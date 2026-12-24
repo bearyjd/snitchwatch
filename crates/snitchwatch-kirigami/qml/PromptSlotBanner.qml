@@ -9,16 +9,16 @@
 //
 // Its program and destination (host and port, from the model row) come first,
 // in an area whose height depends on the room and the font, never on who
-// holds, so no answer moves. They wrap there; too long, each loses its start,
-// cut between whole characters and escapes, marked "…", and where there is
-// more than one line another says so. The heading shows where they leave it
-// room. Then the answers, then the waiting text,
-// which scrolls in what is left.
+// holds, so no answer moves. They wrap there; too long, a host loses its start
+// and a program's path its middle, keeping its first folder, cut between whole
+// characters and escapes, marked "…", and another line says so. Both are drawn
+// left to right. The heading shows where they leave it room. Then the answers,
+// then the waiting text, which scrolls in what is left.
 //
-// No answer works unless the program's file name and the host's registrable
-// domain with the port (all of an address) are on screen, inside the window;
-// otherwise a line stands for both and says to open the connection from
-// Review, whose details name it in full. When the answers move or change size,
+// No answer works unless the program's first folder and file name and the
+// host's registrable domain with the port (all of an address) are on screen,
+// inside the window, and a cut name has its line; otherwise a line stands for
+// both and points to Review. When the answers move or change size,
 // as when a banner above arrives, they are armed afresh. Allow and Deny also
 // need to be wholly inside the window.
 //
@@ -39,7 +39,8 @@
 // and grouped mode can buffer it), only once a holder has been on screen for
 // `armDelayMs` (so a double-click meant for one prompt can't answer the next
 // one that takes its place), and each holder is answered at most once.
-// "Review" opens the Connections page, whose auto-select picks the row.
+// "Review" opens the holder's own row in full (PromptReviewSheet.qml),
+// whatever the Connections list's filter or grouping shows.
 // "Decide later" (Part C) shows only while the holder's bridge session takes
 // it, under the same arming.
 //
@@ -48,7 +49,8 @@
 // in an overflow menu. The banner takes every pointer event over its own area,
 // so nothing beneath gets a second click on a just-disabled answer. An answer
 // that had the focus leaves it on that row, not on an answer; when the banner
-// hides, the focus goes back where it came from.
+// hides, the focus goes back where it came from. A send that fails leaves the
+// prompt answerable.
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
@@ -66,7 +68,7 @@ ColumnLayout {
 
     // A once-only Deny's explanation, for the window to show.
     signal explained(string text)
-    signal reviewRequested()
+    signal reviewRequested(string rowId)
 
     // The holder this banner answered; another holder can be answered again.
     property string answeredRowId: ""
@@ -121,11 +123,17 @@ ColumnLayout {
                                            / banner.lineHeight));
         return Math.min(fit, Math.max(3, Math.min(6, fit - 2)));
     }
-    readonly property string shortenedNote: "Full name: Review, open it"
-    readonly property string tooLongNote: "Too long: Review, open it"
-    // What the area draws, and whether an answer may rest on it.
-    readonly property var names: banner.layOut(identityBlock.width - Kirigami.Units.smallSpacing * 2,
-                                               banner.identityLines)
+    readonly property string shortenedNote: "Full name: Review"
+    readonly property string tooLongNote: "Too long: Review"
+    // What the area draws, and whether an answer may rest on it. Set by
+    // `relayout`, not bound: measuring writes to `ruler`.
+    property var names: ({ program: [], destination: [], programWidth: 0, note: "", side: false, ok: false })
+    function relayout() {
+        banner.names = banner.layOut(identityBlock.width - Kirigami.Units.smallSpacing * 2,
+                                     banner.identityLines);
+    }
+    onIdentityChanged: banner.relayout()
+    onIdentityLinesChanged: banner.relayout()
     // It is drawn as laid out, inside the window.
     readonly property bool identityShown: banner.programText !== "" && banner.destinationText !== ""
         && banner.names.ok === true
@@ -164,7 +172,10 @@ ColumnLayout {
         // Once the banner is out of the focus chain.
         Qt.callLater(banner.handFocusOn);
     }
-    Component.onCompleted: banner.rearm()
+    Component.onCompleted: {
+        banner.relayout();
+        banner.rearm();
+    }
 
     // When a prompt was last answered here: going within a double-click of
     // that covers where the banner was.
@@ -190,14 +201,28 @@ ColumnLayout {
                 return true;
         return false;
     }
+    function inPopup(item) {
+        for (let it = item; it; it = it.parent)
+            if (it === banner.Controls.Overlay.overlay)
+                return true;
+        return false;
+    }
     Connections {
         target: banner.Window.window
         function onActiveFocusItemChanged() {
             const item = banner.Window.activeFocusItem;
+            // Back on the keeper once a dialog closes; or on the answers of a
+            // banner that went while the window was away.
+            if (item === keeper)
+                keeperTimer.restart();
+            else if (!banner.shown && banner.holds(item))
+                Qt.callLater(banner.handFocusOn);
             // A disabled control drops the focus on the window's own item for a
             // moment: that is not a place to go back to.
             if (item && item !== banner.Window.contentItem && item !== keeper && !banner.holds(item)) {
-                banner.cameFrom = item;
+                // A dialog's items are gone when it closes: no way back.
+                if (!banner.inPopup(item))
+                    banner.cameFrom = item;
                 // A release out there is not heard.
                 banner.clickKeyDown = false;
             }
@@ -271,6 +296,7 @@ ColumnLayout {
         objectName: "bannerFocusKeeper"
         parent: banner.parent
         activeFocusOnTab: keeper.activeFocus
+        Accessible.ignored: !keeper.activeFocus
         Accessible.role: Accessible.Grouping
         Accessible.name: "The prompt has closed"
         Keys.onPressed: event => {
@@ -380,23 +406,27 @@ ColumnLayout {
             banner.rowChanges += 1;
             return;
         }
-        banner.answeredRowId = banner.rowId;
         // Set first: the banner can hide during the call.
-        const before = banner.answeredAt;
+        const answered = banner.answeredRowId, before = banner.answeredAt;
+        banner.answeredRowId = banner.rowId;
         banner.answeredAt = Date.now();
-        if (!verdicts.submit(banner.rowId, choice))
+        if (!verdicts.submit(banner.rowId, choice)) {
+            banner.answeredRowId = answered;
             banner.answeredAt = before;
+        }
     }
 
     function putOff() {
         if (!banner.actionable) {
             return;
         }
+        const answered = banner.answeredRowId, before = banner.answeredAt;
         banner.answeredRowId = banner.rowId;
-        const before = banner.answeredAt;
         banner.answeredAt = Date.now();
-        if (!verdicts.decideLater(banner.rowId))
+        if (!verdicts.decideLater(banner.rowId)) {
+            banner.answeredRowId = answered;
             banner.answeredAt = before;
+        }
     }
 
     FontMetrics {
@@ -404,14 +434,30 @@ ColumnLayout {
         font.bold: true
     }
 
+    // The text as drawn: left to right whatever letters it holds, so none
+    // turns a name round.
+    function leftToRight(line) {
+        return "\u200e" + line.replace(/[\/.:]/g, "\u200e$&");
+    }
+    // What measures it as the labels draw it: font metrics come out short for
+    // some mixtures of scripts.
+    Text {
+        id: ruler
+        visible: false
+        textFormat: Text.PlainText
+        font: metrics.font
+        onFontChanged: banner.relayout()
+    }
     // The width `text` takes, with a pixel to spare.
     function wide(text) {
-        return metrics.advanceWidth(text) + 1;
+        ruler.text = banner.leftToRight(text);
+        return ruler.contentWidth + 1;
     }
 
     // `atoms` in at most `max` lines of `width`, filled from the end so the
     // end stays together on the last line. `lead` starts the first line, with
-    // "…" after it when atoms are left out. `kept` atoms are drawn.
+    // "…" after it when atoms are left out. `kept` atoms are drawn; -1 if a
+    // line is wider than that.
     function fill(atoms, lead, width, max) {
         const lines = [];
         let end = atoms.length;
@@ -447,7 +493,8 @@ ColumnLayout {
             lines.unshift(atoms.slice(start, end).join(""));
             end = start;
         }
-        return { lines: lines, kept: atoms.length - end, cut: end > 0 };
+        const fits = lines.every(line => banner.wide(line) <= width);
+        return { lines: lines, kept: fits ? atoms.length - end : -1, cut: end > 0 };
     }
 
     // The fewest lines, up to `max`, that show the last `keep` atoms.
@@ -458,61 +505,69 @@ ColumnLayout {
         return max + 1;
     }
 
-    // Both names whole; or cut, with a line saying so if there is one to spare;
-    // or a line alone when what says who they are doesn't fit.
+    // Both names whole; or cut with a line saying so; or a line alone, where
+    // what says who they are doesn't fit or there is none to say it was cut.
     function layOut(width, max) {
         const id = banner.identity;
-        const program = id.shownProgramAtoms, destination = id.shownDestinationAtoms;
-        const nothing = { program: [], destination: [], note: "", side: false, ok: false };
-        // Read so a font change lays out again.
-        if (!program || !destination || !metrics.font || width <= 0 || max < 1)
+        const whole = id.shownProgramAtoms, destination = id.shownDestinationAtoms;
+        const nothing = { program: [], destination: [], programWidth: 0, note: "", side: false, ok: false };
+        if (!whole || !destination || width <= 0 || max < 1)
             return nothing;
-        // Cut to one line between them, or null where what must show doesn't fit.
+        // A program is cut after its first folder, a host from the left.
+        const first = whole.slice(0, id.shownProgramHead).join("");
+        const program = whole.slice(id.shownProgramHead);
+        const keep = Math.min(id.shownProgramKeep, program.length);
+        const stacked = (p, d, note) => ({ program: p.lines, destination: d.lines, programWidth: 0,
+                                           note: note, side: false, ok: true });
+        // One line between them, or null where what must show doesn't fit,
+        // or a name is cut and `note` is empty.
         const beside = note => {
             const rest = width - Kirigami.Units.largeSpacing;
-            const keep = id.shownProgramKeep;
-            const shortest = (keep < program.length ? "…" : "") + program.slice(-keep).join("");
-            const d = banner.fill(destination, "→ ", rest - banner.wide(shortest), 1);
-            const p = banner.fill(program, "", rest - banner.wide(d.lines[0]), 1);
-            return d.kept >= id.shownDestinationKeep && p.kept >= keep
-                ? { program: p.lines, destination: d.lines, note: note, side: true, ok: true } : null;
+            let least = banner.wide(first + program.join(""));
+            if (keep < program.length)
+                least = Math.min(least, banner.wide(first + "…" + program.slice(-keep).join("")));
+            const d = banner.fill(destination, "→ ", rest - least, 1);
+            if (d.kept < id.shownDestinationKeep)
+                return null;
+            const p = banner.fill(program, first, rest - banner.wide(d.lines[0]), 1);
+            return p.kept >= keep && (note !== "" || !(p.cut || d.cut))
+                ? { program: p.lines, destination: d.lines, programWidth: banner.wide(p.lines[0]),
+                    note: note, side: true, ok: true } : null;
         };
         const noteLines = banner.wide(banner.shortenedNote) <= width ? 1 : 2;
         if (max === 1) {
-            // No line for the note: "…" alone marks a cut.
+            // No line for the note, so only whole names.
             const one = beside("");
             if (one)
                 return one;
         } else {
-            let p = banner.fill(program, "", width, max);
+            let p = banner.fill(program, first, width, max);
             let d = banner.fill(destination, "→ ", width, max);
-            if (!p.cut && !d.cut && p.lines.length + d.lines.length <= max)
-                return { program: p.lines, destination: d.lines, note: "", side: false, ok: true };
+            if (!p.cut && !d.cut && p.kept >= 0 && d.kept >= 0 && p.lines.length + d.lines.length <= max)
+                return stacked(p, d, "");
             const left = max - noteLines;
-            const least = banner.fewest(program, "", width, left, id.shownProgramKeep);
+            const least = banner.fewest(program, first, width, left, keep);
             if (least + banner.fewest(destination, "→ ", width, left, id.shownDestinationKeep) <= left) {
-                // The destination grows first, the program takes what is left.
+                // The program has what it must; the destination grows first.
                 d = banner.fill(destination, "→ ", width, left - least);
-                p = banner.fill(program, "", width, left - d.lines.length);
-                return { program: p.lines, destination: d.lines, note: banner.shortenedNote,
-                         side: false, ok: true };
+                p = banner.fill(program, first, width, left - d.lines.length);
+                return stacked(p, d, banner.shortenedNote);
             }
             const one = left >= 1 ? beside(banner.shortenedNote) : null;
             if (one)
                 return one;
         }
-        return { program: [], destination: [], note: banner.tooLongNote, side: false, ok: false };
+        return { program: [], destination: [], programWidth: 0, note: banner.tooLongNote,
+                 side: false, ok: false };
     }
 
-    // External text: PlainText, in the lines laid out for it. No tooltip: it
-    // would cover the names under a resting pointer.
     component IdentityLabel: Controls.Label {
         id: part
         property var lines: []
         property string full: ""
         visible: part.lines.length > 0
         height: part.lines.length * banner.lineHeight
-        text: part.lines.join("\n")
+        text: part.lines.map(banner.leftToRight).join("\n")
         textFormat: Text.PlainText
         font: metrics.font
         lineHeightMode: Text.FixedHeight
@@ -530,6 +585,7 @@ ColumnLayout {
         color: Kirigami.Theme.backgroundColor
         clip: true
 
+        onWidthChanged: banner.relayout()
         readonly property real textWidth: identityBlock.width - Kirigami.Units.smallSpacing * 2
         // The names sit on the answers; `namesTop` is where they begin.
         readonly property int noteLines: banner.names.note === "" ? 0 : noteLabel.lineCount
@@ -560,7 +616,7 @@ ColumnLayout {
             objectName: "holderProgram"
             x: Kirigami.Units.smallSpacing
             y: identityBlock.namesTop
-            width: banner.names.side ? banner.wide(programLabel.text) : identityBlock.textWidth
+            width: banner.names.side ? banner.names.programWidth : identityBlock.textWidth
             lines: banner.names.program
             full: banner.programText
         }
@@ -682,7 +738,7 @@ ColumnLayout {
                 }
                 Keys.onPressed: event => banner.keyDown(event)
                 Keys.onReleased: event => banner.keyUp(event)
-                onClicked: banner.reviewRequested()
+                onClicked: banner.reviewRequested(banner.rowId)
             }
         }
 

@@ -117,11 +117,25 @@ Controls.ApplicationWindow {
         id: feedStub
         property bool ok: true
         function appBoundRulesFor(rowId) { return true; }
-        function submitVerdict(rowId, choice, scope, duration, bindable) { probe.answered(); return true; }
+        function submitVerdict(rowId, choice, scope, duration, bindable) {
+            if (probe.fails) return false;
+            probe.answered();
+            return true;
+        }
         function decideLaterFor(rowId) { return true; }
-        function decideLater(rowId) { probe.answered(); return true; }
+        function decideLater(rowId) {
+            if (probe.fails) return false;
+            probe.answered();
+            return true;
+        }
     }
     ConnectionsModel { id: connModel }
+    Window { id: other; transientParent: null; width: 100; height: 100; visible: false }
+    Controls.Popup { id: dialog; modal: true; focus: true; width: 100; height: 100 }
+    property bool fails: false
+    property bool away: false
+    function named(name) { return probe.find(banner, it => it.objectName === name); }
+    function keeper() { return probe.find(banner.parent, it => it.objectName === "bannerFocusKeeper"); }
 
     Column {
         width: parent.width
@@ -343,6 +357,61 @@ Controls.ApplicationWindow {
             tc.mouseClick(probe.contentItem, probe.spot.x, probe.spot.y);
             probe.check(probe.underClicks === 1, "after the clock stepped back the page got " + probe.underClicks);
         });
+        // An answer that couldn't be sent leaves the prompt answerable here.
+        for (const name of ["Allow", "Deny", "Decide later"]) {
+            probe.prompt();
+            probe.add(0, () => {
+                probe.fails = true;
+                tc.mouseClick(probe.button(name));
+                probe.fails = false;
+            });
+            probe.add(300, () => {
+                probe.check(probe.button(name).enabled, name + " stays off after a send that failed");
+                tc.mouseClick(probe.button(name));
+                probe.check(probe.sent === 1, name + " then answered " + probe.sent + " times");
+            });
+        }
+
+        // Where the keyboard rests is said only while it is there.
+        probe.prompt();
+        probe.add(0, () => {
+            probe.check(probe.keeper().Accessible.ignored, "a reader meets the closed prompt with a prompt open");
+            probe.button("Deny").forceActiveFocus(Qt.TabFocusReason);
+            tc.keyClick(Qt.Key_Space);
+        });
+        probe.add(30, () => {
+            probe.check(probe.keeper().activeFocus && !probe.keeper().Accessible.ignored,
+                        "a reader doesn't meet where the focus is");
+            // A dialog opens over it, and outlasts the wait.
+            dialog.open();
+        });
+        probe.add(probe.gap + 200, () => dialog.close());
+        probe.add(probe.gap + 200, () => {
+            probe.check(probe.activeFocusItem === start, "after a dialog the focus is on " + probe.activeFocusItem);
+        });
+
+        // The banner goes while another window has the keyboard.
+        probe.prompt();
+        probe.add(0, () => {
+            probe.button("Deny").forceActiveFocus(Qt.TabFocusReason);
+            probe.away = true;
+            other.visible = true;
+            other.requestActivate();
+        });
+        probe.add(100, () => { statusStub.held = false; }, () => { other.requestActivate(); return !probe.active; });
+        probe.add(100, () => { probe.away = false; other.visible = false; probe.requestActivate(); });
+        probe.add(probe.gap + 200, () => {
+            probe.check(probe.activeFocusItem === start, "back in the window the focus is on " + probe.activeFocusItem);
+        });
+
+        // A name drawn wider than the banner counted on answers nothing.
+        probe.prompt();
+        probe.add(0, () => { probe.named("holderProgram").font.letterSpacing = 60; });
+        probe.add(300, () => {
+            probe.check(!probe.button("Allow").enabled && !probe.button("Deny").enabled, "answers on over a name cut off");
+            probe.named("holderProgram").font.letterSpacing = 0;
+        });
+
         // Allow inside, Deny below the window: neither answer works.
         probe.prompt();
         probe.add(0, () => { probe.width = 260; });
@@ -380,10 +449,10 @@ Controls.ApplicationWindow {
         onTriggered: {
             // Key presses run events, so a tick can arrive inside a step.
             if (probe.stepping) return;
-            if (!probe.active) probe.requestActivate();
+            if (!probe.active && !probe.away) probe.requestActivate();
             const next = probe.steps[probe.step];
             probe.waited += 10;
-            if (!probe.active || probe.waited < next.ms || (next.ready && !next.ready())) {
+            if ((!probe.active && !probe.away) || probe.waited < next.ms || (next.ready && !next.ready())) {
                 if (probe.waited < 5000) return;
                 probe.failures.push("never ready for step " + probe.step);
             }

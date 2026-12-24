@@ -3,11 +3,13 @@
 //!
 //!   * Two destinations (or programs) that differ in what says who they are
 //!     never look alike with an answer enabled: compared as rendered pixels.
-//!   * With answers enabled, the program's file name and the host's
-//!     registrable domain with the port (all of an address) are drawn. A cut
-//!     falls between whole characters and escapes, and a line says so.
-//!   * Too long for that, the answers are off, a line says to open the
-//!     connection from Review, and Review works.
+//!   * With answers enabled, the program's first folder and file name and the
+//!     host's registrable domain with the port (all of an address) are drawn,
+//!     left to right whatever letters the names hold. A cut
+//!     falls between whole characters and escapes, and a line says so; with
+//!     no line for that, the answers are off instead.
+//!   * Too long for that, the answers are off, a line points to Review, and
+//!     Review works.
 //!   * No answer moves, whoever holds.
 //!   * The details that note sends the reader to name both in full.
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,8 +114,8 @@ Controls.ApplicationWindow {
     height: 640
 
     readonly property int pointSize: @PT@
-    readonly property string shortened: "Full name: Review, open it"
-    readonly property string tooLong: "Too long: Review, open it"
+    readonly property string shortened: "Full name: Review"
+    readonly property string tooLong: "Too long: Review"
     property var failures: []
     property var steps: []
     property int step: 0
@@ -198,13 +200,17 @@ Controls.ApplicationWindow {
                     at + label.objectName + " is " + label.contentWidth + " of " + label.width + " wide");
         probe.check(label.contentHeight <= label.height + 0.5 && !label.truncated,
                     at + label.objectName + " is cut by Qt");
-        const lines = label.text.split("\n");
+        // Without the marks that keep it left to right.
+        const lines = label.text.replace(/\u200e/g, "").split("\n");
         probe.check(lines[0].startsWith(lead), at + label.objectName + " begins '" + lines[0] + "'");
         lines[0] = lines[0].slice(lead.length);
-        const cut = lines[0].startsWith("…");
-        if (cut) lines[0] = lines[0].slice(1);
+        // A cut program begins with its first folder; a destination has none.
+        const first = lead === "" ? probe.folder(full) : "";
+        const cut = lines[0].startsWith(first + "…");
+        if (cut) lines[0] = lines[0].slice(first.length + 1);
         const shown = lines.join("");
-        probe.check(full.endsWith(shown) && (cut || shown === full),
+        const rest = cut ? full.slice(first.length) : full;
+        probe.check(rest.endsWith(shown) && (cut || shown === full),
                     at + label.objectName + " draws '" + shown + "' of '" + full + "'");
         let offset = full.length - shown.length;
         const allowed = probe.boundaries(full);
@@ -212,19 +218,42 @@ Controls.ApplicationWindow {
             probe.check(allowed[offset] === true, at + label.objectName + " splits at '" + line + "'");
             offset += line.length;
         }
-        return shown;
+        return cut ? first + "…" + shown : shown;
     }
+    function folder(path) {
+        const first = path.match(/^\/*[^\/]+\//);
+        return first ? first[0] : "";
+    }
+    // Every character of each line is drawn after the one before it.
+    function leftToRight(label, at) {
+        probe.check(label.Accessible.name.indexOf("\u200e") < 0, at + "a mark in the accessible name");
+        for (const line of label.text.split("\n")) {
+            order.text = line;
+            let last = -1;
+            for (let i = 0; i < line.length; ++i) {
+                const x = order.positionToRectangle(i).x;
+                if (line[i] !== "\u200e") {
+                    probe.check(x >= last, at + label.objectName + " draws '" + line + "' out of order at " + i);
+                    if (x < last) return;
+                    last = x;
+                }
+            }
+        }
+    }
+    TextEdit { id: order; visible: false; textFormat: TextEdit.PlainText; font.bold: true }
+    Text { id: ruler; visible: false; textFormat: Text.PlainText; font.bold: true }
+    function measured(text) { ruler.text = text; return ruler.contentWidth; }
 
     // A holder; `c` gives the raw path and host, and what must be drawn of them.
     function holder(c, width, height, what) {
-        const at = probe.pointSize + " pt " + width + "x" + height + ", " + what + ": ";
+        const at = probe.pointSize + " pt " + (typeof width === "function" ? "" : width) + "x" + height + ", " + what + ": ";
         // Height 0 or 1: just enough for one or two lines of names.
-        probe.steps.push({ run: () => { probe.width = width; } });
+        probe.steps.push({ run: () => { probe.width = typeof width === "function" ? width() : width; } });
         probe.steps.push({ run: () => {
             probe.height = height > 1 ? height : Math.ceil(banner.room - banner.identityRoom
                                                              + Kirigami.Units.smallSpacing + banner.lineHeight * (height + 1.5));
             // Off the names: a hover tooltip would be grabbed over them.
-            tc.mouseMove(probe.contentItem, width - 2, height - 2);
+            tc.mouseMove(probe.contentItem, probe.width - 2, probe.height - 2);
             const id = "1:" + (++probe.holders);
             connModel.applyServerMessageJson(JSON.stringify({ action: "insertConnectionRows", rows: [
                 { id: id, process: "app", processPath: c.path, dstHost: c.host, dstIp: "1.1.1.1",
@@ -252,7 +281,7 @@ Controls.ApplicationWindow {
             probe.check(deny.enabled === enabled, at + "Allow and Deny differ");
             if (height <= 1)
                 probe.check(banner.identityLines === height + 1, at + "lines " + banner.identityLines);
-            const size = width + "x" + height;
+            const size = probe.width + "x" + height;
             const where = [allow, deny, review].map(b => {
                 const r = probe.rect(b);
                 return Math.round(r.x) + "," + Math.round(r.y);
@@ -266,12 +295,13 @@ Controls.ApplicationWindow {
                 probe.check(probe.inside(allow) && probe.inside(deny), at + "enabled with an answer off the window");
                 probe.check(shownThere.endsWith(c.domain), at + "enabled drawing '" + shownThere + "' of " + c.domain);
                 probe.check(shownProgram.endsWith(c.file), at + "enabled drawing '" + shownProgram + "' of " + c.file);
+                probe.check(shownProgram.startsWith(probe.folder(path)),
+                            at + "enabled drawing '" + shownProgram + "' without " + probe.folder(path));
                 const cut = shownProgram !== path || shownThere !== destination;
                 probe.tally.shortened += cut ? 1 : 0;
-                // With one line there is none to spare: "…" alone marks the cut.
-                const noted = cut && banner.identityLines > 1;
-                probe.check(note.visible === noted, at + "cut " + cut + ", note shown " + note.visible);
-                if (noted) {
+                // Cut and said, or off.
+                probe.check(note.visible === cut, at + "cut " + cut + ", note shown " + note.visible);
+                if (cut) {
                     probe.check(note.text === probe.shortened && probe.inside(note) && !note.truncated,
                                 at + "note '" + note.text + "'");
                 }
@@ -308,6 +338,11 @@ Controls.ApplicationWindow {
     function to(host, domain) { return { path: "/usr/bin/app", file: "app", host: host, domain: domain + ":443" }; }
     function by(path, file) { return { path: path, file: file, host: "example.com", domain: "example.com:443" }; }
 
+    function installed(t) {
+        return (t === "trusted" ? "" : "/tmp/.x") + "/var/lib/flatpak/app/com.valvesoftware.Steam/x86_64/stable/"
+            + "c".repeat(64) + "/files/bin/steam";
+    }
+
     readonly property var pairs: ({
         "the reported pair": t => {
             const own = t + "-" + "e".repeat(45) + ".com";
@@ -326,6 +361,12 @@ Controls.ApplicationWindow {
         "IPv6": t => {
             const host = (t === "trusted" ? "2001:db8" : "fd00:db8") + ":aaaa:bbbb:cccc:dddd:eeee:ffff";
             return probe.to(host, "[" + host + "]");
+        },
+        "a planted copy": t => probe.by(probe.installed(t), "steam"),
+        "a planted copy, a long host": t => {
+            const c = probe.by(probe.installed(t), "steam");
+            c.host = "a".repeat(63) + "." + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(45) + ".example.com";
+            return c;
         },
         "a long directory": t => probe.by("/home/u/" + "d".repeat(400) + "/" + t + "-agent", t + "-agent"),
         "a long file name": t => probe.by("/usr/bin/" + t + "-" + "f".repeat(130), t + "-" + "f".repeat(130)),
@@ -359,21 +400,65 @@ Controls.ApplicationWindow {
             probe.holder(probe.to("w".repeat(k) + "\u200b".repeat(30) + "." + own, own),
                          500, 400, "escapes in the host, " + k);
         }
-        // What must show is short here, however long the rest: on, in one
-        // line of names or two.
+        // What must show is short here, however long the rest: on where two
+        // lines take names and note, off in one, which has none for the note.
         for (const height of [1, 0]) {
             probe.holder(probe.by("/opt/" + "d".repeat(200) + "/a", "a"), 500, height, "short ends, program");
             probe.holder(probe.to("x".repeat(60) + ".b.io", "b.io"), 500, height, "short ends, host");
             probe.steps.push({ run: () => {
-                probe.check(probe.last.enabled,
-                            probe.pointSize + " pt, " + (height + 1) + " lines: off though the ends fit");
+                probe.check(probe.last.enabled === (height === 1),
+                            probe.pointSize + " pt, " + (height + 1) + " lines: enabled " + probe.last.enabled);
+            } });
+        }
+        // Letters written right to left turn nothing round, wherever they are.
+        for (const [path, host] of [["/\u05d1/x/agent", "example.com"],
+                                    ["/opt/\u05d1/1234/agent", "\u05d0.443-bank.com"],
+                                    ["/opt/evil-miner/\u05d1/" + "y".repeat(300) + "/agent", "\u05d0.\u05d1.example.com"]]) {
+            for (const height of [640, 1]) {
+                probe.holder({ path: path, file: "agent", host: host, domain: ":443" }, 500, height, "right to left, " + path);
+                probe.steps.push({ run: () => {
+                    const at = probe.pointSize + " pt, " + path + " " + host + ": ";
+                    for (const name of ["holderProgram", "holderDestination"])
+                        if (probe.named(name).visible) probe.leftToRight(probe.named(name), at);
+                } });
+            }
+        }
+        // Scripts a font measures short are still laid out inside the width,
+        // and answer. The widths leave a line's last few pixels in every place.
+        const odd = "\ua4d5:\u094d".repeat(30);
+        for (let width = 460; width <= 560; width += 4) {
+            probe.holder({ path: "/opt/" + odd + "/a", file: "a", host: "example.com", domain: "example.com:443" },
+                         width, 640, "mixed scripts, " + width + " wide");
+            probe.steps.push({ run: () => probe.check(probe.last && probe.last.enabled,
+                probe.pointSize + " pt, mixed scripts off at " + width + " wide") });
+        }
+        // With one line, two names that fit it whole answer.
+        for (let extra = 0; extra < 16; ++extra) {
+            const host = "bbbbbbbbbbbbbbbbbbbb.io";
+            probe.holder({ path: "/a", file: "a", host: host, domain: host + ":443" },
+                         () => Math.ceil(probe.measured("/a") + probe.measured("\u2192 " + host + ":443")
+                                         + Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing * 2) + 2 + extra,
+                         0, "one line, " + extra + " to spare");
+            probe.steps.push({ run: () => {
+                probe.check(probe.last.enabled, probe.pointSize + " pt, " + extra + " to spare: off");
+            } });
+        }
+        // So does a name drawn a few pixels wider than a font measures it.
+        {
+            const host = "bbbbbbbbbbbbbbbbbbbb.io";
+            probe.holder({ path: "/a\u094d", file: "a\u094d", host: host, domain: host + ":443" },
+                         () => Math.ceil(probe.measured("/a\u094d") + probe.measured("\u2192 " + host + ":443")
+                                         + Kirigami.Units.largeSpacing + Kirigami.Units.smallSpacing * 2) + 4,
+                         0, "one line, drawn wider than measured");
+            probe.steps.push({ run: () => {
+                probe.check(probe.last.enabled, probe.pointSize + " pt, drawn wider than measured: off");
             } });
         }
         // A pointer resting where a name appears, or on Deny, covers none.
         {
-            const long = probe.to(("x".repeat(60) + ".").repeat(3) + "example.com", "example.com");
-            long.path = "/opt/" + "d".repeat(400) + "/app";
-            probe.holder(long, 500, 640, "resting pointer");
+            const lengthy = probe.to(("x".repeat(60) + ".").repeat(3) + "example.com", "example.com");
+            lengthy.path = "/opt/" + "d".repeat(400) + "/app";
+            probe.holder(lengthy, 500, 640, "resting pointer");
         }
         for (const what of ["holderProgram", "holderDestination", "Deny"]) {
             let before = null;
@@ -401,7 +486,7 @@ Controls.ApplicationWindow {
         if (probe.pointSize === 10) {
             let page = null;
             const c = probe.pairs["the reported pair"]("hostile");
-            const long = "/home/u/" + "d".repeat(400) + "/hostile-agent";
+            const deepPath = "/home/u/" + "d".repeat(400) + "/hostile-agent";
             probe.steps.push({ run: () => {
                 statusStub.held = false;
                 probe.width = 1600;
@@ -409,7 +494,7 @@ Controls.ApplicationWindow {
                 page = pageComponent.createObject(probe.contentItem);
                 page.model.setGroupedMode(false);
                 page.model.applyServerMessageJson(JSON.stringify({ action: "insertConnectionRows", rows: [
-                    { id: "1:full", process: "app", processPath: long, dstHost: c.host, dstIp: "1.1.1.1",
+                    { id: "1:full", process: "app", processPath: deepPath, dstHost: c.host, dstIp: "1.1.1.1",
                       dstPort: 443, protocol: "tcp", direction: "outgoing", action: null, bytesSent: 0,
                       bytesReceived: 0, startedAtMs: 1 }] }));
             } });
@@ -427,7 +512,7 @@ Controls.ApplicationWindow {
                     for (let i = 0; i < item.children.length; ++i) walk(item.children[i]);
                 };
                 walk(probe.contentItem);
-                probe.check(texts.some(s => s.indexOf(long) >= 0), "the details don't name the program in full");
+                probe.check(texts.some(s => s.indexOf(deepPath) >= 0), "the details don't name the program in full");
                 probe.check(texts.some(s => s.indexOf("wants to connect to " + c.host) >= 0),
                             "the details don't name the host in full");
             } });

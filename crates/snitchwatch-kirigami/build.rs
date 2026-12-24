@@ -73,6 +73,7 @@ fn main() {
                 "qml/RuleButton.qml",
                 "qml/LevelRuleActions.qml",
                 "qml/InlineVerdicts.qml",
+                "qml/PromptReviewSheet.qml",
                 "qml/PromptSlotBanner.qml",
                 "qml/RoundedSurface.qml",
                 "qml/RoundedButton.qml",
