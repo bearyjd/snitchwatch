@@ -90,7 +90,7 @@ fn print_early_exit(early: EarlyExit) -> std::io::Result<()> {
 async fn run_bridge() -> Result<()> {
     snitchwatch_bridge_cli::logging::init();
 
-    let bridge = match std::env::var_os("SNITCHWATCH_SYSTEM_BRIDGE") {
+    let mut bridge = match std::env::var_os("SNITCHWATCH_SYSTEM_BRIDGE") {
         Some(mode) if mode == std::ffi::OsStr::new("1") => {
             reject_dev_tcp_in_system_mode(std::env::var_os(DEV_TCP_ENV).as_deref())?;
             run_system(activation::load().context("system socket activation failed")?).await?
@@ -121,10 +121,20 @@ async fn run_bridge() -> Result<()> {
     println!("WS_SOCKET_PATH={}", bridge.ws_socket_path.display());
     println!("WS_TOKEN_PATH={}", bridge.ws_token_path.display());
 
-    wait_for_shutdown_signal().await?;
-    info!("shutdown signal received");
+    let failed = tokio::select! {
+        signal = wait_for_shutdown_signal() => {
+            signal?;
+            info!("shutdown signal received");
+            None
+        }
+        server = bridge.server_ended() => Some(server),
+    };
     bridge.shutdown();
-    Ok(())
+    match failed {
+        None => Ok(()),
+        // A failed exit, so `Restart=on-failure` starts a working bridge.
+        Some(server) => anyhow::bail!("the {server} server stopped unexpectedly"),
+    }
 }
 
 /// Block until the process is asked to stop.

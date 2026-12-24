@@ -491,7 +491,7 @@ where
     let threat_feed_task = threat_feeds.map(|service| tokio::spawn(service.run()));
     let (ws_shutdown_tx, ws_shutdown_rx) = oneshot::channel::<()>();
 
-    tokio::spawn(async move {
+    let ws_server_handle = tokio::spawn(async move {
         tokio::select! {
             res = ws_server.serve(ws_listener) => {
                 if let Err(e) = res {
@@ -621,7 +621,7 @@ where
         recorder,
     ));
 
-    tokio::spawn(async move {
+    let grpc_server_handle = tokio::spawn(async move {
         let serve = Server::builder()
             // Dead-peer detection: if the TCP connection to opensnitchd dies
             // without a clean FIN/RST (network drop, host crash, VM pause),
@@ -864,6 +864,10 @@ where
         client_presence,
         #[cfg(test)]
         daemon_version,
+        servers: running::Servers {
+            gui: ws_server_handle,
+            daemon: grpc_server_handle,
+        },
         ws_shutdown_tx: Some(ws_shutdown_tx),
         grpc_shutdown_tx: Some(grpc_shutdown_tx),
         watchdog_handle,
@@ -900,3 +904,6 @@ mod rules_count_hint_unix_tests;
 
 #[cfg(test)]
 mod unix_peer_key_tests;
+
+#[cfg(test)]
+mod server_ended_tests;

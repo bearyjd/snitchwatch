@@ -432,6 +432,7 @@ async fn only_stream_is_served() {
                 handles: default_handles(),
                 token: token.clone(),
                 history_control: None,
+                handshake_timeout: HANDSHAKE_TIMEOUT,
             };
             let response = WsServer::router(state)
                 .oneshot(
