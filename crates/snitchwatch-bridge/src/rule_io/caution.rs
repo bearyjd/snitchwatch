@@ -132,10 +132,8 @@ fn launcher_anywhere(rule: &Rule) -> bool {
     } else {
         vec![op]
     };
-    let launcher = leaves.iter().any(|l| names_launcher(l));
     // A port alone is every host on that port: still anywhere.
-    let destination = leaves.iter().any(|l| names_destinations(l));
-    launcher && !destination
+    leaves.iter().any(|l| names_launcher(l)) && !leaves.iter().any(|l| names_destinations(l))
 }
 
 fn blocks(rule: &Rule) -> bool {

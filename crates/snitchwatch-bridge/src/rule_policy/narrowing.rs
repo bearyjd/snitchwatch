@@ -139,6 +139,8 @@ const UNRELATED_HOSTS: &[&str] = &[
     "tw-canary.io",
     "www.bjqux-canary.com",
     "canary-host.co.uk",
+    "midcanary",
+    "quxcanary.com",
 ];
 const UNRELATED_IPS: &[&str] = &[
     "203.0.113.7",
@@ -147,14 +149,44 @@ const UNRELATED_IPS: &[&str] = &[
     "2001:db8:5:6::7",
 ];
 
+/// Words of a pattern tried as endings; one with more gets the caution.
+const MAX_WORDS: usize = 64;
+
 /// Whether a host pattern matches an unrelated name under an ending it spells
-/// out itself, as `\.edu$` and `\.(de|ru)$` do.
-fn covers_an_ending(data: &str, pattern: &regex::Regex) -> bool {
-    data.replace("\\.", ".")
+/// out itself, as `\.edu$`, `\.(de|ru)$` and `\.com\.au$` do. An ending only
+/// used on private networks doesn't count.
+fn covers_an_ending(leaf: &Operator, pattern: &regex::Regex) -> bool {
+    let data = leaf.data.replace("\\.", ".");
+    let mut words: Vec<&str> = data
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
         .map(|word| word.trim_matches('.'))
-        .filter(|word| !word.is_empty() && !word.contains('.'))
-        .any(|word| pattern.is_match(&format!("mid-canary-host.{}", word.to_ascii_lowercase())))
+        .filter(|word| is_ending(word))
+        .collect();
+    words.sort_unstable();
+    words.dedup();
+    words.len() > MAX_WORDS
+        || words.iter().any(|word| {
+            let name = format!("midcanaryhost.{word}");
+            pattern.is_match(&name) || pattern.is_match(&name.to_ascii_lowercase())
+        })
+}
+
+/// One label, or a registry's two such as `co.uk`.
+fn is_ending(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    match word.split_once('.') {
+        None => !matches!(
+            word.as_str(),
+            "" | "local" | "lan" | "home" | "internal" | "localhost"
+        ),
+        Some((second, country)) => {
+            country.len() == 2
+                && matches!(
+                    second,
+                    "co" | "com" | "net" | "org" | "gov" | "edu" | "ac" | "ne" | "or" | "go"
+                )
+        }
+    }
 }
 
 /// Whether a destination leaf names particular destinations. Stricter than
@@ -171,7 +203,7 @@ pub(crate) fn names_destinations(leaf: &Operator) -> bool {
         "network" => narrows(leaf) && !is_wide(&leaf.data),
         "regexp" => compiled(leaf).is_some_and(|p| {
             !unrelated.iter().any(|subject| p.is_match(subject))
-                && !(leaf.operand == "dest.host" && covers_an_ending(&leaf.data, &p))
+                && !(leaf.operand == "dest.host" && covers_an_ending(leaf, &p))
         }),
         _ => !leaf.data.is_empty(),
     }
@@ -222,15 +254,37 @@ mod tests {
             r"\.(github|gitlab)\.com$",
             r"\.bbc\.co\.uk$",
             r"^mirror[0-9]+\.example\.de$",
+            r"\.mycorp\.de$",
+            // A home or office network.
+            r"\.(local|lan)$",
+            r"\.internal$",
         ] {
-            let leaf = Operator {
-                r#type: "regexp".into(),
-                operand: "dest.host".into(),
-                data: pattern.into(),
-                ..Default::default()
-            };
+            let leaf = leaf("regexp", "dest.host", pattern);
             assert!(names_destinations(&leaf), "{pattern}");
         }
+    }
+
+    #[test]
+    fn a_pattern_for_a_whole_ending_names_no_destination() {
+        for pattern in [
+            r"\.edu$",
+            r"\.com\.au$",
+            r"\.(co\.jp|org\.uk)$",
+            "^[a-z0-9.]+$",
+            "^[^-]+$",
+            r"^[a-z]+\.de$",
+        ] {
+            let leaf = leaf("regexp", "dest.host", pattern);
+            assert!(!names_destinations(&leaf), "{pattern}");
+        }
+        let mut upper = leaf("regexp", "dest.host", r"\.EDU$");
+        assert!(!names_destinations(&upper));
+        upper.sensitive = true;
+        assert!(!names_destinations(&upper), "case-sensitive");
+        // More words than are tried.
+        let many: Vec<String> = (0..=MAX_WORDS).map(|i| format!("w{i}")).collect();
+        let many = format!(r"^({})\.example\.com$", many.join("|"));
+        assert!(!names_destinations(&leaf("regexp", "dest.host", &many)));
     }
 
     fn leaf(r#type: &str, operand: &str, data: &str) -> Operator {
