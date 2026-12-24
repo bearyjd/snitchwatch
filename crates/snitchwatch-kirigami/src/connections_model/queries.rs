@@ -174,6 +174,30 @@ impl qobject::ConnectionsModel {
         index.map_or(-1, |i| i as i32)
     }
 
+    pub(super) fn entry_index(&self, id: &QString) -> i32 {
+        if !self.grouped {
+            return self.visible_row_index(id);
+        }
+        let id = id.to_string();
+        let found = self
+            .grouped_projection
+            .iter()
+            .position(|entry| match entry {
+                VisibleEntry::Row { id: row, .. } => *row == id,
+                VisibleEntry::ProcessHeader { key, .. } => id.strip_prefix("process:") == Some(key),
+                VisibleEntry::DomainHeader {
+                    process_key, key, ..
+                } => id == format!("domain:{process_key}|{key}"),
+                VisibleEntry::HostHeader {
+                    process_key,
+                    domain_key,
+                    key,
+                    ..
+                } => id == format!("host:{process_key}|{domain_key}|{key}"),
+            });
+        found.map_or(-1, |i| i as i32)
+    }
+
     pub(super) fn make_rule(
         &self,
         id: &QString,

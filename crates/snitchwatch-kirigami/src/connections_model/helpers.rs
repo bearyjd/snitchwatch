@@ -4,10 +4,10 @@ use std::collections::HashSet;
 
 use super::*;
 
-/// How long grouped-mode mutations are coalesced before one Qt model reset
-/// flushes them all. Chosen well under perception threshold but long enough
-/// that a busy system's per-connection event bursts (dozens/sec) collapse to
-/// ~6 resets/sec worst case instead of one per message.
+/// How long grouped-mode mutations are coalesced before one update applies
+/// them all. Chosen well under perception threshold but long enough that a
+/// busy system's per-connection event bursts (dozens/sec) collapse to ~6
+/// updates/sec worst case instead of one per message.
 pub(super) const GROUPED_FLUSH_DEBOUNCE: std::time::Duration =
     std::time::Duration::from_millis(150);
 
@@ -332,7 +332,7 @@ pub(super) fn grouped_entry_data(entry: &VisibleEntry, role: i32, store: &RowSto
             ),
         },
         VisibleEntry::Row { id, host_key, .. } => {
-            let Some(row) = store.row_by_id(id) else {
+            let Some(row) = store.row_for_view(id) else {
                 return QVariant::default();
             };
             match role {

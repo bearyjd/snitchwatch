@@ -9,9 +9,8 @@ impl qobject::ConnectionsModel {
 
     // Observe both original bridge deltas and collapse-generated deltas:
     // collapsing can hide a replacement or introduce removal of a representative.
-    // Do this per delta, rather than only after a grouped batch's modelReset.
-    fn invalidate_research_delta(mut self: Pin<&mut Self>, msg: &ServerMessage) {
-        let ids: Vec<String> = match msg {
+    pub(super) fn research_invalidations(&self, msg: &ServerMessage) -> Vec<String> {
+        match msg {
             ServerMessage::ClearConnectionRows => vec![String::new()],
             ServerMessage::RemoveConnectionRows { ids } => ids.clone(),
             ServerMessage::InsertConnectionRows { rows } => rows
@@ -29,17 +28,19 @@ impl qobject::ConnectionsModel {
                 .map(|row| row.id.clone())
                 .collect(),
             _ => Vec::new(),
-        };
-        for id in ids {
+        }
+    }
+
+    fn invalidate_research_delta(mut self: Pin<&mut Self>, msg: &ServerMessage) {
+        for id in self.research_invalidations(msg) {
             self.as_mut().research_row_invalidated(QString::from(&id));
         }
     }
 
     /// Apply a typed bridge message. In grouped mode with the bridge runtime
-    /// available, messages are *buffered* and flushed in one Qt model reset
-    /// per [`GROUPED_FLUSH_DEBOUNCE`] window ([`Self::flush_grouped_messages`])
-    /// — a busy system's event bursts would otherwise cost one full reset
-    /// (delegate churn, scroll/selection loss) per message. Everywhere else
+    /// available, messages are *buffered* and applied as one batch per
+    /// [`GROUPED_FLUSH_DEBOUNCE`] window ([`Self::flush_grouped_messages`]),
+    /// so a busy system's event bursts cost one update, not one per message. Everywhere else
     /// (flat mode, headless tests, bridge-less operation) the message applies
     /// immediately via [`Self::apply_now`].
     pub fn apply_server_message(mut self: Pin<&mut Self>, msg: ServerMessage) {
@@ -96,7 +97,7 @@ impl qobject::ConnectionsModel {
     /// The `repeatCount` / `lastSeenMs` roles of list row `row`.
     pub(super) fn repeat_role(&self, row: i32, role: i32) -> QVariant {
         let id = self.row_id_at(row).to_string();
-        let found = self.store.row_by_id(&id);
+        let found = self.store.row_for_view(&id);
         if role == ROLE_REPEAT_COUNT {
             let count = found.map_or(0, |_| self.collapse.repeat_count(&id));
             return QVariant::from(&(count as i32));
@@ -162,14 +163,13 @@ impl qobject::ConnectionsModel {
                 return;
             }
         }
-        self.as_mut().rust_mut().source_session = connection_id;
-        self.apply_now(msg);
+        self.apply_now(msg, connection_id);
     }
 
-    /// Apply any grouped-mode messages still sitting in the debounce buffer,
-    /// all inside a single Qt model reset, then re-run the auto-select policy
-    /// over every pending row that arrived in the batch and re-anchor the
-    /// user's selection (a reset clears the view's `currentIndex`).
+    /// Apply any grouped-mode messages still sitting in the debounce buffer as
+    /// one batch, then run the auto-select policy over every pending row that
+    /// arrived in it. A batch that had to reset the model (which clears the
+    /// view's `currentIndex`) also re-anchors the user's selection.
     pub(super) fn flush_grouped_messages(mut self: Pin<&mut Self>) {
         let buffered = {
             let mut rust = self.as_mut().rust_mut();
@@ -199,47 +199,14 @@ impl qobject::ConnectionsModel {
         let new_pending_ids = collect_new_pending_ids(&msgs);
         let selected_before = self.current_row_id.clone();
 
-        unsafe {
-            self.as_mut().begin_reset_model();
-        }
-        self.as_mut().rust_mut().source_session = source_session;
-        let mut full = false;
-        for msg in msgs {
-            self.as_mut().invalidate_research_delta(&msg);
-            let rewritten = self.as_mut().rust_mut().collapse.rewrite(msg);
-            for msg in rewritten {
-                self.as_mut().invalidate_research_delta(&msg);
-                let mut rust = self.as_mut().rust_mut();
-                mirror_into_grouping(&mut rust, &msg);
-                revoke_attention(&mut rust, &msg);
-                if rust.store.is_incremental() {
-                    rust.store.apply_incremental(msg);
-                } else {
-                    full = true;
-                    rust.store.apply(msg);
-                }
-            }
-        }
-        {
-            let mut rust = self.as_mut().rust_mut();
-            if full && rust.store.is_filtered() {
-                rust.store.recompute_visible();
-            }
-            let ConnectionsModelRust {
-                store, collapse, ..
-            } = &mut *rust;
-            store.prune_prepared_geo(|id| collapse.contains_absorbed(id));
-        }
-        self.as_mut().rebuild_grouped_projection();
-        unsafe {
-            self.as_mut().end_reset_model();
-        }
+        let reset = self.as_mut().apply_grouped_batch(msgs, source_session);
         self.as_mut().refresh_counts();
         let moved = self.as_mut().maybe_auto_select(&new_pending_ids);
 
         // If auto-select didn't move the selection, re-anchor the row the
-        // user had selected before the reset (if it still exists/is visible).
-        if !moved && !selected_before.is_empty() && self.current_row_id == selected_before {
+        // user had selected before a reset (if it still exists/is visible).
+        if reset && !moved && !selected_before.is_empty() && self.current_row_id == selected_before
+        {
             let vis = self
                 .grouped_projection
                 .iter()
@@ -252,17 +219,25 @@ impl qobject::ConnectionsModel {
 
     /// The immediate (non-debounced) apply path: replay one message behind
     /// the correct Qt begin/end signals.
-    pub(super) fn apply_now(mut self: Pin<&mut Self>, msg: ServerMessage) {
-        self.as_mut().invalidate_research_delta(&msg);
+    pub(super) fn apply_now(
+        mut self: Pin<&mut Self>,
+        msg: ServerMessage,
+        source_session: Option<u64>,
+    ) {
         // Ids that arrive *pending* in this batch — captured before mutation so
         // the auto-select policy can react to them afterward.
         let new_pending_ids = collect_new_pending_ids(std::slice::from_ref(&msg));
-        // Repeated event rows collapse before the store and the tree see them.
-        let msgs = self.as_mut().rust_mut().collapse.rewrite(msg);
-        for msg in msgs {
-            self.as_mut().apply_rewritten(msg);
-        }
-        {
+        if self.grouped {
+            self.as_mut().apply_grouped_batch(vec![msg], source_session);
+        } else {
+            self.as_mut().rust_mut().source_session = source_session;
+            self.as_mut().invalidate_research_delta(&msg);
+            // Repeated event rows collapse before the store and the tree see
+            // them.
+            let msgs = self.as_mut().rust_mut().collapse.rewrite(msg);
+            for msg in msgs {
+                self.as_mut().apply_rewritten(msg);
+            }
             let mut rust = self.as_mut().rust_mut();
             let ConnectionsModelRust {
                 store, collapse, ..
@@ -274,8 +249,8 @@ impl qobject::ConnectionsModel {
     }
 
     /// Replay one (already collapsed) message behind the correct Qt
-    /// begin/end signals.
-    pub(super) fn apply_rewritten(mut self: Pin<&mut Self>, msg: ServerMessage) {
+    /// begin/end signals, in flat mode.
+    fn apply_rewritten(mut self: Pin<&mut Self>, msg: ServerMessage) {
         self.as_mut().invalidate_research_delta(&msg);
         // Mirror the same delta into the Process->Domain group tree, Qt-free
         // and incremental (see `connections::grouping` module docs), so both
@@ -287,35 +262,7 @@ impl qobject::ConnectionsModel {
             mirror_into_grouping(&mut rust, &msg);
         }
 
-        if self.grouped {
-            // The grouped view's visible-row set (headers appearing/
-            // disappearing, expand state interacting with membership changes)
-            // doesn't map onto incremental begin/insert/remove brackets as
-            // cleanly as the flat list does; mirroring the precedent the
-            // filtered-flat branch below already sets ("a filter is an
-            // explicit user investigation mode... a reset is acceptable
-            // here"), the grouped view is refreshed via a full Qt reset while
-            // the underlying tree/aggregates stay incrementally maintained.
-            unsafe {
-                self.as_mut().begin_reset_model();
-            }
-            {
-                let mut rust = self.as_mut().rust_mut();
-                revoke_attention(&mut rust, &msg);
-                if rust.store.is_incremental() {
-                    rust.store.apply_incremental(msg);
-                } else {
-                    rust.store.apply(msg);
-                    if rust.store.is_filtered() {
-                        rust.store.recompute_visible();
-                    }
-                }
-            }
-            self.as_mut().rebuild_grouped_projection();
-            unsafe {
-                self.as_mut().end_reset_model();
-            }
-        } else if self.store.is_incremental()
+        if self.store.is_incremental()
             && matches!(
                 msg,
                 ServerMessage::InsertConnectionRows { .. }
@@ -385,52 +332,12 @@ impl qobject::ConnectionsModel {
         self.grouping.build_host_projection(&rows_by_id, &filter)
     }
 
-    /// Swap the grouped projection for `new` with ranged signals (one remove
-    /// range, one insert range, `dataChanged` for headers whose expand flag or
-    /// counts changed) instead of a model reset, so the view keeps its scroll
-    /// position, selection and delegates. See `connections::projection_diff`.
-    pub(super) fn apply_grouped_projection(mut self: Pin<&mut Self>, new: Vec<VisibleEntry>) {
-        let diff = projection_diff::diff(&self.grouped_projection, &new);
-        let no_parent = QModelIndex::default();
-        if !diff.removed.is_empty() {
-            unsafe {
-                self.as_mut().begin_remove_rows(
-                    &no_parent,
-                    diff.removed.start as i32,
-                    (diff.removed.end - 1) as i32,
-                );
-            }
-            self.as_mut()
-                .rust_mut()
-                .grouped_projection
-                .drain(diff.removed.clone());
-            unsafe {
-                self.as_mut().end_remove_rows();
-            }
-        }
-        if !diff.inserted.is_empty() {
-            unsafe {
-                self.as_mut().begin_insert_rows(
-                    &no_parent,
-                    diff.inserted.start as i32,
-                    (diff.inserted.end - 1) as i32,
-                );
-            }
-            self.as_mut().rust_mut().grouped_projection.splice(
-                diff.inserted.start..diff.inserted.start,
-                new[diff.inserted.clone()].iter().cloned(),
-            );
-            unsafe {
-                self.as_mut().end_insert_rows();
-            }
-        }
-        for &idx in &diff.changed {
-            self.as_mut().rust_mut().grouped_projection[idx] = new[idx].clone();
-            let index = self.index(idx as i32, 0, &no_parent);
-            self.as_mut()
-                .data_changed(&index, &index, &QList::<i32>::default());
-        }
-        debug_assert_eq!(self.grouped_projection, new, "ranged update desynced");
+    /// Swap the grouped projection for `new` with ranged signals instead of a
+    /// model reset, so the view keeps its scroll position, selection and
+    /// delegates. For changes the user asked for; see
+    /// [`Self::apply_live_projection`] for the others.
+    pub(super) fn apply_grouped_projection(self: Pin<&mut Self>, new: Vec<VisibleEntry>) {
+        self.apply_projection_diff(new, &Default::default());
     }
 
     /// Replace the active filter, bracketed by a model reset (the whole visible
@@ -549,7 +456,8 @@ impl qobject::ConnectionsModel {
             }
         {
             let projection = self.compute_grouped_projection();
-            self.as_mut().apply_grouped_projection(projection);
+            self.as_mut()
+                .apply_live_projection(projection, &Default::default());
             self.as_mut().refresh_counts();
         }
         let vis = if self.grouped {

@@ -136,6 +136,9 @@ pub struct RowStore {
     /// How many times `visible` was rebuilt from every row (0c's per-row
     /// path, `incremental`, must not add to it).
     full_recomputes: usize,
+    /// Rows a live update has removed but the list still shows, until its
+    /// removal signals are done.
+    departing: std::collections::HashMap<String, ConnectionRow>,
 }
 
 impl RowStore {
@@ -174,6 +177,24 @@ impl RowStore {
     /// content for ids the group tree tracks by id only.
     pub fn row_by_id(&self, id: &str) -> Option<&ConnectionRow> {
         self.rows.iter().find(|r| r.id == id)
+    }
+
+    /// Keep `ids`' rows readable ([`Self::row_for_view`]) past their removal.
+    pub fn keep_departing(&mut self, ids: &[String]) {
+        for id in ids {
+            if let Some(row) = self.row_by_id(id).cloned() {
+                self.departing.insert(id.clone(), row);
+            }
+        }
+    }
+
+    /// The row the list still shows under `id`.
+    pub fn row_for_view(&self, id: &str) -> Option<&ConnectionRow> {
+        self.row_by_id(id).or_else(|| self.departing.get(id))
+    }
+
+    pub fn forget_departing(&mut self) {
+        self.departing.clear();
     }
 
     /// opensnitchd caps a single `AskRule` at 120s and unconditionally clears

@@ -94,7 +94,8 @@ impl qobject::ConnectionsModel {
         if self.grouped {
             self.as_mut().rust_mut().store.set_attention_facts(facts);
             let projection = self.compute_grouped_projection();
-            self.as_mut().apply_grouped_projection(projection);
+            self.as_mut()
+                .apply_live_projection(projection, &Default::default());
         } else {
             unsafe {
                 self.as_mut().begin_reset_model();

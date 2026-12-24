@@ -81,6 +81,9 @@ Item {
     onRowIdChanged: row.submitted = false
     onPendingChanged: row.submitted = false
     onGroupPendingChanged: row.submitted = false
+    // Delegates outlive live updates: read again what ids and counts can't show.
+    readonly property int liveRevision: row.ListView.view ? row.ListView.view.liveRevision : 0
+    onLiveRevisionChanged: if (row.isGroupHeader) row.submitted = false
     onGroupKeyChanged: row.submitted = false
     onGroupLevelChanged: row.submitted = false
     onGroupParentKeyChanged: row.submitted = false
@@ -91,9 +94,9 @@ Item {
     // buttons' tooltip and accessible description. Empty where the
     // button is hidden, so other delegates never look it up.
     readonly property string denyText: !row.isGroupHeader && row.pending
-        ? verdictHelper.denyText(row.rowId) : ""
+        ? (row.liveRevision, verdictHelper.denyText(row.rowId)) : ""
     readonly property string denyAllText: row.isGroupHeader
-        && row.groupPending > 0 ? verdictHelper.denyAllText(row.ruleProgram) : ""
+        && row.groupPending > 0 ? (row.liveRevision, verdictHelper.denyAllText(row.ruleProgram)) : ""
     // The program a header's rule is about (only a host row carries it as
     // `groupProcessKey`) and the key below it ("" for a program).
     readonly property string ruleProgram: row.groupLevel === 0 ? row.groupKey
@@ -101,8 +104,14 @@ Item {
     readonly property string ruleKey: row.groupLevel === 0 ? "" : row.groupKey
     Connections {
         target: row.ListView
+        // A press held while the row leaves must never answer it, or the
+        // row this delegate shows next: disabling cancels the press.
         function onPooled() {
             row.submitted = false;
+            row.enabled = false;
+        }
+        function onReused() {
+            row.enabled = true;
         }
     }
     // Exposed for the headless probes (and the "N pending" / verdict-count
@@ -313,7 +322,7 @@ Item {
                 Keys.onBacktabPressed: row.ListView.view.focusCurrent()
                 flat: true
                 enabled: !row.submitted
-                text: !row.isGroupHeader && row.pending ? verdictHelper.allowLabel(row.rowId) : "Allow"
+                text: !row.isGroupHeader && row.pending ? (row.liveRevision, verdictHelper.allowLabel(row.rowId)) : "Allow"
                 icon.name: "dialog-ok-apply"
                 onClicked: row.decideOnce("allow", false)
             }
