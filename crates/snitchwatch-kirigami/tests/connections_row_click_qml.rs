@@ -104,6 +104,7 @@ Window {
         id: sessionPage
         property var bridgeFeed: feedStub
         property var levelRules: page.levelRules
+        property var inlineVerdicts: page.inlineVerdicts
         property var model: QtObject {
             id: sessionModel
             property string session: ""

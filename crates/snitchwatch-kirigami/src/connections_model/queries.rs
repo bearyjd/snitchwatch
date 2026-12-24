@@ -195,6 +195,30 @@ impl qobject::ConnectionsModel {
         index.map_or(-1, |i| i as i32)
     }
 
+    pub(super) fn entry_index(&self, id: &QString) -> i32 {
+        if !self.grouped {
+            return self.visible_row_index(id);
+        }
+        let id = id.to_string();
+        let found = self
+            .grouped_projection
+            .iter()
+            .position(|entry| match entry {
+                VisibleEntry::Row { id: row, .. } => *row == id,
+                VisibleEntry::ProcessHeader { key, .. } => id.strip_prefix("process:") == Some(key),
+                VisibleEntry::DomainHeader {
+                    process_key, key, ..
+                } => id == header_id("domain", &[process_key, key]),
+                VisibleEntry::HostHeader {
+                    process_key,
+                    domain_key,
+                    key,
+                    ..
+                } => id == header_id("host", &[process_key, domain_key, key]),
+            });
+        found.map_or(-1, |i| i as i32)
+    }
+
     pub(super) fn make_rule(
         &self,
         id: &QString,
@@ -388,6 +412,16 @@ impl qobject::ConnectionsModel {
         parent_domain: &QString,
     ) -> QString {
         self.as_mut().flush_grouped_messages();
+        self.drawn_pending_row_ids_for_group(program, level, key, parent_domain)
+    }
+
+    pub(super) fn drawn_pending_row_ids_for_group(
+        &self,
+        program: &QString,
+        level: i32,
+        key: &QString,
+        parent_domain: &QString,
+    ) -> QString {
         let ids = self.grouping.pending_row_ids_for_group(
             &program.to_string(),
             level,

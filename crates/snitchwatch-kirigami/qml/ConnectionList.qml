@@ -25,6 +25,14 @@ Item {
         onTriggered: pane.page.model.refreshVerdictWindows()
     }
 
+    // A change the user did not ask for must not move the reader.
+    Connections {
+        target: pane.page ? pane.page.model : null
+        ignoreUnknownSignals: true
+        function onLiveUpdateAboutToApply() { list.holdPlace(); }
+        function onLiveUpdateApplied() { list.restorePlace(); }
+    }
+
     function openCurrent() {
         const item = list.currentItem;
         if (item && !item.isGroupHeader) {
@@ -135,10 +143,82 @@ Item {
         // Keep the Rust model's notion of the current selection in sync so its
         // auto-select policy knows whether the user is investigating a row.
         // In a wide window the inspector panel follows the selection.
-        onCurrentIndexChanged: {
+        onCurrentIndexChanged: if (!list.held) list.syncCurrent()
+        function syncCurrent() {
             const item = list.itemAtIndex(list.currentIndex);
             pane.page.model.setCurrentRowId(item ? item.rowId : "");
             pane.page.followSelection(item);
+        }
+
+        // Set while the model rewrites the list. ListView keeps its place for
+        // most changes above the view, but not for an insert at the top
+        // visible index or a move of the top entry; it picks a neighbour when
+        // the current row goes, and focuses the current row when it shifts.
+        // Note ids here, settle up afterwards.
+        property var held: null
+        // Counts live updates, for what a delegate cannot tell from its roles.
+        property int liveRevision: 0
+        function idAt(index) {
+            const model = pane.page.model;
+            return index < 0 ? "" : model.data(model.index(index, 0), 0);
+        }
+        function holdPlace() {
+            list.forceLayout();
+            const entries = [];
+            const atTop = list.atYBeginning;
+            const focused = list.Window.activeFocusItem;
+            const inRow = list.rowOf(focused);
+            // At the very top, new activity shows.
+            if (!atTop) {
+                for (let i = list.indexAt(1, list.contentY); i >= 0; ++i) {
+                    const item = list.itemAtIndex(i);
+                    if (!item || item.y >= list.contentY + list.height) break;
+                    entries.push({ id: item.rowId, offset: item.y - list.contentY });
+                }
+            }
+            list.held = { entries: entries, atTop: atTop, currentId: list.idAt(list.currentIndex),
+                          button: inRow && inRow !== focused ? focused : null,
+                          buttonRow: inRow ? inRow.rowId : "" };
+        }
+        function restorePlace() {
+            const held = list.held;
+            if (!held) return;
+            list.liveRevision++;
+            list.forceLayout();
+            const at = held.currentId ? pane.page.model.entryIndex(held.currentId) : -1;
+            // Assigning even the same index would focus the row, taking focus
+            // from a button in it.
+            if (held.currentId && list.currentIndex !== at) list.currentIndex = at;
+            // Stay silent for the same row; a row that left takes the
+            // selection with it.
+            list.held = null;
+            if (held.currentId && at < 0) list.syncCurrent();
+            // After a reset, selecting the row again scrolls to it.
+            if (held.atTop) list.positionViewAtBeginning();
+            // A selected header's map highlight follows its rows.
+            if (at >= 0 && list.currentItem && list.currentItem.isGroupHeader)
+                pane.page.followSelection(list.currentItem);
+            // A button keeps the keyboard while its row stays.
+            const row = held.button ? list.rowOf(held.button) : null;
+            if (row && row.enabled && row.rowId === held.buttonRow && held.button.visible
+                    && held.button.enabled && list.activeFocus) {
+                held.button.forceActiveFocus(held.button.focusReason);
+            }
+            for (const entry of held.entries) {
+                const index = pane.page.model.entryIndex(entry.id);
+                if (index < 0) continue;
+                if (!list.itemAtIndex(index)) {
+                    list.positionViewAtIndex(index, ListView.Beginning);
+                    list.forceLayout();
+                }
+                const item = list.itemAtIndex(index);
+                if (item && Math.abs(item.y - list.contentY - entry.offset) >= 1) {
+                    list.contentY = item.y - entry.offset;
+                    // Never leave a gap below the last row.
+                    list.returnToBounds();
+                }
+                break;
+            }
         }
 
         delegate: ConnectionRow {

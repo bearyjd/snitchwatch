@@ -46,6 +46,7 @@ mod destination_pivot;
 mod filter_chips;
 mod geography;
 mod helpers;
+mod live_update;
 mod program_label;
 mod qt_interface;
 mod queries;
@@ -60,12 +61,11 @@ mod verdict_windows;
 // with an explicit authenticated-session fixture. No QML seam is registered.
 #[cfg(test)]
 pub(crate) fn apply_research_test_message(
-    mut model: Pin<&mut qobject::ConnectionsModel>,
+    model: Pin<&mut qobject::ConnectionsModel>,
     session: Option<u64>,
     message: ServerMessage,
 ) {
-    model.as_mut().rust_mut().source_session = session;
-    model.apply_now(message);
+    model.apply_now(message, session);
 }
 
 #[cfg(test)]
@@ -212,6 +212,17 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "researchRowInvalidated"]
         fn research_row_invalidated(self: Pin<&mut ConnectionsModel>, id: QString);
+
+        /// A change the user did not ask for is about to move rows (not sent
+        /// for a model reset). The list notes where the reader is.
+        #[qsignal]
+        #[cxx_name = "liveUpdateAboutToApply"]
+        fn live_update_about_to_apply(self: Pin<&mut ConnectionsModel>);
+
+        /// ... and it is done: the list puts the reader back.
+        #[qsignal]
+        #[cxx_name = "liveUpdateApplied"]
+        fn live_update_applied(self: Pin<&mut ConnectionsModel>);
 
         #[qinvokable]
         #[cxx_name = "flushResearchUpdates"]
@@ -542,6 +553,12 @@ pub mod qobject {
         #[cxx_name = "visibleRowIndex"]
         fn visible_row_index(self: &ConnectionsModel, id: &QString) -> i32;
 
+        /// The list index of the entry whose `rowId` is `id`, group headers
+        /// included; -1 if it is not listed.
+        #[qinvokable]
+        #[cxx_name = "entryIndex"]
+        fn entry_index(self: &ConnectionsModel, id: &QString) -> i32;
+
         /// The id of the connection row at list index `index` ("" for a group
         /// header or an index out of range). `autoSelectRequested` gives an
         /// index that later inserts shift, so the page keeps the id instead.
@@ -621,6 +638,18 @@ pub mod qobject {
             parent_domain: &QString,
         ) -> QString;
 
+        /// The same ids as the list draws them now, without flushing: what a
+        /// press on a header's answer may send.
+        #[qinvokable]
+        #[cxx_name = "drawnPendingRowIdsForGroup"]
+        fn drawn_pending_row_ids_for_group(
+            self: &ConnectionsModel,
+            program: &QString,
+            level: i32,
+            key: &QString,
+            parent_domain: &QString,
+        ) -> QString;
+
         /// Recompute `oldestPendingAgeSecs` (and the `retriedCount` role)
         /// against the current clock. Call this from a QML `Timer` tick
         /// (elapsed time changes with no new bridge message to trigger a
@@ -672,6 +701,20 @@ pub mod qobject {
         #[inherit]
         #[cxx_name = "endRemoveRows"]
         unsafe fn end_remove_rows(self: Pin<&mut ConnectionsModel>);
+
+        #[inherit]
+        #[cxx_name = "beginMoveRows"]
+        unsafe fn begin_move_rows(
+            self: Pin<&mut ConnectionsModel>,
+            source_parent: &QModelIndex,
+            source_first: i32,
+            source_last: i32,
+            destination_parent: &QModelIndex,
+            destination_child: i32,
+        ) -> bool;
+        #[inherit]
+        #[cxx_name = "endMoveRows"]
+        unsafe fn end_move_rows(self: Pin<&mut ConnectionsModel>);
 
         #[inherit]
         #[cxx_name = "beginResetModel"]
