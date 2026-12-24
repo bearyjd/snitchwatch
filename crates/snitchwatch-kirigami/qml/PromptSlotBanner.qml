@@ -9,8 +9,9 @@
 //
 // "Allow" and "Deny" answer the holder with the Connections page's inline
 // semantics (InlineVerdicts.qml). As on a list row, Allow names the duration it
-// sends, "Allow (Forever)" for one; plain "Allow" is once only. If that changes
-// under a press, nothing is sent. They are enabled only while the model
+// sends, "Allow (Forever)" for one; plain "Allow" is once only. Deny's tooltip
+// and accessible description say how long it lasts, as a row's do. If either
+// changes under a press, nothing is sent. They are enabled only while the model
 // holds the row as pending (the bridge announces the row before the holder,
 // and grouped mode can buffer it), only once a holder has been on screen for
 // `armDelayMs` (so a double-click meant for one prompt can't answer the next
@@ -127,15 +128,20 @@ ColumnLayout {
         Keys.onReleased: event => dropRepeat(event)
     }
 
-    // What Allow would send, as a list row's button says it. `rowChanges` has it
-    // read again when the model's rows change.
+    // What Allow and Deny would send, as a list row's buttons say it.
+    // `rowChanges` has them read again as the model changes.
     property int rowChanges: 0
     readonly property string allowText: {
         banner.rowChanges;
         return verdicts.allowLabel(banner.rowId);
     }
-    // A new label cancels a press on the old one.
+    readonly property string denyText: {
+        banner.rowChanges;
+        return verdicts.denyText(banner.rowId);
+    }
+    // New words cancel a press begun under the old ones.
     onAllowTextChanged: banner.rearm()
+    onDenyTextChanged: banner.rearm()
 
     Connections {
         target: banner.model
@@ -150,8 +156,9 @@ ColumnLayout {
             return;
         }
         // The bridge's capability changes with no signal: send only what the
-        // label says.
-        if (choice === "allow" && verdicts.allowLabel(banner.rowId) !== banner.allowText) {
+        // button says.
+        if (choice === "allow" ? verdicts.allowLabel(banner.rowId) !== banner.allowText
+                               : verdicts.denyText(banner.rowId) !== banner.denyText) {
             banner.rowChanges += 1;
             return;
         }
@@ -195,9 +202,23 @@ ColumnLayout {
                 onClicked: banner.answer("allow")
             }
             AnswerButton {
+                id: denyButton
                 text: "Deny"
                 icon.name: "edit-delete-remove"
                 onClicked: banner.answer("deny")
+                Accessible.description: banner.denyText
+
+                // PlainText, never the attached `ToolTip.text` (issue #51).
+                Controls.ToolTip {
+                    visible: denyButton.hovered
+                    delay: Kirigami.Units.toolTipDelay
+                    contentItem: Controls.Label {
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: palette.toolTipText
+                        text: banner.denyText
+                    }
+                }
             }
             AnswerButton {
                 text: "Decide later"

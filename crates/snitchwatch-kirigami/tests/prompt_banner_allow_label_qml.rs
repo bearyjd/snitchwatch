@@ -1,7 +1,7 @@
 //! `PromptSlotBanner.qml`'s Allow says what it sends, as a list row's does:
 //! "Allow (Forever)" where the Settings duration will be remembered, plain
-//! "Allow" where the answer is once only. If that changes under a press,
-//! nothing is sent.
+//! "Allow" where the answer is once only. Deny's description says how long it
+//! lasts, as a row's does. If either changes under a press, nothing is sent.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -10,6 +10,8 @@ use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 #[allow(unused_imports)]
 use snitchwatch_kirigami::bridge_bindings as _;
 
+#[path = "../src/accessibility_test.rs"]
+mod accessibility;
 mod common;
 use common::{capture_stderr, init_headless_qt_env};
 
@@ -21,6 +23,8 @@ fn the_allow_label_names_what_is_sent() {
     init_headless_qt_env();
 
     let mut app = QGuiApplication::new();
+    // Qt Quick Controls fill in accessible names only with accessibility on.
+    assert!(accessibility::ffi::activate_accessibility());
     let mut engine = QQmlApplicationEngine::new();
     let root_ok = Arc::new(AtomicBool::new(false));
 
@@ -99,6 +103,7 @@ Controls.ApplicationWindow {
     function allow() {
         return probe.find(banner, it => String(it.text).startsWith("Allow") && it.clicked !== undefined && it.visible);
     }
+    function deny() { return probe.find(banner, it => it.text === "Deny" && it.clicked !== undefined && it.visible); }
     function ready() { const b = probe.allow(); return banner.armed && b !== null && b.enabled && b.width > 0; }
     // What a press is aimed by: the banner's items and the focus.
     function signature(item) {
@@ -116,24 +121,45 @@ Controls.ApplicationWindow {
             probe.sent = [];
             const drawn = probe.allow().text;
             probe.check(drawn === label, what + ": the label is '" + drawn + "', not '" + label + "'");
+            const name = String(probe.allow().Accessible.name);
+            probe.check(name === drawn, what + ": the accessible name is '" + name + "'");
             tc.mouseClick(probe.allow());
             const expected = JSON.stringify([statusStub.rowId + ":allow:" + duration]);
             probe.check(JSON.stringify(probe.sent) === expected,
                         what + ": sent " + JSON.stringify(probe.sent) + ", not " + expected);
         });
     }
-    // `change` happens under a press on Allow: nothing is sent, and the next
-    // press answers under the new label.
-    function changedUnderPress(what, change, label, duration) {
+    // What Deny's description says and the duration a click then sends.
+    function denySends(what, says, duration) {
+        probe.answering(() => {
+            probe.sent = [];
+            const said = String(probe.deny().Accessible.description);
+            probe.check(said.indexOf(says) >= 0, what + ": Deny is described as '" + said + "'");
+            tc.mouseClick(probe.deny());
+            const expected = JSON.stringify([statusStub.rowId + ":deny:" + duration]);
+            probe.check(JSON.stringify(probe.sent) === expected,
+                        what + ": Deny sent " + JSON.stringify(probe.sent) + ", not " + expected);
+        });
+    }
+    // `change` happens under a press: nothing is sent.
+    function pressAcross(what, button, change) {
         probe.steps.push(() => { probe.holder("/usr/bin/app", true); });
         probe.answering(() => {
             probe.sent = [];
-            const b = probe.allow();
+            const b = button();
             tc.mousePress(b);
             change();
             tc.mouseRelease(b);
             probe.check(probe.sent.length === 0, what + " under a press: sent " + JSON.stringify(probe.sent));
         });
+    }
+    function changedUnderDeny(what, change) {
+        probe.pressAcross(what + " (Deny)", probe.deny, change);
+        probe.denySends("after " + what, "couldn't identify" , "this_time");
+    }
+    // The next press answers under the new label.
+    function changedUnderPress(what, change, label, duration) {
+        probe.pressAcross(what, probe.allow, change);
         probe.clickSends("after " + what, label, duration);
     }
 
@@ -145,6 +171,20 @@ Controls.ApplicationWindow {
             probe.steps.push(() => { probe.holder(path, appBound); });
             probe.clickSends(what, label, duration);
         }
+        const denies = [["a bindable program", "/usr/bin/app", true, "until the firewall restarts", "until_restart"],
+                        ["an unknown program", null, true, "couldn't identify", "this_time"],
+                        ["an old bridge", "/usr/bin/app", false, "too old", "this_time"]];
+        for (const [what, path, appBound, says, duration] of denies) {
+            probe.steps.push(() => { probe.holder(path, appBound); });
+            probe.denySends(what, says, duration);
+        }
+        // Allow says "Allow" before and after: only Deny's own words change.
+        probe.steps.push(() => { Durations.defaultToken = "this_time"; });
+        probe.changedUnderDeny("the program's file becoming unknown with the Once setting",
+                               () => probe.apply("updateConnectionRows", [probe.row(statusStub.rowId, null)]));
+        probe.steps.push(() => { Durations.defaultToken = "forever"; });
+        probe.pressAcross("an unannounced bridge change (Deny)", probe.deny, () => { probe.bridge.appBound = false; });
+        probe.denySends("after an unannounced bridge change", "too old", "this_time");
         probe.changedUnderPress("a Settings duration change", () => { Durations.defaultToken = "for_5_minutes"; },
                                 "Allow (5 minutes)", "for_5_minutes");
         probe.steps.push(() => { Durations.defaultToken = "this_time"; probe.holder("/usr/bin/app", true); });
@@ -161,6 +201,16 @@ Controls.ApplicationWindow {
         });
         probe.changedUnderPress("an unannounced bridge change", () => { probe.bridge.appBound = false; },
                                 "Allow", "this_time");
+        // Grouped, the holder filtered out of the list, and named before its row.
+        probe.steps.push(() => {
+            connModel.setGroupedMode(true);
+            connModel.setFilterQuery("matches-nothing");
+            probe.bridge.appBound = true;
+            const id = "1:" + (++probe.holders);
+            statusStub.rowId = id;
+            probe.apply("insertConnectionRows", [probe.row(id, "/usr/bin/app")]);
+        });
+        probe.clickSends("a hidden grouped holder", "Allow (Forever)", "forever");
     }
 
     Timer {
