@@ -44,7 +44,13 @@ ColumnLayout {
     property alias alsoListedNote: alsoListedNote
     property alias busyElsewhereNote: busyElsewhereNote
 
-    onRowIdChanged: form.visible = false
+    // Another connection: the form closes and forgets what was chosen in it.
+    onRowIdChanged: {
+        form.visible = false;
+        scopeBox.currentIndex = 0;
+        durationBox.currentIndex = Qt.binding(() => sheet.defaultDurationIndex);
+    }
+    readonly property int defaultDurationIndex: Math.max(0, Durations.indexOf(Durations.defaultToken) - 1)
 
     // Whether `rowId`'s outcome shows here now: the inspector is open on it.
     function shows(rowId) {
@@ -129,7 +135,7 @@ ColumnLayout {
                 // `Durations.remembered`: a once-only answer can't be added
                 // afterwards.
                 model: Durations.remembered
-                currentIndex: Math.max(0, Durations.indexOf(Durations.defaultToken) - 1)
+                currentIndex: sheet.defaultDurationIndex
             }
         }
         RowLayout {

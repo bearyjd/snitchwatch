@@ -249,8 +249,8 @@ Window {
 
     function gate(phase) {
         switch (phase) {
-        case 1: return banner.armed && probe.stable("deny", probe.find(banner, it => probe.text(it) === "Deny"))
-            ? "" : "the armed banner";
+        case 1: return decision.armed && banner.armed && probe.stable("deny", probe.find(banner, it => probe.text(it) === "Deny"))
+            ? "" : "the armed sheet and banner";
         case 4: case 5: return probe.formReady();
         case 8: case 23: return probe.dialog().opened ? "" : "the confirm dialog open";
         case 9: case 22: return !probe.dialog().visible ? "" : "the confirm dialog closed";

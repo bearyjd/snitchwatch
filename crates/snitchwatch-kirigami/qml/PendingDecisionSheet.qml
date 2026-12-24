@@ -48,6 +48,22 @@ ColumnLayout {
     // Whether the row's bridge session takes "Decide later"
     // (`InlineVerdicts.rowDecideLater`); false until known.
     property bool decideLater: false
+    // One sheet serves every prompt in turn, and the next can take this one's
+    // place on its own. So a new row starts from the default choices, and its
+    // buttons do nothing for `armDelayMs`: the second click of a double-click
+    // must not answer a prompt nobody has read. A refresh of the same row
+    // changes neither.
+    property int armDelayMs: 750
+    property bool armed: false
+    onRowIdChanged: {
+        scopeBox.currentIndex = 0;
+        // The binding again, which a choice by hand replaced.
+        durationBox.currentIndex = Qt.binding(() => sheet.defaultDurationIndex);
+        sheet.armed = false;
+        armTimer.restart();
+    }
+    readonly property int defaultDurationIndex: sheet.remembers
+        ? Math.max(0, Durations.indexOf(Durations.defaultToken)) : 0
     // Issue #44: whether the bridge can remember an answer for this program
     // (`ConnectionsModel.rowDetailsJson`'s `bindableProcessPath`, the bridge's
     // own absolute-path rule). Without it only "This time" is offered: the
@@ -180,7 +196,7 @@ ColumnLayout {
             // rule can't be bound (`inline_deny.rs` decides the same for the
             // inline buttons).
             model: sheet.remembers ? Durations.all : [Durations.all[0]]
-            currentIndex: sheet.remembers ? Math.max(0, Durations.indexOf(Durations.defaultToken)) : 0
+            currentIndex: sheet.defaultDurationIndex
         }
     }
 
@@ -220,6 +236,12 @@ ColumnLayout {
         font: Kirigami.Theme.smallFont
         textFormat: Text.PlainText
         text: "This firewall bridge is too old to limit a rule to just this program, so with this scope it can only answer this connection. Update Snitchwatch's background service to remember answers."
+    }
+
+    Timer {
+        id: armTimer
+        interval: sheet.armDelayMs
+        onTriggered: sheet.armed = true
     }
 
     Timer {
@@ -322,12 +344,14 @@ ColumnLayout {
         RoundedButton {
             Layout.fillWidth: true
             text: "Allow"
+            enabled: sheet.armed
             icon.name: "dialog-ok-apply"
             onClicked: sheet.submit("allow")
         }
         RoundedButton {
             Layout.fillWidth: true
             text: "Deny"
+            enabled: sheet.armed
             icon.name: "edit-delete-remove"
             onClicked: sheet.submit("deny")
         }
@@ -335,6 +359,7 @@ ColumnLayout {
             Layout.fillWidth: true
             flat: false
             visible: sheet.decideLater
+            enabled: sheet.armed
             onClicked: sheet.putOff()
         }
     }
