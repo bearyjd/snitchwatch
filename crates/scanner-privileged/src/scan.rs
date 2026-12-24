@@ -144,7 +144,7 @@ pub fn run_privileged_scan(facts: &dyn SystemFacts, store: &ScanStore) -> Result
             check: "rootkit_signature",
             reason,
         }),
-        Err(e) => skipped.push(failed("rootkit_signature", e)),
+        Err(e) => skipped.push(failed("rootkit_signature_failed", e)),
     }
 
     // Any failure above may be the watchdog's kill: record and report nothing.
@@ -426,7 +426,11 @@ mod tests {
             ("proc_modules", "module_anomaly", "module:rk"),
             ("secure_boot", "secure_boot", "lockdown:secureboot"),
             ("lockdown", "lockdown", "lockdown:secureboot"),
-            ("chkrootkit", "rootkit_signature", "rootkit:chkrootkit:lkm"),
+            (
+                "chkrootkit",
+                "rootkit_signature_failed",
+                "rootkit:chkrootkit:lkm",
+            ),
         ] {
             let store = ScanStore::open_in_memory().unwrap();
             run_privileged_scan(&noisy_facts(), &store).unwrap();

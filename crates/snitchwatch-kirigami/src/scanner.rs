@@ -27,6 +27,8 @@ fn interpret((code, detail): scanner_broker::Reply) -> Result<String, ScanError>
 pub enum SummaryKind {
     Clean,
     Findings,
+    /// Nothing found, but a check that should have run did not finish.
+    Incomplete,
     Error,
 }
 
@@ -35,6 +37,7 @@ impl SummaryKind {
         match self {
             Self::Clean => "clean",
             Self::Findings => "findings",
+            Self::Incomplete => "incomplete",
             Self::Error => "error",
         }
     }
@@ -51,6 +54,33 @@ pub fn local_hhmm() -> String {
         }
         format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
     }
+}
+
+/// Skips that a healthy scan has too: they never make a scan incomplete.
+/// `file_drift_unowned` is a constant coverage note, `rootkit_signature` means
+/// chkrootkit is not installed (a failed run has its own id), and
+/// `file_drift_base_tree` reports more than a full run would, never less.
+/// Any other id, including one this build does not know, counts as unfinished.
+const EXPECTED_SKIPS: [&str; 3] = [
+    "file_drift_unowned",
+    "rootkit_signature",
+    "file_drift_base_tree",
+];
+
+fn unfinished_checks(report: &serde_json::Value) -> usize {
+    report
+        .get("skipped")
+        .and_then(|skipped| skipped.as_array())
+        .map_or(0, |skipped| {
+            skipped
+                .iter()
+                .filter(|skip| {
+                    skip.get("check")
+                        .and_then(|check| check.as_str())
+                        .is_none_or(|check| !EXPECTED_SKIPS.contains(&check))
+                })
+                .count()
+        })
 }
 
 /// One-line outcome of a scan attempt. Counts only: never report contents.
@@ -80,13 +110,21 @@ pub fn summarize(result: &Result<String, ScanError>, hhmm: &str) -> (SummaryKind
         0 => String::new(),
         r => format!(", {r} resolved"),
     };
+    let unfinished = unfinished_checks(&v);
+    let warning = match unfinished {
+        0 => String::new(),
+        1 => ". 1 check did not finish, so this result is incomplete".to_string(),
+        n => format!(". {n} checks did not finish, so this result is incomplete"),
+    };
     let text = format!(
-        "Last scan: {hhmm}{id}: {new} new, {outstanding} still outstanding{resolved}, {} informational, {} skipped",
+        "Last scan: {hhmm}{id}: {new} new, {outstanding} still outstanding{resolved}, {} informational, {} skipped{warning}",
         n("informational"),
         n("skipped")
     );
     let kind = if new + outstanding > 0 {
         SummaryKind::Findings
+    } else if unfinished > 0 {
+        SummaryKind::Incomplete
     } else {
         SummaryKind::Clean
     };
@@ -162,7 +200,8 @@ mod tests {
     #[test]
     fn summary_states_clean_findings_and_failures() {
         let clean = r#"{"scan_id":5,"new":[],"still_outstanding":[],"resolved":[],
-            "informational":[{},{}],"skipped":[{},{}]}"#;
+            "informational":[{},{}],
+            "skipped":[{"check":"file_drift_unowned"},{"check":"rootkit_signature"}]}"#;
         assert_eq!(
             summarize(&ok(clean), "09:05"),
             (
@@ -192,6 +231,30 @@ mod tests {
         );
         assert!(!text.contains("secret"));
         assert_eq!(summarize(&ok("not json"), "01:02").0, SummaryKind::Error);
+    }
+
+    #[test]
+    fn a_check_that_did_not_finish_is_never_shown_as_clean() {
+        for skip in [
+            r#"{"check":"module_anomaly_incomplete","reason":"r"}"#,
+            r#"{"check":"rootkit_signature_failed","reason":"r"}"#,
+            r#"{"check":"a_check_from_a_newer_scanner","reason":"r"}"#,
+            "{}",
+        ] {
+            let report = format!(
+                r#"{{"scan_id":5,"new":[],"still_outstanding":[],"skipped":[{{"check":"file_drift_unowned"}},{skip}]}}"#
+            );
+            let (kind, text) = summarize(&Ok(report), "09:05");
+            assert_eq!(kind, SummaryKind::Incomplete, "{skip}");
+            assert!(
+                text.ends_with("2 skipped. 1 check did not finish, so this result is incomplete"),
+                "{text}"
+            );
+        }
+        let both = r#"{"scan_id":5,"new":[{}],"skipped":[{"check":"kargs_drift"},{"check":"file_drift"}]}"#;
+        let (kind, text) = summarize(&ok(both), "09:05");
+        assert_eq!(kind, SummaryKind::Findings);
+        assert!(text.contains("2 checks did not finish"), "{text}");
     }
 
     #[test]

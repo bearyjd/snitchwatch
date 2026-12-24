@@ -105,7 +105,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             visible: page.controller && page.controller.summaryText.length > 0
             type: page.controller && page.controller.summaryKind === "error" ? Kirigami.MessageType.Error
-                : page.controller && page.controller.summaryKind === "findings" ? Kirigami.MessageType.Warning
+                : page.controller && ["findings", "incomplete"].includes(page.controller.summaryKind) ? Kirigami.MessageType.Warning
                 : Kirigami.MessageType.Positive
             text: page.controller ? page.controller.summaryText : ""
         }

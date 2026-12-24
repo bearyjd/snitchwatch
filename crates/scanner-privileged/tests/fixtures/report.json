@@ -4,5 +4,5 @@
   "still_outstanding": [{"path": "kargs", "detail": "unexpected karg"}],
   "resolved": [{"path": "/usr/bin/old"}],
   "informational": [{"path": "secureboot", "detail": "enabled"}],
-  "skipped": [{"check": "rootkit", "reason": "chkrootkit not installed"}]
+  "skipped": [{"check": "rootkit_signature", "reason": "chkrootkit not installed"}]
 }

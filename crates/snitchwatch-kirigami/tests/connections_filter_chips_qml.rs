@@ -42,6 +42,7 @@ Window {
     height: 600
     property var failures: []
     property int phase: 0
+    property bool stepping: false
     readonly property real future: Date.now() + 3600000
 
     ConnectionsModel { id: model }
@@ -85,6 +86,14 @@ Window {
         running: true
         repeat: true
         onTriggered: {
+            // `keyClick` waits for an active window and runs events meanwhile,
+            // so this timer could start a step inside the one still running.
+            if (probe.stepping) return;
+            if (!probe.active) {
+                probe.requestActivate();
+                return;
+            }
+            probe.stepping = true;
             let done = false;
             try {
                 const search = probe.searchField();
@@ -186,6 +195,7 @@ Window {
                 probe.failures.push("phase " + probe.phase + " threw: " + e);
                 done = true;
             }
+            probe.stepping = false;
             if (done) {
                 stop();
                 try {
