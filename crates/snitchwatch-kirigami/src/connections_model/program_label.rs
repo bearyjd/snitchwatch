@@ -440,4 +440,25 @@ mod tests {
             VERSIONED
         );
     }
+
+    #[test]
+    fn a_ready_app_index_repaints_every_program_role() {
+        let body = include_str!("apply.rs")
+            .split("fn refresh_app_icons")
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .expect("refresh_app_icons");
+        for role in [
+            "ROLE_APP_ICON",
+            "ROLE_PROGRAM_LABEL",
+            "ROLE_PROGRAM_LABEL_UNVERIFIED",
+            "ROLE_PROGRAM_PATH_TAIL",
+            "ROLE_PROGRAM_PATH_FULL",
+            "ROLE_GROUP_PROGRAM",
+            "ROLE_GROUP_PROGRAM_TAIL",
+            "ROLE_GROUP_PROGRAM_PATH",
+        ] {
+            assert!(body.contains(&format!("roles.append({role});")), "{role}");
+        }
+    }
 }

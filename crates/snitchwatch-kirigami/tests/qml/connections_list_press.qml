@@ -479,7 +479,7 @@ Window {
     // A button that has the keyboard's focus still loses it, and with it its
     // press: the list focuses the selected row as it shifts, and Qt cancels a
     // press on focus loss. Nothing is sent then.
-    function shifted(what, grouped, selected, input) {
+    function shifted(what, grouped, selected, input, name, sends) {
         const above = probe.twoPrograms(grouped);
         let before = -1;
         probe.add(() => {
@@ -490,7 +490,7 @@ Window {
         probe.add(() => {
             before = probe.list.currentIndex;
             probe.expect(before === probe.at_(selected), what + ": " + selected + " not selected, " + before);
-            probe.held = probe.button("a2", "Deny");
+            probe.held = probe.button("a2", name || "Deny");
             if (input !== "mouse") probe.held.forceActiveFocus(Qt.TabFocusReason);
             if (input === "space") tc.keyPress(Qt.Key_Space);
             else probe.mouse(probe.held, "mousePress");
@@ -505,7 +505,7 @@ Window {
         probe.add(() => {
             if (input === "space") tc.keyRelease(Qt.Key_Space);
             else probe.mouse(probe.held, "mouseRelease");
-            probe.expectSent(input === "mouse" ? ["deny a2 until_restart"] : [], what);
+            probe.expectSent(input === "mouse" ? [sends || "deny a2 until_restart"] : [], what);
             page.closeDetailPage();
         });
     }
@@ -516,6 +516,10 @@ Window {
                 for (const selected of ["a3", "a2"])
                     probe.shifted((grouped ? "grouped, " : "flat, ") + input + " on a2, " + selected + " selected",
                                   grouped, selected, input);
+        for (const grouped of [false, true])
+            for (const selected of ["a3", "a2"])
+                probe.shifted((grouped ? "grouped, " : "flat, ") + "Decide later on a2, " + selected + " selected",
+                              grouped, selected, "mouse", "Decide later", "later a2");
     }
 
     function flatRows(count, decided) {
@@ -626,6 +630,27 @@ Window {
             probe.apply("updateConnectionRows", { rows: [probe.row("a2")] });
         });
         says("allowed");
+
+        // Grouped, a flush for another row repaints it too.
+        const leaf = (says) => probe.add(() => {
+            const label = probe.find(probe.item("a1"), it => it.objectName === "verdictLabel");
+            probe.expect(label.text === says, "grouped verdict label: " + label.text + ", expected " + says);
+        });
+        const above = probe.twoPrograms(true);
+        probe.add(() => {
+            model.markNeedsRuleForTests("a1", 0);
+            probe.buffer("updateConnectionRows", { rows: [above("a1")] });
+            probe.buffer("updateConnectionRows", { rows: [Object.assign(above("a1"), { action: "allow" })] });
+            probe.flush();
+        });
+        probe.add(() => probe.list.positionViewAtBeginning());
+        leaf("allowed once, needs a rule");
+        probe.add(() => {
+            model.markNeedsRuleForTests("newest-grouped", 4096);
+            probe.buffer("insertConnectionRows", { rows: [probe.row("a9")] });
+            probe.flush();
+        });
+        leaf("allowed");
     }
 
     function leafCases() {

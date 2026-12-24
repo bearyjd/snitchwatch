@@ -19,6 +19,8 @@ Item {
     // The real path for the tooltip, with unsafe characters shown as escapes.
     readonly property string fullPath: part.src ? part.src.programPathFull : ""
     property bool bold: false
+    // The small face, for the program a header names beside its host.
+    property bool small: false
     property color labelColor: Kirigami.Theme.textColor
     // Where a long label is cut: a host's end must stay.
     property int elide: Text.ElideRight
@@ -56,7 +58,8 @@ Item {
         text: part.src.programLabel + (part.programUnverified ? " ?" : "")
         font.bold: part.bold
         color: part.labelColor
-        elide: part.elide
+        // Cut in the middle, the " ?" stays.
+        elide: part.programUnverified ? Text.ElideMiddle : part.elide
         HoverTip {
             text: part.fullPath
             onlyWhen: part.showTail
@@ -71,13 +74,19 @@ Item {
             part.under ? part.width : Math.min(part.tailWant, part.width - tail.x)))
         textFormat: Text.PlainText
         text: part.src.programPathTail
-        opacity: 0.7
+        opacity: part.small ? 1 : 0.7
         font: Kirigami.Theme.smallFont
         elide: Text.ElideMiddle
         HoverTip {
             text: part.fullPath
             onlyWhen: part.showTail
         }
+    }
+    Binding {
+        target: name
+        property: "font"
+        value: Kirigami.Theme.smallFont
+        when: part.small
     }
     // After the two labels, which are the first children.
     Text {

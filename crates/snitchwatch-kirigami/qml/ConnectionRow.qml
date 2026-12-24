@@ -239,7 +239,7 @@ Item {
             Layout.fillWidth: true
             spacing: 0
             ProgramLabel {
-                Layout.fillWidth: true
+                id: programName; Layout.fillWidth: true
                 src: row
                 bold: row.pending
                 showTail: row.programPathTail !== ""
@@ -259,7 +259,7 @@ Item {
         }
 
         Controls.Label {
-            objectName: "verdictLabel"
+            id: verdictShown; objectName: "verdictLabel"
             visible: !row.isGroupHeader
             textFormat: Text.PlainText
             text: row.actions.verdictText(row)
@@ -280,7 +280,9 @@ Item {
         id: answers
         owner: row
         // A header's title stays whole beside its buttons, else they go under it.
-        room: row.isGroupHeader ? title.oneLine + Kirigami.Units.gridUnit * 3 : answers.textRoom
+        // A pending row's name, marker and path tail likewise, beside its verdict.
+        room: row.isGroupHeader ? title.oneLine + Kirigami.Units.gridUnit * 3 : Math.max(answers.textRoom,
+            row.pending ? programName.implicitWidth + verdictShown.implicitWidth + Kirigami.Units.gridUnit * 6 : 0)
         // Batch pending decisions at every tree level. The subtree includes
         // collapsed and filtered descendants, always within this program.
         FitGrid {

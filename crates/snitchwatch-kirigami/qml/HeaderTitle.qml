@@ -15,63 +15,39 @@ Item {
     property bool packed: false
 
     readonly property real gap: Kirigami.Units.largeSpacing
-    // Measured apart from the items these widths place, else the bindings loop.
+    // Kept from the labels' change signals, else the bindings loop.
     property real nameWant: 0
-    readonly property real ownerSpacing: Kirigami.Units.smallSpacing
-    readonly property real ownerNameText: Math.ceil(ownerNameSize.implicitWidth)
-    readonly property real ownerTailText: Math.ceil(ownerTailSize.implicitWidth)
+    property real ownerWant: 0
     readonly property bool pending: title.src.groupPending > 0
     readonly property bool named: title.src.groupLevel > 0 && title.pending
-    // A program's name with its path gets more, so the path's end still reads.
-    readonly property bool pathed: title.named && title.src.groupProgramTail !== ""
-    readonly property real ownerText: title.ownerNameText
-        + (title.pathed ? title.ownerSpacing + title.ownerTailText : 0)
-    readonly property real ownerLeast: Math.min(title.ownerText, Kirigami.Units.gridUnit * (title.pathed ? 10 : 3))
-    readonly property real ownerWant: title.named ? title.ownerLeast + title.gap : 0
     // The name's room on the first line: all of it where the header can be
     // answered, else enough to tell it by.
     readonly property real nameRoom: title.pending ? title.nameWant
         : Math.min(title.nameWant, Kirigami.Units.gridUnit * (title.src.programPathTail !== "" ? 10 : 6))
+    readonly property real names: title.nameRoom + (title.named ? title.gap + title.ownerWant : 0)
     // The width it all takes on one line.
-    readonly property real oneLine: title.nameRoom + title.ownerWant + title.gap + counts.implicitWidth
+    readonly property real oneLine: title.names + title.gap + counts.implicitWidth
     readonly property bool beside: title.width >= title.oneLine
-    // Left for the names on the first line.
-    readonly property real room: title.beside ? title.width - counts.implicitWidth - title.gap : title.width
-    // The host comes first. Where sharing the line would cut it, the program's
-    // name goes under it, with the counts.
-    readonly property bool ownerBelow: title.named && !title.beside
-        && title.width - title.ownerWant < title.nameRoom
-    // A long one is shortened, its end kept; under the host it has the line.
-    readonly property real ownerWidth: !title.named ? 0 : title.ownerBelow ? Math.min(title.ownerText, title.width)
-        : Math.max(title.ownerLeast, Math.min(title.ownerText, title.room - title.nameWant - title.gap,
-            Kirigami.Units.gridUnit * (title.pathed ? 12 : 6)))
-    readonly property real lineHeight: Math.max(name.implicitHeight, title.beside ? counts.implicitHeight : 0)
+    // Nothing is cut to share a line: the counts go down first, then the
+    // program, which has the width to itself.
+    readonly property bool ownerBelow: title.named && title.width < title.names
+    readonly property real ownerWidth: title.named ? Math.min(title.ownerWant, title.width) : 0
+    readonly property real lineHeight: Math.max(name.implicitHeight, title.beside ? counts.implicitHeight : 0,
+        title.named && !title.ownerBelow ? owner.height : 0)
     readonly property bool countsByOwner: title.ownerBelow
         && title.ownerWidth + title.gap + counts.implicitWidth <= title.width
     readonly property real countsTop: title.lineHeight + (title.ownerBelow && !title.countsByOwner ? owner.height : 0)
 
     implicitWidth: title.oneLine
-    implicitHeight: title.beside ? title.lineHeight : title.countsTop + counts.implicitHeight
+    implicitHeight: title.beside ? title.lineHeight
+        : title.countsTop + Math.max(counts.implicitHeight, title.countsByOwner ? owner.height : 0)
 
-    Text {
-        id: ownerNameSize
-        visible: false
-        textFormat: Text.PlainText
-        font: ownerName.font
-        text: title.src.groupProgram
-    }
-    Text {
-        id: ownerTailSize
-        visible: false
-        textFormat: Text.PlainText
-        font: ownerName.font
-        text: title.src.groupProgramTail
-    }
     ProgramLabel {
         id: name
         y: (title.lineHeight - name.height) / 2
         width: Math.max(0, Math.min(title.nameWant,
-            title.room - (title.named && !title.ownerBelow ? title.ownerWidth + title.gap : 0)))
+            title.width - (title.beside ? counts.implicitWidth + title.gap : 0)
+            - (title.named && !title.ownerBelow ? title.ownerWidth + title.gap : 0)))
         height: name.implicitHeight
         src: title.src
         onImplicitWidthChanged: title.nameWant = name.implicitWidth
@@ -82,9 +58,8 @@ Item {
         elide: title.src.groupLevel > 0 ? Text.ElideMiddle : Text.ElideRight
         labelColor: title.src.groupPending > 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
     }
-    // The program's name and the end of its path, apart: the name gives way
-    // first, so a shortened pair still reads as a path.
-    Item {
+    // The program a domain or host header answers for, its marker included.
+    ProgramLabel {
         id: owner
         objectName: "groupProgramLabel"
         readonly property string text: title.src.actions.groupProgramText(title.src)
@@ -92,28 +67,20 @@ Item {
         x: title.ownerBelow ? 0 : name.width + title.gap
         y: title.ownerBelow ? title.lineHeight : (title.lineHeight - owner.height) / 2
         width: title.ownerWidth
-        height: ownerName.height
-        implicitWidth: title.ownerText
+        height: owner.implicitHeight
+        src: QtObject {
+            readonly property string programLabel: title.src.groupProgram
+            readonly property bool programLabelUnverified: false
+            readonly property string programPathTail: title.src.groupProgramTail
+            readonly property string programPathFull: title.src.groupProgramPath
+        }
+        onImplicitWidthChanged: title.ownerWant = owner.implicitWidth
+        Component.onCompleted: title.ownerWant = owner.implicitWidth
+        showTail: title.src.groupProgramTail !== ""
+        wraps: true
+        small: true
+        elide: Text.ElideMiddle
         opacity: 0.7
-        Controls.Label {
-            id: ownerName
-            width: Math.min(title.ownerNameText, !title.pathed ? owner.width
-                : Math.max(Math.min(title.ownerNameText, Kirigami.Units.gridUnit * 3),
-                           owner.width - title.ownerSpacing - title.ownerTailText))
-            textFormat: Text.PlainText
-            text: title.src.groupProgram
-            elide: Text.ElideMiddle
-            font: Kirigami.Theme.smallFont
-        }
-        Controls.Label {
-            visible: title.pathed
-            x: ownerName.width + title.ownerSpacing
-            width: Math.max(0, Math.min(title.ownerTailText, owner.width - x))
-            textFormat: Text.PlainText
-            text: title.src.groupProgramTail
-            elide: Text.ElideMiddle
-            font: Kirigami.Theme.smallFont
-        }
     }
     RowLayout {
         id: counts

@@ -4,6 +4,7 @@ use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 use snitchwatch_kirigami::bridge_bindings as _;
 
 mod common;
+mod desktop_program;
 
 const PROBE_URL: &str = "qrc:/connections_list_narrow_probe.qml";
 
@@ -11,8 +12,10 @@ const PROBE_URL: &str = "qrc:/connections_list_narrow_probe.qml";
 fn a_narrow_list_still_names_the_request() {
     common::init_headless_qt_env();
     std::env::remove_var("SNITCHWATCH_DEMO");
+    desktop_program::name_a_program_by_desktop_file();
     let mut app = QGuiApplication::new();
-    // Half as large again as usual; grid units grow with the font.
+    // Half as large again as usual. Grid units stay as they are offscreen, and
+    // cannot be set from a probe.
     let mut font = app.as_ref().expect("QGuiApplication").font();
     font.set_pixel_size(20);
     app.as_mut()

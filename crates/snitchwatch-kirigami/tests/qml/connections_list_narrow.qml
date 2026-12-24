@@ -14,7 +14,10 @@ Controls.ApplicationWindow {
 
     readonly property real gu: Kirigami.Units.gridUnit
     readonly property string program: "/opt/very-long-vendor-directory/network-synchronisation-daemon-helper"
-    readonly property string unverified: "/tmp/cache/build-output/scratch/auto-updater-with-a-long-name"
+    readonly property string longPath: "/tmp/cache/build-output/scratch/auto-updater-with-a-long-name"
+    // Unverified: named from the path's shape, and by a desktop file.
+    readonly property string versioned: "/home/u/.local/share/claude/versions/2.1.308"
+    readonly property string desktopNamed: "/opt/chromium/chromium"
     readonly property string longHost: "telemetry-ingest.eu-central-1.collector.example-analytics.com"
     property var failures: ({})
     property var widths: []
@@ -86,7 +89,7 @@ Controls.ApplicationWindow {
         const kind = probe.shape + " header level " + owner.groupLevel + (pending ? "" : " settled");
         let name = null, program = null, total = null, badge = null;
         probe.visit(owner, it => {
-            if (it.programUnverified !== undefined) name = it.children[0];
+            if (it.programUnverified !== undefined && it.objectName !== "groupProgramLabel") name = it.children[0];
             if (it.objectName === "groupProgramLabel") program = it;
             if (/^\d+ connections?$/.test(String(it.text))) total = it;
             if (/^\d+ pending$/.test(String(it.text)) && it.objectName !== "verdictCount") badge = it;
@@ -111,8 +114,12 @@ Controls.ApplicationWindow {
             probe.fail(kind + ": the count is not on the name's line, name " + Math.round(name.parent.implicitWidth)
                 + " title " + Math.round(name.parent.parent.width));
         if (sameLine(total, name)) {
-            if (box(total).x < box(last).r - 1) probe.fail(kind + ": the count is before the name");
-            if (box(buttons[0]).y > box(name).b && box(total).x - box(last).r > 2 * probe.gu)
+            let end = 0;
+            probe.visit(last, it => {
+                if (it.paintedWidth !== undefined) end = Math.max(end, box(it).x + Math.min(it.width, it.paintedWidth));
+            });
+            if (box(total).x < end - 1) probe.fail(kind + ": the count is before the name");
+            if (box(buttons[0]).y > box(name).b && box(total).x - end > 2 * probe.gu)
                 probe.fail(kind + ": the count is far from the name");
         }
         if (badge && sameLine(badge, total) && box(badge).x < box(total).r - 1)
@@ -152,7 +159,7 @@ Controls.ApplicationWindow {
         }
         let labels = [name, name && name.parent.children[1]];
         if (sub) probe.visit(owner, it => {
-            if (it.objectName === "groupProgramLabel") labels = it.children.length ? Array.from(it.children) : [it];
+            if (it.objectName === "groupProgramLabel") labels = [it.children[0], it.children[1]];
         });
         labels = labels.filter(l => l && l.visible && l.text !== undefined);
         if (labels.length === 0) return;
@@ -168,14 +175,32 @@ Controls.ApplicationWindow {
         if (tail.indexOf(path.slice(-4)) < 0) probe.fail(kind + ": the end of the program's path is cut");
     }
 
+    // No text paints past its box or over another, and no marker is cut.
+    function inspectText(owner, kind) {
+        const texts = [];
+        probe.visit(owner, it => { if (it.paintedWidth !== undefined && it.text !== "") texts.push(it); });
+        for (let i = 0; i < texts.length; ++i) {
+            const it = texts[i], a = probe.rect(it, owner);
+            if (it.paintedWidth > it.width + 1) probe.fail(kind + ": text paints past its box");
+            if (/ \?$/.test(it.text) && probe.painted(it).slice(-1) !== "?")
+                probe.fail(kind + ": the unverified marker is cut");
+            for (let j = i + 1; j < texts.length; ++j) {
+                const b = probe.rect(texts[j], owner);
+                if (a.x < b.x + texts[j].paintedWidth - 1 && b.x < a.x + it.paintedWidth - 1
+                        && a.y < b.b - 1 && b.y < a.b - 1)
+                    probe.fail(kind + ": text over text");
+            }
+        }
+    }
     function inspectRow(owner) {
         const buttons = [];
         let name = null, host = null;
         probe.visit(owner, it => {
             if (it.clicked !== undefined && it.text !== undefined) buttons.push(it);
             if (it.objectName === "hostLabel") host = it;
-            if (it.programUnverified !== undefined) name = it.children[0];
+            if (it.programUnverified !== undefined && it.objectName !== "groupProgramLabel") name = it.children[0];
         });
+        probe.inspectText(owner, (probe.shape + " " + (owner.isGroupHeader ? "header level " + owner.groupLevel : "leaf")));
         if (owner.isGroupHeader) probe.inspectHeader(owner, buttons);
         if (!buttons.some(b => /^(Allow|Deny|Decide later)/.test(String(b.text)))) return false;
         const kind = (probe.shape + " " + (owner.isGroupHeader ? "header level " + owner.groupLevel : "leaf"));
@@ -234,7 +259,9 @@ Controls.ApplicationWindow {
             const rows = [probe.row("p1", probe.program, probe.longHost),
                           probe.row("p2", probe.program, probe.longHost),
                           probe.row("p3", probe.program, probe.longHost),
-                          probe.row("u1", probe.unverified, "api." + probe.longHost),
+                          probe.row("u1", probe.longPath, "api." + probe.longHost),
+                          probe.row("v1", probe.versioned, "api.example.org"),
+                          probe.row("c1", probe.desktopNamed, "api.example.org"),
                           probe.row("s1", "/usr/bin/curl", "api.example.org"),
                           probe.row("t1", "/tmp/curl", "api.example.org"),
                           probe.row("w1", "/tmp/network-synchronisation-daemon-helper", "api.example.org"),
@@ -267,7 +294,7 @@ Controls.ApplicationWindow {
     function sweep(grouped) {
         probe.fill(grouped);
         // The list's own widths: its split minimum, the window's minimum and up.
-        for (const want of [18 * probe.gu, 500, 640, 700, 45 * probe.gu, 858, 56 * probe.gu, 1080]) {
+        for (const want of [18 * probe.gu, 422, 500, 640, 700, 800, 45 * probe.gu, 858, 56 * probe.gu, 1080]) {
             // Beside it, the inspector column.
             probe.add(() => { probe.width = Math.ceil(want + 22 * probe.gu + 6); });
             probe.add(() => {

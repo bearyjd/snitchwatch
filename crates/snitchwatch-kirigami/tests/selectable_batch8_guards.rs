@@ -45,11 +45,7 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
         "HeaderTitle.qml",
         HEADER_TITLE,
         0,
-        &[
-            "text: title.src.groupProgram\n",
-            "text: title.src.groupProgramTail",
-            "text: title.src.actions.totalText(title.src)",
-        ],
+        &["text: title.src.actions.totalText(title.src)"],
     ),
     // A Deny button's tooltip (D).
     (

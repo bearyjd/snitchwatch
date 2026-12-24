@@ -473,7 +473,15 @@ fn connection_row_shows_the_friendly_label_with_its_real_path() {
     }
     let title = code_lines(include_str!("../qml/HeaderTitle.qml"));
     assert_eq!(row.matches("ProgramLabel {").count(), 1, "leaf");
-    assert_eq!(title.matches("ProgramLabel {").count(), 1, "program header");
+    // The header's own name, and the program a domain or host header names.
+    assert_eq!(title.matches("ProgramLabel {").count(), 2, "headers");
+    for shown in [
+        "readonly property string programLabel: title.src.groupProgram\n",
+        "readonly property string programPathTail: title.src.groupProgramTail",
+        "readonly property string programPathFull: title.src.groupProgramPath",
+    ] {
+        assert!(title.contains(shown), "HeaderTitle.qml lost: {shown}");
+    }
     assert!(
         title.contains("src: title.src"),
         "HeaderTitle.qml lost its row"

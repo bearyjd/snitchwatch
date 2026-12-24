@@ -4,6 +4,7 @@ use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 use snitchwatch_kirigami::bridge_bindings as _;
 
 mod common;
+mod desktop_program;
 
 const PROBE_URL: &str = "qrc:/connections_list_narrow_probe.qml";
 
@@ -11,6 +12,7 @@ const PROBE_URL: &str = "qrc:/connections_list_narrow_probe.qml";
 fn a_narrow_list_still_names_the_request() {
     common::init_headless_qt_env();
     std::env::remove_var("SNITCHWATCH_DEMO");
+    desktop_program::name_a_program_by_desktop_file();
     let mut app = QGuiApplication::new();
     let mut engine = QQmlApplicationEngine::new();
     let qml = include_str!("qml/connections_list_narrow.qml");
