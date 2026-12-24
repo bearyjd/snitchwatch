@@ -102,6 +102,7 @@ const QML: &str = r##"
 import QtQuick
 import QtQuick.Controls as Controls
 import QtTest
+import org.kde.kirigami as Kirigami
 import com.snitchwatch.shell
 
 Controls.ApplicationWindow {
@@ -217,9 +218,11 @@ Controls.ApplicationWindow {
     // A holder; `c` gives the raw path and host, and what must be drawn of them.
     function holder(c, width, height, what) {
         const at = probe.pointSize + " pt " + width + "x" + height + ", " + what + ": ";
+        // Height 0: just enough for one line of names.
+        probe.steps.push({ run: () => { probe.width = width; } });
         probe.steps.push({ run: () => {
-            probe.width = width;
-            probe.height = height;
+            probe.height = height > 0 ? height : Math.ceil(banner.room - banner.identityRoom
+                                                             + Kirigami.Units.smallSpacing + banner.lineHeight * 1.5);
             // Off the names: a hover tooltip would be grabbed over them.
             tc.mouseMove(probe.contentItem, width - 2, height - 2);
             const id = "1:" + (++probe.holders);
@@ -247,6 +250,8 @@ Controls.ApplicationWindow {
             probe.check(review.enabled, at + "Review is off");
             const enabled = allow.enabled;
             probe.check(deny.enabled === enabled, at + "Allow and Deny differ");
+            if (height === 0)
+                probe.check(banner.identityLines === 1, at + "lines " + banner.identityLines);
             const size = width + "x" + height;
             const where = [allow, deny, review].map(b => {
                 const r = probe.rect(b);
@@ -258,6 +263,7 @@ Controls.ApplicationWindow {
             const shownThere = probe.drawn(there, "→ ", destination, at);
             if (enabled) {
                 probe.tally.enabled += 1;
+                probe.check(probe.inside(allow) && probe.inside(deny), at + "enabled with an answer off the window");
                 probe.check(shownThere.endsWith(c.domain), at + "enabled drawing '" + shownThere + "' of " + c.domain);
                 probe.check(shownProgram.endsWith(c.file), at + "enabled drawing '" + shownProgram + "' of " + c.file);
                 const cut = shownProgram !== path || shownThere !== destination;
@@ -337,7 +343,7 @@ Controls.ApplicationWindow {
     }
 
     Component.onCompleted: {
-        for (const height of [640, 400, 270]) {
+        for (const height of [640, 400, 270, 0]) {
             for (const width of [500, 484, 900]) {
                 for (const name in probe.pairs)
                     probe.pair(name, probe.pairs[name], width, height);

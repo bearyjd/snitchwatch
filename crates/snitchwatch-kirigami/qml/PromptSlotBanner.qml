@@ -19,7 +19,12 @@
 // domain with the port (all of an address) are on screen, inside the window;
 // otherwise a line stands for both and says to open the connection from
 // Review, whose details name it in full. When the answers move or change size,
-// as when a banner above arrives, they are armed afresh.
+// as when a banner above arrives, they are armed afresh. Allow and Deny also
+// need to be wholly inside the window.
+//
+// Going with the keyboard in it, it leaves the focus on an inert item until
+// any key that clicks is up and a double-click interval has passed, so that
+// key reaches no page control; then the focus goes back where it came from.
 //
 // "Allow" and "Deny" answer the holder with the Connections page's inline
 // semantics (InlineVerdicts.qml). As on a list row, Allow names the duration it
@@ -75,7 +80,7 @@ ColumnLayout {
         && !(banner.bridgeFeed !== null && banner.bridgeFeed.ok === false)
     // Reading `pendingCount` re-evaluates this as rows come and go.
     readonly property bool actionable: banner.shown && banner.armed && banner.identityShown
-        && banner.answeredRowId !== banner.rowId
+        && banner.answersShown && banner.answeredRowId !== banner.rowId
         && banner.model !== null && banner.model.pendingCount >= 0
         && banner.model.isPendingRow(banner.rowId)
     // Exposed for the headless probe (tests/prompt_slot_banner_qml.rs).
@@ -90,6 +95,20 @@ ColumnLayout {
             y += it.y;
         return y;
     }
+    readonly property real windowLeft: {
+        let x = 0;
+        for (let it = banner; it; it = it.parent)
+            x += it.x;
+        return x;
+    }
+    function inWindow(button) {
+        const x = banner.windowLeft + answerBlock.x + answers.x + button.x;
+        const y = banner.windowTop + answerBlock.y + answers.y + button.y;
+        return x >= -0.5 && y >= -0.5 && x + button.width <= banner.Window.width + 0.5
+            && y + button.height <= banner.Window.height + 0.5;
+    }
+    readonly property bool answersShown: banner.inWindow(allowButton) && banner.inWindow(denyButton)
+    onAnswersShownChanged: banner.rearm()
     // The height the window leaves it, and what the answers take of that. The
     // layout depends on nothing about the holder but these.
     readonly property real room: banner.Window.height - banner.windowTop
@@ -124,9 +143,6 @@ ColumnLayout {
 
     // The next holder is read from its first line.
     onRowIdChanged: {
-        // Another holder, not this banner's answer, is what may hide it next.
-        if (banner.rowId !== "")
-            banner.answered = false;
         holderScroll.contentY = 0;
         banner.rearm();
     }
@@ -139,18 +155,19 @@ ColumnLayout {
             shieldTimer.stop();
             return;
         }
-        if (banner.answered) {
-            banner.answered = false;
-            banner.coverOldArea();
-        }
+        // Counted from the answer, whichever prompt was shown since.
+        const left = Qt.styleHints.mouseDoubleClickInterval - (Date.now() - banner.answeredAt);
+        if (left > 0)
+            banner.coverOldArea(left);
         // Once the banner is out of the focus chain.
         Qt.callLater(banner.handFocusOn);
     }
     Component.onCompleted: banner.rearm()
 
-    // This holder was answered here: hiding next covers where the banner was.
-    property bool answered: false
-    function coverOldArea() {
+    // When a prompt was last answered here: going within a double-click of
+    // that covers where the banner was.
+    property double answeredAt: 0
+    function coverOldArea(ms) {
         const window = banner.Window.contentItem;
         if (!window)
             return;
@@ -159,6 +176,7 @@ ColumnLayout {
         shield.y = at.y;
         shield.width = banner.width;
         shield.height = banner.height;
+        shieldTimer.interval = ms;
         shieldTimer.restart();
     }
 
@@ -176,17 +194,34 @@ ColumnLayout {
             const item = banner.Window.activeFocusItem;
             // A disabled control drops the focus on the window's own item for a
             // moment: that is not a place to go back to.
-            if (item && item !== banner.Window.contentItem && !banner.holds(item))
+            if (item && item !== banner.Window.contentItem && item !== keeper && !banner.holds(item)) {
                 banner.cameFrom = item;
+                // A release out there is not heard.
+                banner.clickKeyDown = false;
+            }
         }
     }
     function handFocusOn() {
         if (banner.shown || !banner.holds(banner.Window.activeFocusItem))
             return;
+        keeper.forceActiveFocus(Qt.OtherFocusReason);
+        keeperTimer.restart();
+    }
+    // Where it was, or nowhere: never a control the user didn't focus.
+    function giveFocusBack() {
         const back = banner.cameFrom;
-        const next = back && back.visible && back.enabled ? back : answers.nextItemInFocusChain(true);
-        if (next)
-            next.forceActiveFocus(Qt.OtherFocusReason);
+        if (keeper.activeFocus && !banner.clickKeyDown && back && back.visible && back.enabled)
+            back.forceActiveFocus(Qt.OtherFocusReason);
+    }
+    // A key that clicks is down on the banner: its release hasn't come.
+    property bool clickKeyDown: false
+    function keyDown(event) {
+        if (Theme.clickKeys.includes(event.key))
+            banner.clickKeyDown = true;
+    }
+    function keyUp(event) {
+        if (!event.isAutoRepeat && Theme.clickKeys.includes(event.key))
+            banner.clickKeyDown = false;
     }
 
     function rearm() {
@@ -225,9 +260,40 @@ ColumnLayout {
         }
     }
 
+    Timer { id: shieldTimer }
+
+    // Holds the keyboard where the banner was: a key still down, or tapped
+    // again, does nothing here. Tab moves on from where the banner was.
+    Item {
+        id: keeper
+        objectName: "bannerFocusKeeper"
+        parent: banner.parent
+        activeFocusOnTab: keeper.activeFocus
+        Accessible.role: Accessible.Grouping
+        Accessible.name: "The prompt has closed"
+        Keys.onPressed: event => {
+            banner.keyDown(event);
+            event.accepted = Theme.clickKeys.includes(event.key);
+            if (event.key !== Qt.Key_Tab && event.key !== Qt.Key_Backtab)
+                return;
+            const next = answers.nextItemInFocusChain(event.key === Qt.Key_Tab);
+            if (next)
+                next.forceActiveFocus(event.key === Qt.Key_Tab ? Qt.TabFocusReason : Qt.BacktabFocusReason);
+            event.accepted = true;
+        }
+        Keys.onReleased: event => {
+            event.accepted = Theme.clickKeys.includes(event.key);
+            if (event.accepted && !event.isAutoRepeat) {
+                banner.keyUp(event);
+                keeperTimer.restart();
+            }
+        }
+    }
+
     Timer {
-        id: shieldTimer
+        id: keeperTimer
         interval: Qt.styleHints.mouseDoubleClickInterval
+        onTriggered: banner.giveFocusBack()
     }
 
     Timer {
@@ -249,6 +315,8 @@ ColumnLayout {
     // later holder.
     component AnswerButton: GuardedButton {
         enabled: banner.actionable
+        Keys.onPressed: event => banner.keyDown(event)
+        Keys.onReleased: event => banner.keyUp(event)
         onEnabledChanged: {
             if (!enabled && focus) {
                 focus = false;
@@ -312,9 +380,10 @@ ColumnLayout {
         }
         banner.answeredRowId = banner.rowId;
         // Set first: the banner can hide during the call.
-        banner.answered = true;
+        const before = banner.answeredAt;
+        banner.answeredAt = Date.now();
         if (!verdicts.submit(banner.rowId, choice))
-            banner.answered = false;
+            banner.answeredAt = before;
     }
 
     function putOff() {
@@ -322,9 +391,10 @@ ColumnLayout {
             return;
         }
         banner.answeredRowId = banner.rowId;
-        banner.answered = true;
+        const before = banner.answeredAt;
+        banner.answeredAt = Date.now();
         if (!verdicts.decideLater(banner.rowId))
-            banner.answered = false;
+            banner.answeredAt = before;
     }
 
     FontMetrics {
@@ -535,6 +605,8 @@ ColumnLayout {
             activeFocusOnTab: answers.activeFocus
             Accessible.role: Accessible.Grouping
             Accessible.name: "Answers to the waiting connection"
+            Keys.onPressed: event => banner.keyDown(event)
+            Keys.onReleased: event => banner.keyUp(event)
 
             // Allow is as wide as its longest label.
             readonly property real allowWidth: {
@@ -547,6 +619,7 @@ ColumnLayout {
             }
 
             AnswerButton {
+                id: allowButton
                 width: Math.max(implicitWidth, answers.allowWidth)
                 text: banner.allowText
                 icon.name: "dialog-ok-apply"
@@ -591,6 +664,15 @@ ColumnLayout {
                 icon.name: "view-list-details"
                 // As above: the whole banner hides.
                 enabled: banner.shown
+                // Disabled, it would drop the focus on the window.
+                onEnabledChanged: {
+                    if (!enabled && focus) {
+                        focus = false;
+                        answers.focus = true;
+                    }
+                }
+                Keys.onPressed: event => banner.keyDown(event)
+                Keys.onReleased: event => banner.keyUp(event)
                 onClicked: banner.reviewRequested()
             }
         }
@@ -652,7 +734,9 @@ ColumnLayout {
             function scrollTo(y) {
                 holderScroll.contentY = Math.max(0, Math.min(y, holderScroll.contentHeight - holderScroll.height));
             }
+            Keys.onReleased: event => banner.keyUp(event)
             Keys.onPressed: event => {
+                banner.keyDown(event);
                 if (event.key === Qt.Key_Up)
                     holderScroll.scrollTo(holderScroll.contentY - banner.lineHeight);
                 else if (event.key === Qt.Key_Down)

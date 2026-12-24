@@ -855,10 +855,11 @@ QtObject {
             probe.check(ring !== null && ring.visible, "the focused row shows nothing");
             probe.statusStub.held = false;
         }, () => probe.armed() && probe.ticks > 3);
+        // Once a double-click interval has passed.
         probe.add(() => {
             probe.check(probe.main.activeFocusItem === before, "with the banner gone the focus is on "
                         + probe.main.activeFocusItem);
-        }, () => probe.ticks > 4);
+        }, () => probe.main.activeFocusItem === before);
         probe.add(() => {
             probe.sentinel.destroy();
             probe.statusStub.held = true;
