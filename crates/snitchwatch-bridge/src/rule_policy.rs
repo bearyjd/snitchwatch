@@ -54,6 +54,7 @@ mod regexp;
 pub use context::{PolicyContext, DEST_NETWORK_ONLY_SINCE, SOURCE_NETWORK_REFUSED};
 
 pub use narrowing::binds_to_programs;
+pub(crate) use narrowing::names_destinations;
 
 pub use profile::{
     enable_problems, validate_user_rule, validate_user_rule_in, PolicyProfile, RuleProblem,

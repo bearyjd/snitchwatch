@@ -14,8 +14,13 @@
 //!   connection; `\A` becomes the bell character. `\p`/`\P` classes are
 //!   refused too: Go's class names are case-sensitive and capitalized, so a
 //!   lowercased one never compiles there, while Rust matches names loosely;
-//! - it uses syntax Go doesn't share: a repetition count over 1000, class
-//!   set operations (`&&`, `--`, `~~`), nested classes, flags other than
+//! - it is case-insensitive and has a U+0130 (`İ`): Go lowercases it to `i`,
+//!   Rust to two characters, so the pattern checked here would not be the one
+//!   the daemon runs;
+//! - it uses syntax Go doesn't share: a repetition count over 1000 (nested
+//!   counts multiply), a repetition of a repetition (`a{2}{3}`), class set
+//!   operations (`&&`, `--`, `~~`), a class starting `[--` or `[]-` (a range
+//!   in Go), nested classes, flags other than
 //!   `i`, `m`, `s` and `U`, the `\<`/`\>`/`\b{…}` assertions, `\u`/`\U`
 //!   escapes, or `\p{name=value}` properties;
 //! - it matches every host: the daemon searches unanchored, so a pattern
@@ -31,7 +36,7 @@
 use std::borrow::Cow;
 
 use regex_syntax::ast::{
-    self, parse::ParserBuilder, AssertionKind, Ast, ClassSetBinaryOp, ClassSetItem,
+    self, parse::ParserBuilder, AssertionKind, Ast, ClassSet, ClassSetBinaryOp, ClassSetItem,
     ClassUnicodeKind, Flag, Flags, FlagsItemKind, GroupKind, HexLiteralKind, Literal, LiteralKind,
     RepetitionKind, RepetitionRange,
 };
@@ -56,21 +61,30 @@ const CASE_CHANGES_MEANING: &str = "a case-insensitive regular expression can't 
 const CASE_BREAKS_CLASS: &str = "a case-insensitive regular expression can't use \\p or \\P \
      classes: the firewall service lowercases the pattern, which breaks the class name";
 
+const CASE_DIFFERS: &str = "a case-insensitive regular expression can't use the letter \u{130}: \
+     the firewall service lowercases it to a plain i";
+
 pub(super) fn validate_regexp(data: &str, sensitive: bool) -> Result<(), String> {
     if data.is_empty() {
         return Err("an empty regular expression matches every connection".to_string());
     }
     if !sensitive {
+        if data.contains('\u{130}') {
+            return Err(CASE_DIFFERS.to_string());
+        }
         // The pattern as written: once lowercased, `\D` already reads `\d`.
         ast::visit(&parse(data)?, CaseFoldCheck).map_err(str::to_string)?;
     }
     let effective = if sensitive {
         Cow::Borrowed(data)
     } else {
-        Cow::Owned(data.to_lowercase())
+        Cow::Owned(go_lowercase(data))
     };
     let ast = parse(&effective)?;
     ast::visit(&ast, DialectCheck).map_err(str::to_string)?;
+    if !repeats_fit(&ast, MAX_REPEAT) {
+        return Err(REPEAT_TOO_LARGE.to_string());
+    }
     let hir = Translator::new()
         .translate(&effective, &ast)
         .map_err(|_| INVALID.to_string())?;
@@ -90,6 +104,11 @@ pub(super) fn validate_regexp(data: &str, sensitive: bool) -> Result<(), String>
         return Err(MATCHES_EVERY_HOST.to_string());
     }
     Ok(())
+}
+
+/// Go's `strings.ToLower`: letter by letter, so a final `Σ` is `σ`.
+pub(super) fn go_lowercase(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
 }
 
 fn parse(pattern: &str) -> Result<Ast, String> {
@@ -153,6 +172,9 @@ impl ast::Visitor for DialectCheck {
                 GroupKind::NonCapturing(flags) => check_flags(flags),
                 _ => Ok(()),
             },
+            Ast::Repetition(repetition) if matches!(*repetition.ast, Ast::Repetition(_)) => {
+                Err("a regular expression can't repeat a repetition; put the first in (?:...)")
+            }
             Ast::Repetition(repetition) => match &repetition.op.kind {
                 RepetitionKind::Range(
                     RepetitionRange::Exactly(n) | RepetitionRange::AtLeast(n),
@@ -175,6 +197,7 @@ impl ast::Visitor for DialectCheck {
             },
             Ast::Literal(literal) => check_literal(literal),
             Ast::ClassUnicode(class) => check_unicode_class(&class.kind),
+            Ast::ClassBracketed(class) => check_class_start(&class.kind),
             _ => Ok(()),
         }
     }
@@ -200,6 +223,51 @@ impl ast::Visitor for DialectCheck {
 }
 
 const REPEAT_TOO_LARGE: &str = "a regular expression repetition count is over 1000";
+
+/// Whether nested counts multiply to at most `budget`, as Go's
+/// `repeatIsValid`: an unbounded count weighs its minimum, `*` and `+`
+/// nothing. A `{0}` hides its contents from the counts around it, but Go
+/// already checked them on their own. The parser bounds the depth.
+fn repeats_fit(ast: &Ast, budget: u32) -> bool {
+    match ast {
+        Ast::Group(group) => repeats_fit(&group.ast, budget),
+        Ast::Concat(concat) => concat.asts.iter().all(|a| repeats_fit(a, budget)),
+        Ast::Alternation(alternation) => alternation.asts.iter().all(|a| repeats_fit(a, budget)),
+        Ast::Repetition(repetition) => {
+            let count = match &repetition.op.kind {
+                RepetitionKind::Range(RepetitionRange::Exactly(0))
+                | RepetitionKind::Range(RepetitionRange::Bounded(_, 0)) => {
+                    return repeats_fit(&repetition.ast, MAX_REPEAT);
+                }
+                RepetitionKind::Range(
+                    RepetitionRange::Exactly(n)
+                    | RepetitionRange::AtLeast(n)
+                    | RepetitionRange::Bounded(_, n),
+                ) => *n,
+                _ => 1,
+            };
+            count <= budget && repeats_fit(&repetition.ast, budget / count.max(1))
+        }
+        _ => true,
+    }
+}
+
+/// A class starting `[--` or `[]-`: Go reads a range from that first
+/// character, Rust two single characters.
+fn check_class_start(set: &ClassSet) -> Result<(), &'static str> {
+    let written = |item: Option<&ClassSetItem>, any: &[char]| {
+        matches!(item, Some(ClassSetItem::Literal(l))
+            if l.kind == LiteralKind::Verbatim && any.contains(&l.c))
+    };
+    match set {
+        ClassSet::Item(ClassSetItem::Union(union))
+            if written(union.items.first(), &['-', ']']) && written(union.items.get(1), &['-']) =>
+        {
+            Err("a regular expression can't start a class with [-- or []-; escape the -")
+        }
+        _ => Ok(()),
+    }
+}
 
 fn check_flags(flags: &Flags) -> Result<(), &'static str> {
     let all_shared = flags.items.iter().all(|item| {
@@ -250,6 +318,76 @@ mod tests {
 
     fn sensitive(pattern: &str) -> Result<(), String> {
         validate_regexp(pattern, true)
+    }
+
+    /// Go lowercases U+0130 to a plain `i`, Rust to two characters, so the
+    /// two would read different patterns.
+    #[test]
+    fn a_letter_go_lowercases_differently_is_refused_unless_sensitive() {
+        for pattern in [
+            "\u{130}?",
+            "\u{130}*",
+            "^\u{130}stanbul\\.example$",
+            "[\u{130}]",
+        ] {
+            assert!(insensitive(pattern).is_err(), "{pattern}");
+        }
+        assert_eq!(sensitive("^\u{130}stanbul$"), Ok(()));
+        assert_eq!(insensitive("^istanbul$"), Ok(()));
+    }
+
+    /// Go lowercases letter by letter; Rust's `str::to_lowercase` turns a
+    /// final `Σ` into `ς`, which would make this range look valid.
+    #[test]
+    fn a_pattern_is_lowercased_letter_by_letter_as_go_does() {
+        assert!(insensitive("^[\u{391}\u{3a3}-\u{3c2}]$").is_err());
+    }
+
+    /// Go reads `[--z]` as the range from `-` to `z`, nearly every
+    /// character; Rust as the two characters `-` and `z`.
+    #[test]
+    fn a_class_go_reads_as_a_range_is_refused() {
+        for pattern in ["^[--z]+$", "^[^--z]+$", "^[]-z]+$", "^a(?:b|[--z])$"] {
+            assert!(sensitive(pattern).is_err(), "{pattern}");
+            assert!(insensitive(pattern).is_err(), "{pattern}");
+        }
+        for pattern in [
+            "^[-a]+$",
+            "^[a-]+$",
+            "^[]a]+$",
+            r"^[\--z]+$",
+            r"^[a\-z]+$",
+            "^[a-z-]+$",
+        ] {
+            assert_eq!(sensitive(pattern), Ok(()), "{pattern}");
+        }
+    }
+
+    /// Go refuses a repetition of a repetition, and counts that multiply to
+    /// more than 1000. A group makes the first one legal.
+    #[test]
+    fn repetitions_go_refuses_are_refused() {
+        for pattern in [
+            "^a{2}{3}$",
+            "^a**$",
+            "^a+*$",
+            "^(?:a{100}){11}$",
+            "^(?:(?:a{10}){10}b){11}$",
+            "^(?:(?:a{100})*){11}$",
+            "^(?:(?:a{100}){11}){0}b$",
+        ] {
+            assert!(sensitive(pattern).is_err(), "{pattern}");
+        }
+        for pattern in [
+            "^(?:a{2}){3}$",
+            "^(?:a{100}){10}$",
+            "^a{1000}$",
+            "^a+?$",
+            "^a{2,3}?$",
+            "^a{100}b{100}$",
+        ] {
+            assert_eq!(sensitive(pattern), Ok(()), "{pattern}");
+        }
     }
 
     #[test]
@@ -352,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_pattern_over_the_size_limit_is_refused() {
-        let pattern = "(?:[a-z]{1000}){20}";
+        let pattern = &"[a-z]{1000}".repeat(20);
         assert!(regex::Regex::new(pattern).is_ok(), "fits regex's default");
         let err = sensitive(pattern).unwrap_err();
         assert!(err.contains("too complex"), "{err}");

@@ -16,6 +16,7 @@
 //! daemon walks every ancestor, up to PID 1), a `process.env.*` value or a
 //! path regexp can't be shown to name particular programs.
 
+use super::regexp::go_lowercase;
 use snitchwatch_proto::protocol::Operator;
 
 const PATHS: &[&str] = &[
@@ -100,26 +101,61 @@ fn is_zero_prefix(cidr: &str) -> bool {
 
 fn matches_every_probe(leaf: &Operator) -> bool {
     let subjects = probes(&leaf.operand);
-    if subjects.is_empty() {
-        return false;
-    }
+    !subjects.is_empty()
+        && compiled(leaf).is_some_and(|pattern| {
+            subjects.iter().all(|subject| {
+                if leaf.sensitive {
+                    pattern.is_match(subject)
+                } else {
+                    pattern.is_match(&go_lowercase(subject))
+                }
+            })
+        })
+}
+
+/// A regexp leaf's pattern as the daemon compiles it.
+fn compiled(leaf: &Operator) -> Option<regex::Regex> {
     let pattern = if leaf.sensitive {
         leaf.data.clone()
     } else {
-        leaf.data.to_lowercase()
+        go_lowercase(&leaf.data)
     };
-    let Ok(compiled) = regex::RegexBuilder::new(&pattern)
+    regex::RegexBuilder::new(&pattern)
         .size_limit(SIZE_LIMIT)
         .build()
-    else {
-        return false;
+        .ok()
+}
+
+/// Lowercase destinations nobody writes a rule for, and the empty host of a
+/// connection by address. A pattern that matches one was not written for
+/// particular destinations.
+const UNRELATED_HOSTS: &[&str] = &["", "zz9-canary.invalid", "alpha-canary.test"];
+const UNRELATED_IPS: &[&str] = &["203.0.113.7", "198.51.100.249", "2001:db8:5:6::7"];
+
+/// Whether a destination leaf names particular destinations. Stricter than
+/// [`narrows`], for a caution only: nearly everything, one address family
+/// or every unnamed host doesn't count.
+pub(crate) fn names_destinations(leaf: &Operator) -> bool {
+    let unrelated = match leaf.operand.as_str() {
+        "dest.host" => UNRELATED_HOSTS,
+        "dest.ip" => UNRELATED_IPS,
+        "dest.network" => &[],
+        _ => return false,
     };
-    subjects.iter().all(|subject| {
-        if leaf.sensitive {
-            compiled.is_match(subject)
-        } else {
-            compiled.is_match(&subject.to_lowercase())
+    match leaf.r#type.as_str() {
+        "network" => narrows(leaf) && !is_wide(&leaf.data),
+        "regexp" => {
+            compiled(leaf).is_some_and(|p| !unrelated.iter().any(|subject| p.is_match(subject)))
         }
+        _ => !leaf.data.is_empty(),
+    }
+}
+
+/// Wider than any one organisation's network: under `/8`, or `/16` for IPv6.
+fn is_wide(cidr: &str) -> bool {
+    cidr.split_once('/').is_some_and(|(addr, prefix)| {
+        let least = if addr.contains(':') { 16 } else { 8 };
+        prefix.parse::<u8>().is_ok_and(|prefix| prefix < least)
     })
 }
 
