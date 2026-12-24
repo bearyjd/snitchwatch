@@ -1,6 +1,6 @@
-//! Feeds of replies alone (rule command results, rule import/export, exports,
-//! blocklist entry pages): no snapshot, as none carries a reply. Also what
-//! ends a feed or watcher once its `QObject` is destroyed.
+//! Feeds a snapshot carries nothing for (replies to requests, and traffic):
+//! they ask for none. Also what ends a feed or watcher once its `QObject` is
+//! destroyed.
 //!
 //! Kept beside [`crate::bridge_dispatch`], whose [`run_feed_until`] it uses,
 //! so that file stays small.
@@ -8,10 +8,9 @@
 use std::pin::Pin;
 
 use snitchwatch_bridge::ws_messages::ServerMessage;
-use tokio::sync::{broadcast, watch};
 
 use crate::bridge_dispatch::run_feed_until;
-use crate::bridge_runtime::{BridgeHandles, ReceivedServerMessage, SendClientMessageError};
+use crate::bridge_runtime::{BridgeHandles, SendClientMessageError};
 use crate::rule_commands::interests_rule_results;
 
 /// Feed the bridge's `RuleCommandResult`s to `on_message`, on the Qt thread
@@ -50,8 +49,8 @@ pub fn spawn_result_feed<T>(
     );
 }
 
-/// A feed of replies alone, ending once `gone` says its object is destroyed.
-/// A reply lost to a lag stays lost: asking for a snapshot wouldn't resend it.
+/// A feed a snapshot carries nothing for, ending once `gone` says its object
+/// is destroyed. What a lag drops stays dropped: a snapshot wouldn't resend it.
 pub fn spawn_reply_feed<G, F>(
     handles: &BridgeHandles,
     gone: G,
@@ -81,22 +80,13 @@ where
     move || thread.is_destroyed()
 }
 
-/// Waits for the next link change. `false` once the object is gone, noticed at
-/// the next bridge message: link changes alone are too rare.
-pub(crate) async fn link_changed_while_alive(
-    link: &mut watch::Receiver<u64>,
-    messages: &mut broadcast::Receiver<ReceivedServerMessage>,
-    gone: impl Fn() -> bool,
-) -> bool {
-    loop {
-        tokio::select! {
-            changed = link.changed() => return changed.is_ok() && !gone(),
-            received = messages.recv() => {
-                if gone() || matches!(received, Err(broadcast::error::RecvError::Closed)) {
-                    return false;
-                }
-            }
-        }
+/// Aborts its task when dropped. For a watcher of rare events: kept in the
+/// controller's Rust struct, which is destroyed with its `QObject`.
+pub struct AbortOnDrop(pub tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

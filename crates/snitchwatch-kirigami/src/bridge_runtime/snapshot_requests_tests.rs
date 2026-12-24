@@ -110,3 +110,14 @@ async fn lag_after_a_snapshot_requests_one_again_for_all_lagging_feeds() {
     after(150).await;
     assert_eq!(requests(&mut inbound), 1);
 }
+
+/// The cap: feeds that keep asking cannot postpone the request for good.
+#[tokio::test(start_paused = true)]
+async fn a_steady_stream_of_feeds_cannot_postpone_the_request() {
+    let (handles, mut inbound) = rig(64, 16);
+    for _ in 0..12 {
+        feed(&handles);
+        after(10).await;
+    }
+    assert_eq!(requests(&mut inbound), 1, "none sent after 120 ms");
+}

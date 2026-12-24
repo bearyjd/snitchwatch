@@ -21,7 +21,7 @@ const SETTLE: Duration = Duration::from_millis(600);
 const STATE_FEEDS: &str = "
     RulesModel { Component.onCompleted: startBridgeFeed() }
     BlocklistsModel { Component.onCompleted: startBridgeFeed() }
-    TrafficModel { Component.onCompleted: startBridgeFeed() }
+    CuratedDefaultsModel { Component.onCompleted: startBridgeFeed() }
     ProfilesModel { Component.onCompleted: startBridgeFeed() }
     GeoModel { Component.onCompleted: startBridgeFeed() }
 ";
@@ -33,6 +33,17 @@ const PAGE: &str = "
     RuleEditorController { Component.onCompleted: startBridgeFeed() }
     AnalysisExportController { Component.onCompleted: startBridgeFeed() }
     BlocklistEntriesModel { Component.onCompleted: startBridgeFeed() }
+    TrafficModel { Component.onCompleted: startBridgeFeed() }
+";
+/// The real window, started as the app starts it.
+const MAIN_WINDOW: &str = "
+    property var shell
+    Component.onCompleted: {
+        const component = Qt.createComponent('qrc:/qt/qml/com/snitchwatch/shell/qml/main.qml');
+        if (component.status !== Component.Ready) throw new Error(component.errorString());
+        shell = component.createObject(null, {});
+        if (!shell) throw new Error('main.qml was not created');
+    }
 ";
 
 fn load(children: &str) -> cxx::UniquePtr<QQmlApplicationEngine> {
@@ -117,13 +128,21 @@ fn page_feeds_ask_for_no_snapshot_shared_feeds_ask_once_and_closed_ones_end() {
     // Collected, so one run shows every broken promise.
     let mut failures = Vec::new();
 
-    let baseline = handles.subscriber_count();
+    // First, so nothing is warm: one shared request next to the runtime's.
+    let window = load(MAIN_WINDOW);
+    let at_start = requested() - 1;
+    if at_start != 1 {
+        failures.push(format!("main.qml's feeds asked {at_start} times"));
+    }
+    let tasks = || handles.runtime().metrics().num_alive_tasks();
+    let (baseline, running) = (handles.subscriber_count(), tasks());
+    let before = snapshots.load(Ordering::SeqCst);
     let page = load(PAGE);
-    // Five feeds, and a link watcher for each of the three rule controllers.
-    assert_eq!(handles.subscriber_count(), baseline + 8, "page feeds");
-    let after_page = requested();
-    if after_page != 1 {
-        failures.push(format!("result-only feeds asked {} times", after_page - 1));
+    // Six feeds; the link watchers don't subscribe to the message stream.
+    assert_eq!(handles.subscriber_count(), baseline + 6, "page feeds");
+    let asked = requested() - before;
+    if asked != 0 {
+        failures.push(format!("result-only feeds asked {asked} times"));
     }
     drop(page);
     poke();
@@ -131,6 +150,13 @@ fn page_feeds_ask_for_no_snapshot_shared_feeds_ask_once_and_closed_ones_end() {
         failures.push(format!(
             "{} subscribers outlived the closed page",
             handles.subscriber_count() - baseline
+        ));
+    }
+    // The link watchers too, though no link change happens.
+    if !wait_until("closed page's tasks", || tasks() == running) {
+        failures.push(format!(
+            "{} tasks outlived the closed page",
+            tasks() - running
         ));
     }
 
@@ -156,4 +182,5 @@ fn page_feeds_ask_for_no_snapshot_shared_feeds_ask_once_and_closed_ones_end() {
         ));
     }
     assert!(failures.is_empty(), "{failures:#?}");
+    drop(window);
 }
