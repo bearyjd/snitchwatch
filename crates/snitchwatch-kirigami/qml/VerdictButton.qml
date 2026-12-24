@@ -16,6 +16,9 @@ GuardedButton {
     // attached `ToolTip.text` (issue #51).
     property string explanation: ""
     flat: true
+    // A press takes no focus: the list focuses the selected row when it
+    // shifts, and a button that loses the focus cancels its press.
+    focusPolicy: Qt.TabFocus
     onPressed: button.drawn = button.answers.drawnAnswer(button.choice, button.batch)
     onCanceled: button.drawn = ""
     onEnabledChanged: if (!button.enabled) button.focus = false

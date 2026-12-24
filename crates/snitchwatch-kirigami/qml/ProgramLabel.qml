@@ -20,6 +20,8 @@ RowLayout {
     readonly property string fullPath: part.src ? part.src.programPathFull : ""
     property bool bold: false
     property color labelColor: Kirigami.Theme.textColor
+    // Where a long label is cut: a host's end must stay.
+    property int elide: Text.ElideRight
 
     spacing: Kirigami.Units.smallSpacing
 
@@ -28,7 +30,7 @@ RowLayout {
         text: part.src.programLabel + (part.programUnverified ? " ?" : "")
         font.bold: part.bold
         color: part.labelColor
-        elide: Text.ElideRight
+        elide: part.elide
         Layout.fillWidth: true
         HoverTip {
             text: part.fullPath

@@ -171,6 +171,33 @@ impl qobject::ConnectionsModel {
         self.apply_now(msg, connection_id);
     }
 
+    /// The silent-answer registry forgets its oldest marks when full: any row
+    /// drawn as needing a rule may be one, so that role is read again.
+    fn repaint_forgotten_marks(mut self: Pin<&mut Self>) {
+        let evictions = crate::silent_mode::evictions();
+        if evictions == self.evictions_drawn {
+            return;
+        }
+        self.as_mut().rust_mut().evictions_drawn = evictions;
+        let parent = QModelIndex::default();
+        let count = self.row_count(&parent);
+        if count > 0 {
+            let top = self.index(0, 0, &parent);
+            let bottom = self.index(count - 1, 0, &parent);
+            let mut roles = QList::<i32>::default();
+            roles.append(ROLE_NEEDS_RULE);
+            self.as_mut().data_changed(&top, &bottom, &roles);
+        }
+    }
+
+    /// Test seam for the silent-answer registry (`silent_mode.rs`).
+    pub(super) fn mark_needs_rule_for_tests(self: Pin<&mut Self>, id: &QString, others: i32) {
+        crate::silent_mode::mark_needs_rule(&id.to_string());
+        for n in 0..others {
+            crate::silent_mode::mark_needs_rule(&format!("test-filler:{n}"));
+        }
+    }
+
     /// Apply any grouped-mode messages still sitting in the debounce buffer as
     /// one batch, then run the auto-select policy over every pending row that
     /// arrived in it. A batch that had to reset the model (which clears the
@@ -206,6 +233,7 @@ impl qobject::ConnectionsModel {
 
         let reset = self.as_mut().apply_grouped_batch(msgs, source_session);
         self.as_mut().refresh_counts();
+        self.as_mut().repaint_forgotten_marks();
         let moved = self.as_mut().maybe_auto_select(&new_pending_ids);
 
         // If auto-select didn't move the selection, re-anchor the row the
@@ -250,6 +278,7 @@ impl qobject::ConnectionsModel {
             store.prune_prepared_geo(|id| collapse.contains_absorbed(id));
         }
         self.as_mut().refresh_counts();
+        self.as_mut().repaint_forgotten_marks();
         self.maybe_auto_select(&new_pending_ids);
     }
 

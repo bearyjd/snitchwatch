@@ -31,6 +31,7 @@
 //! Qt-free: the pure pieces are unit-tested below.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use snitchwatch_bridge::ws_messages::{ClientMessage, ServerMessage, VerdictAction};
@@ -80,6 +81,12 @@ struct Registry {
 }
 
 static NEEDS_RULE: Mutex<Option<Registry>> = Mutex::new(None);
+/// Marks forgotten so far, so the list can repaint the rows that lost one.
+static EVICTIONS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn evictions() -> u64 {
+    EVICTIONS.load(Ordering::Relaxed)
+}
 
 fn with_registry<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
     let mut guard = NEEDS_RULE.lock().unwrap_or_else(|p| p.into_inner());
@@ -96,6 +103,7 @@ pub(crate) fn mark_needs_rule(qualified_id: &str) {
         while registry.order.len() > NEEDS_RULE_CAP {
             if let Some(oldest) = registry.order.pop_front() {
                 registry.ids.remove(&oldest);
+                EVICTIONS.fetch_add(1, Ordering::Relaxed);
             }
         }
     });

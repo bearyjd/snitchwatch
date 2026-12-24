@@ -13,7 +13,7 @@ Item {
     property var page
     readonly property var verdictHelper: row.page.inlineVerdicts
     width: ListView.view ? ListView.view.width : implicitWidth
-    implicitHeight: Math.max(Theme.hitMin, content.implicitHeight + verdictCounts.height + Kirigami.Units.smallSpacing * 2)
+    implicitHeight: Math.max(Theme.hitMin, answers.fitted(content.implicitHeight) + verdictCounts.height + Kirigami.Units.smallSpacing * 2)
 
     required property int index
     required property string rowId
@@ -162,13 +162,12 @@ Item {
             // Part C "Decide later": not a verdict QML builds.
             : choice === "later" ? verdictHelper.decideLater(id)
             : page.submitInlineVerdict(id, choice, true);
-        // The flush may also have given this delegate another row.
-        if (sent && row.rowId === id) row.submitted = true;
+        // The flush may also have pooled this delegate, or given it another row.
+        if (sent && row.enabled && row.rowId === id) row.submitted = true;
     }
 
-    // Deliberately behind `content`: leaf/header row clicks work in
-    // the remaining space, while nested Buttons receive their own
-    // pointer events instead of being swallowed by ItemDelegate.
+    // Deliberately behind the rest: row clicks work in the space left,
+    // while nested Buttons receive their own pointer events.
     MouseArea {
         anchors.fill: parent
         z: 0
@@ -198,14 +197,13 @@ Item {
         id: content
         anchors.fill: parent
         anchors.margins: Kirigami.Units.smallSpacing
-        anchors.bottomMargin: Kirigami.Units.smallSpacing + verdictCounts.height
-        anchors.rightMargin: Kirigami.Units.largeSpacing
+        anchors.bottomMargin: Kirigami.Units.smallSpacing + verdictCounts.height + answers.claimBelow
+        anchors.rightMargin: Kirigami.Units.largeSpacing + answers.claimRight
         z: 1
         spacing: Kirigami.Units.largeSpacing
 
         Item {
-            // Indent nested rows/headers under their ancestors.
-            Layout.preferredWidth: row.depth * Kirigami.Units.gridUnit
+            Layout.preferredWidth: row.depth * (answers.tight ? Kirigami.Units.smallSpacing : Kirigami.Units.gridUnit)
         }
 
         Kirigami.Icon {
@@ -225,7 +223,7 @@ Item {
         }
 
         Kirigami.Icon {
-            visible: !row.isGroupHeader
+            visible: !row.isGroupHeader && !answers.tight
             source: row.appIcon
             fallback: "application-x-executable"
             Layout.preferredWidth: Theme.iconRow
@@ -248,7 +246,7 @@ Item {
                 text: row.actions.hostLine(row)
                 opacity: 0.7
                 font: Kirigami.Theme.smallFont
-                elide: Text.ElideMiddle
+                elide: Text.ElideMiddle; wrapMode: row.pending ? Text.WrapAnywhere : Text.NoWrap
                 Layout.fillWidth: true
             }
             Controls.Label { objectName: "heldBackLabel"; visible: row.pending && row.retriedCount > 0; textFormat: Text.PlainText; opacity: 0.7; font: Kirigami.Theme.smallFont
@@ -269,9 +267,14 @@ Item {
             Layout.fillWidth: true
             src: row
             bold: row.groupLevel < 2
+            elide: row.groupLevel > 0 ? Text.ElideMiddle : Text.ElideRight
             labelColor: row.groupPending > 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
         }
+    }
 
+    RowAnswers {
+        id: answers
+        owner: row
         Controls.Label {
             visible: row.isGroupHeader
             text: row.actions.totalText(row)
@@ -286,9 +289,9 @@ Item {
 
         // Batch pending decisions at every tree level. The subtree includes
         // collapsed and filtered descendants, always within this program.
-        RowLayout {
+        FitGrid {
             visible: row.isGroupHeader && row.groupPending > 0
-            spacing: Kirigami.Units.smallSpacing
+            available: answers.available
 
             VerdictButton {
                 id: batchAllowButton
@@ -320,9 +323,9 @@ Item {
         // firewall restarts where it can (see InlineVerdicts.qml). Disabled
         // after one click (see `row.submitted`'s doc comment) until the round
         // trip flips `pending` and resets the guard.
-        RowLayout {
+        FitGrid {
             visible: !row.isGroupHeader && row.pending
-            spacing: Kirigami.Units.smallSpacing
+            available: answers.available
 
             VerdictButton {
                 id: rowAllowButton
@@ -348,8 +351,7 @@ Item {
                 id: decideLaterButton
                 objectName: "decideLaterButton"
                 property string drawn: ""
-                visible: row.decideLaterOffered
-                enabled: !row.submitted
+                focusPolicy: Qt.TabFocus; visible: row.decideLaterOffered; enabled: !row.submitted
                 onPressed: drawn = row.drawnAnswer("later", false)
                 onCanceled: drawn = ""
                 onEnabledChanged: if (!enabled) focus = false

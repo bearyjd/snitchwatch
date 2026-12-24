@@ -29,6 +29,8 @@ fn main() {
                 "qml/SizedOverlaySheet.qml",
                 "qml/ConnectionsPage.qml",
                 "qml/ConnectionRow.qml",
+                "qml/FitGrid.qml",
+                "qml/RowAnswers.qml",
                 "qml/PendingAgeTicker.qml",
                 "qml/ShownTicker.qml",
                 "qml/ConnectionActions.qml",

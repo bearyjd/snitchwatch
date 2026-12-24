@@ -1,0 +1,275 @@
+// However narrow the list, a row or header that offers an answer shows who is
+// asking and where to, with every button reachable: on the real
+// ConnectionsPage and ConnectionsModel.
+import QtQuick
+import QtQuick.Controls as Controls
+import org.kde.kirigami as Kirigami
+import com.snitchwatch.shell
+
+Controls.ApplicationWindow {
+    id: probe
+    visible: true
+    width: 1400
+    height: 700
+
+    readonly property real gu: Kirigami.Units.gridUnit
+    readonly property string program: "/opt/very-long-vendor-directory/network-synchronisation-daemon-helper"
+    readonly property string unverified: "/tmp/cache/build-output/scratch/auto-updater-with-a-long-name"
+    readonly property string longHost: "telemetry-ingest.eu-central-1.collector.example-analytics.com"
+    property var failures: ({})
+    property var widths: []
+    property int step: 0
+    property int ticks: 0
+    property string shape: ""
+    property var steps: []
+    readonly property var list: page.connectionList
+    Component.onCompleted: MapBandState.collapsed = true
+
+    QtObject {
+        id: feedStub
+        property bool ok: true
+        function appBoundRulesFor() { return true; }
+        function submitVerdict() { return true; }
+        function decideLaterFor() { return true; }
+        function decideLater() { return true; }
+    }
+    ConnectionsModel { id: model }
+    ConnectionsPage { id: page; anchors.fill: parent; model: model; bridgeFeed: feedStub }
+    TextMetrics { id: metrics }
+
+    function row(id, path, host, action) {
+        return { id: id, process: path.split("/").pop(), processPath: path, dstHost: host,
+                 dstIp: "10.0.0.1", dstPort: 443, protocol: "tcp", direction: "outgoing",
+                 action: action || null, bytesSent: 0, bytesReceived: 0, startedAtMs: 1000 };
+    }
+    function apply(action, extra) {
+        model.applyServerMessageJson(JSON.stringify(Object.assign({ action: action }, extra)));
+    }
+    function live(action, extra) {
+        model.bufferServerMessageJsonForTests(JSON.stringify(Object.assign({ action: action }, extra)));
+        model.flushResearchUpdates();
+        probe.list.forceLayout();
+    }
+    function fail(what) { probe.failures[what] = (probe.failures[what] || []).concat([Math.round(probe.list.width)]); }
+    function visit(item, run) {
+        run(item);
+        for (const child of item.children) if (child.visible) probe.visit(child, run);
+    }
+    function rect(item, owner) {
+        const at = item.mapToItem(owner, 0, 0);
+        return { x: at.x, y: at.y, r: at.x + item.width, b: at.y + item.height };
+    }
+    function inside(item, owner) {
+        const a = probe.rect(item, owner);
+        return a.x > -1 && a.y > -1 && a.r < owner.width + 1 && a.b < owner.height + 1;
+    }
+    function overlap(a, b, owner) {
+        const p = probe.rect(a, owner), q = probe.rect(b, owner);
+        return p.x < q.r - 1 && q.x < p.r - 1 && p.y < q.b - 1 && q.y < p.b - 1;
+    }
+    // What `label` paints: its text elided to its own width.
+    function painted(label) {
+        if (label.wrapMode !== Text.NoWrap && !label.truncated) return label.text;
+        metrics.font = label.font;
+        metrics.elide = label.elide;
+        metrics.elideWidth = Math.ceil(label.width);
+        metrics.text = label.text;
+        return metrics.elidedText;
+    }
+
+    function inspectRow(owner) {
+        const buttons = [];
+        let name = null, host = null;
+        probe.visit(owner, it => {
+            if (it.clicked !== undefined && it.text !== undefined) buttons.push(it);
+            if (it.objectName === "hostLabel") host = it;
+            if (it.programUnverified !== undefined) name = it.children[0];
+        });
+        if (!buttons.some(b => /^(Allow|Deny|Decide later)/.test(String(b.text)))) return false;
+        const kind = (probe.shape + " " + (owner.isGroupHeader ? "header level " + owner.groupLevel : "leaf"));
+        for (const b of buttons) {
+            if (!probe.inside(b, owner)) probe.fail(kind + ": " + String(b.text).split(" (")[0] + " outside its row");
+            for (const other of buttons)
+                if (other !== b && probe.overlap(b, other, owner))
+                    probe.fail(kind + ": buttons overlap");
+        }
+        const who = [{ label: name, min: 8, what: "who is asking" }];
+        if (!owner.isGroupHeader) who.push({ label: host, min: 11, what: "where to" });
+        for (const w of who) {
+            const whole = w.label && w.label.wrapMode !== Text.NoWrap && !w.label.truncated;
+            if (!w.label || w.label.width < Math.min(w.label.implicitWidth, (whole ? 8 : w.min) * probe.gu) - 1) {
+                probe.fail(kind + ": " + w.what + " is cut to " + (w.label ? Math.round(w.label.width / probe.gu) : 0) + " units");
+                continue;
+            }
+            if (!probe.inside(w.label, owner)) probe.fail(kind + ": " + w.what + " outside its row");
+            for (const b of buttons)
+                if (probe.overlap(b, w.label, owner)) probe.fail(kind + ": button over " + w.what);
+        }
+        // The end of a host survives a cut.
+        const at = !owner.isGroupHeader ? host : owner.groupLevel > 0 ? name : null;
+        if (at && at.width > 0) {
+            const end = !owner.isGroupHeader ? owner.host.slice(-12) + ":443" : String(at.text).slice(-12);
+            if (probe.painted(at).indexOf(end) < 0) probe.fail(kind + ": the end of the host is cut");
+        }
+        return true;
+    }
+
+    // One step to show each row and, once laid out, one to inspect it.
+    function inspect(expected) {
+        let answering = 0;
+        const steps = [];
+        for (let i = 0; i < probe.list.count; ++i) {
+            steps.push(() => probe.list.positionViewAtIndex(i, ListView.Contain));
+            steps.push(() => {
+                const owner = probe.list.itemAtIndex(i);
+                if (owner && probe.inspectRow(owner)) answering++;
+            });
+        }
+        steps.push(() => {
+            if (answering < expected) probe.fail(probe.shape + ": only " + answering + " rows offered an answer");
+        });
+        probe.steps.splice(probe.step, 0, ...steps);
+    }
+
+    function add(run) { probe.steps.push(run); }
+
+    function fill(grouped) {
+        probe.add(() => {
+            probe.shape = grouped ? "grouped" : "flat";
+            model.setGroupedMode(grouped);
+            probe.apply("clearConnectionRows", {});
+            const rows = [probe.row("p1", probe.program, probe.longHost),
+                          probe.row("p2", probe.program, probe.longHost),
+                          probe.row("p3", probe.program, probe.longHost),
+                          probe.row("u1", probe.unverified, "api." + probe.longHost),
+                          probe.row("s1", "/usr/bin/curl", "example.org")];
+            probe.apply("insertConnectionRows", { rows: rows });
+        });
+        if (grouped) probe.expandAll();
+    }
+
+    function expandAll() {
+        for (const level of [0, 1, 2]) probe.add(() => {
+            probe.list.forceLayout();
+            const todo = [];
+            for (let i = 0; i < probe.list.count; ++i) {
+                probe.list.positionViewAtIndex(i, ListView.Contain);
+                probe.list.forceLayout();
+                const d = probe.list.itemAtIndex(i);
+                if (d && d.isGroupHeader && d.groupLevel === level && !d.expanded)
+                    todo.push([d.groupKey, d.groupParentKey, d.groupProcessKey]);
+            }
+            for (const t of todo) {
+                if (level === 0) model.toggleProcessGroup(t[0]);
+                else if (level === 1) model.toggleDomainGroup(t[1], t[0]);
+                else model.toggleHostGroup(t[2], t[1], t[0]);
+            }
+        });
+    }
+
+    // The window's narrowest and widest compact widths, then beside the inspector.
+    function sweep(grouped) {
+        probe.fill(grouped);
+        // The list's own widths: its split minimum, the window's minimum and up.
+        for (const want of [18 * probe.gu, 500, 640, 45 * probe.gu, 56 * probe.gu]) {
+            // Beside it, the inspector column.
+            probe.add(() => { probe.width = Math.ceil(want + 22 * probe.gu + 6); });
+            probe.add(() => {
+                probe.widths.push(Math.round(probe.list.width));
+                probe.inspect(grouped ? 8 : 4);
+            });
+        }
+    }
+
+    // The reader's row stays put while rows above it grow and shrink: flat,
+    // as the app applies each message, and grouped, through its buffer.
+    function keepsPlace(grouped) {
+        const mode = grouped ? "scrolled grouped" : "scrolled flat";
+        const at = (i, action) => {
+            const row = probe.row("k" + i, probe.program, grouped ? probe.longHost : i + "." + probe.longHost, action);
+            row.dstPort = 1000 + i;
+            return row;
+        };
+        probe.add(() => {
+            probe.width = Math.ceil(40 * probe.gu);
+            probe.shape = mode;
+            model.setGroupedMode(grouped);
+            model.flushResearchUpdates();
+            probe.apply("clearConnectionRows", {});
+            const rows = [];
+            for (let i = 0; i < 60; ++i) rows.push(at(i));
+            probe.apply("insertConnectionRows", { rows: rows });
+        });
+        if (grouped) probe.expandAll();
+        let id = "", offset = 0;
+        const top = () => probe.list.itemAtIndex(probe.list.indexAt(1, probe.list.contentY + 1));
+        const note = () => { const d = top(); id = d.rowId; offset = d.y - probe.list.contentY; };
+        const expectHeld = what => {
+            probe.list.forceLayout();
+            let seen = null;
+            for (const d of probe.list.contentItem.children) if (d.rowId === id && d.visible) seen = d;
+            const now = seen ? Math.round(seen.y - probe.list.contentY) : null;
+            if (now !== Math.round(offset))
+                probe.fail(mode + ", " + what + ": " + id + " moved from " + Math.round(offset) + " to " + now);
+        };
+        const change = (i, action) => (grouped ? probe.live : probe.apply)("updateConnectionRows", { rows: [at(i, action)] });
+        probe.add(() => {
+            probe.list.positionViewAtIndex(grouped ? 30 : 25, ListView.Beginning);
+            probe.list.forceLayout();
+            probe.list.contentY += 7;
+        });
+        probe.add(note);
+        probe.add(() => { for (let i = 0; i < 25; ++i) change(i, "allow"); });
+        probe.add(() => expectHeld("rows above answered"));
+        probe.add(note);
+        probe.add(() => { for (let i = 0; i < 25; ++i) change(i, null); });
+        probe.add(() => expectHeld("rows above pending again"));
+        probe.add(note);
+        probe.add(() => change(Number(id.slice(1)), "allow"));
+        probe.add(() => expectHeld("the top row answered"));
+    }
+
+    // Each step waits until the list holds still.
+    function signature() {
+        let out = probe.list.width + " " + probe.list.contentHeight + " " + probe.list.count;
+        for (const d of probe.list.contentItem.children) if (d.visible) out += " " + d.y + "," + d.height;
+        return out;
+    }
+    Timer {
+        interval: 20; repeat: true; running: true
+        property string last: ""
+        property int still: 0
+        onTriggered: {
+            try {
+                if (probe.steps.length === 0) {
+                    
+                    probe.sweep(true);
+                    probe.sweep(false);
+                    probe.keepsPlace(false);
+                    probe.keepsPlace(true);
+                    return;
+                }
+                const now = probe.signature();
+                still = now === last ? still + 1 : 0;
+                last = now;
+                if (still < 3 && ++probe.ticks < 100) return;
+                probe.ticks = 0;
+                still = 0;
+                if (probe.step >= probe.steps.length) {
+                    running = false;
+                    console.warn("NARROW_WIDTHS gridUnit=" + probe.gu + " list=" + probe.widths.join(","));
+                    for (const what in probe.failures)
+                        console.warn("NARROW_FAILURE " + what + " @ " + Array.from(new Set(probe.failures[what])).join(","));
+                    console.warn("NARROW_DONE");
+                    Qt.quit();
+                    return;
+                }
+                probe.steps[probe.step++]();
+            } catch (e) {
+                running = false;
+                console.warn("NARROW_FAILURE step " + probe.step + " " + e + " " + e.stack);
+                Qt.quit();
+            }
+        }
+    }
+}
