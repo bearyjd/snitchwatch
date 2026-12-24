@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use super::durable::DurableError;
 use super::ledger::{Gap, GapCause, LedgerLimits, LossCounter};
 use super::pins::{PinId, PinRegistry};
-use super::session::SessionEnd;
+use super::session::{self, SessionEnd};
 use super::writer::Engine;
 use crate::cache::rule_hits::UpstreamLoss;
 
@@ -703,9 +703,9 @@ fn record_jump(
     committed.map(|_| clock.recorded())
 }
 
-/// One heartbeat: the clock check, every due counter, then the commit that
-/// advances the watermark. Each is tried; the first error returns. A jump
-/// that could not be written holds the watermark (its pin) until it can.
+/// One heartbeat with its own clock check, for a test: [`Pulse::beat`] checks
+/// the clock itself.
+#[cfg(test)]
 pub(super) fn beat(
     engine: &mut Engine,
     registry: &PinRegistry,
@@ -715,15 +715,59 @@ pub(super) fn beat(
     mono_ms: i64,
 ) -> Result<(), DurableError> {
     clock.observe(registry.now(), mono_ms);
+    commit_beat(engine, registry, limits, losses, clock)
+}
+
+/// The writes of a heartbeat: the jump the clock watch saw, every due counter,
+/// then the commit that advances the watermark. Each is tried; the first error
+/// returns. A jump that could not be written holds the watermark (its pin)
+/// until it can.
+fn commit_beat(
+    engine: &mut Engine,
+    registry: &PinRegistry,
+    limits: &LedgerLimits,
+    losses: &Mutex<Losses>,
+    clock: &mut ClockWatch,
+) -> Result<(), DurableError> {
     let jump = record_jump(engine, registry, limits, clock);
     let flushed = flush_due(engine, registry, limits, losses, false);
     let beat = engine.heartbeat(registry).map(|_| ());
     jump.and(flushed).and(beat)
 }
 
+/// Whether something cannot wait for the idle beat: a jump or a due tally to
+/// write, or a live pin older than the watermark (a crash now would claim its
+/// stretch as covered).
+fn work_waiting(
+    engine: &Engine,
+    registry: &PinRegistry,
+    losses: &Mutex<Losses>,
+    clock: &ClockWatch,
+) -> bool {
+    if clock.unrecorded().is_some() {
+        return true;
+    }
+    let tally_due = {
+        let mut guard = locked(losses);
+        EVERY_SLOT.into_iter().any(|slot| {
+            guard.slot(slot).is_pending() && due_end(&guard, registry, slot, false).is_some()
+        })
+    };
+    // A watermark that cannot be read counts as past the pin.
+    tally_due
+        || registry.oldest().is_some_and(|oldest| {
+            !matches!(session::read_watermark(engine.connection()), Ok(Some(mark)) if mark <= oldest)
+        })
+}
+
 /// The writer's heartbeat schedule and clock watch.
 pub(super) struct Pulse {
     every: Duration,
+    /// The longest without a commit when nothing is waiting.
+    idle_every: Duration,
+    /// The tick that last committed (or when the pulse began). The tick, not
+    /// the end of its commit: the idle beat is then due on it, not one later.
+    committed: Instant,
     last: Instant,
     started: Instant,
     clock: ClockWatch,
@@ -732,19 +776,21 @@ pub(super) struct Pulse {
 impl Pulse {
     /// `wall_ms` is the wall clock now: the baseline the first heartbeat is
     /// judged against, so a jump before it is seen.
-    pub(super) fn new(every: Duration, wall_ms: i64) -> Self {
+    pub(super) fn new(every: Duration, idle_every: Duration, wall_ms: i64) -> Self {
         let now = Instant::now();
         let mut clock = ClockWatch::new();
         clock.observe(wall_ms, 0);
         Self {
             every,
+            idle_every,
+            committed: now,
             last: now,
             started: now,
             clock,
         }
     }
 
-    /// Whether a heartbeat is due; asking again starts the next interval.
+    /// Whether a tick is due; asking again starts the next interval.
     pub(super) fn due(&mut self) -> bool {
         let due = self.last.elapsed() >= self.every;
         if due {
@@ -753,15 +799,32 @@ impl Pulse {
         due
     }
 
+    /// How long until the next tick.
+    pub(super) fn remaining(&self) -> Duration {
+        self.every.saturating_sub(self.last.elapsed())
+    }
+
+    /// One tick: always the clock check; the [`beat`] only if something is
+    /// waiting or the idle interval has passed. `true` when it beat.
     pub(super) fn beat(
         &mut self,
         engine: &mut Engine,
         registry: &PinRegistry,
         limits: &LedgerLimits,
         losses: &Mutex<Losses>,
-    ) -> Result<(), DurableError> {
-        let mono_ms = self.mono_ms();
-        beat(engine, registry, limits, losses, &mut self.clock, mono_ms)
+    ) -> Result<bool, DurableError> {
+        // The tick's one clock sample. A second would pair a wall time read
+        // after a stall with a monotonic one from before it, or the reverse,
+        // and a later tick would read that as a step.
+        self.clock.observe(registry.now(), self.mono_ms());
+        if self.committed.elapsed() < self.idle_every
+            && !work_waiting(engine, registry, losses, &self.clock)
+        {
+            return Ok(false);
+        }
+        commit_beat(engine, registry, limits, losses, &mut self.clock)?;
+        self.committed = self.last;
+        Ok(true)
     }
 
     pub(super) fn close(

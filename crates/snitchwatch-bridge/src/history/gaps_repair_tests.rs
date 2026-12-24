@@ -363,7 +363,7 @@ fn a_jump_before_the_first_heartbeat_is_flagged() {
     rig.engine
         .begin_session(&rig.registry, &rig.limits)
         .unwrap();
-    let mut pulse = Pulse::new(Duration::from_secs(1), 1000);
+    let mut pulse = Pulse::new(Duration::from_secs(1), Duration::from_secs(60), 1000);
     rig.set(500_000);
     pulse
         .beat(&mut rig.engine, &rig.registry, &rig.limits, &losses())
@@ -640,7 +640,7 @@ fn a_clean_stop_records_a_forward_jump_after_the_last_heartbeat() {
         .begin_session(&rig.registry, &rig.limits)
         .unwrap();
     let losses = losses();
-    let mut pulse = Pulse::new(Duration::from_secs(1), 1000);
+    let mut pulse = Pulse::new(Duration::from_secs(1), Duration::from_secs(60), 1000);
     rig.set(1000 + 3_600_000); // an hour forward, no heartbeat since
     pulse
         .close(
