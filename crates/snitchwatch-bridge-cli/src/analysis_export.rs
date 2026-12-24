@@ -287,7 +287,7 @@ async fn snapshot(
     );
     tokio::pin!(lock);
     loop {
-        let mut cache = tokio::select! {
+        let cache = tokio::select! {
             result = &mut lock => result.map_err(|_| ExportError::TimedOut)?,
             _ = tokio::time::sleep(Duration::from_millis(10)) => { control.check()?; continue; }
         };
@@ -296,7 +296,7 @@ async fn snapshot(
             .ok()
             .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
             .ok_or(ExportError::Internal)?;
-        return core::capture(cache.rows_slice(), captured_at_ms, control);
+        return core::capture(cache.rows(), captured_at_ms, control);
     }
 }
 fn prepare(

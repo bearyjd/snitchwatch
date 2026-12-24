@@ -81,7 +81,8 @@ pub enum CacheError {
 impl ConnectionCache {
     pub fn new(capacity: usize) -> Self {
         Self {
-            rows: VecDeque::with_capacity(capacity),
+            // One more: a row goes in before one is evicted.
+            rows: VecDeque::with_capacity(capacity.saturating_add(1)),
             pending: HashMap::new(),
             capacity,
             tray: None,
@@ -93,7 +94,8 @@ impl ConnectionCache {
 
     pub fn with_tray_publisher(capacity: usize, tray: Arc<TrayStatePublisher>) -> Self {
         Self {
-            rows: VecDeque::with_capacity(capacity),
+            // One more: a row goes in before one is evicted.
+            rows: VecDeque::with_capacity(capacity.saturating_add(1)),
             pending: HashMap::new(),
             capacity,
             tray: Some(tray),
@@ -398,11 +400,6 @@ impl ConnectionCache {
         &self.rows
     }
 
-    /// The rows as one slice, for a caller that needs one; may move them.
-    pub fn rows_slice(&mut self) -> &[ConnectionRow] {
-        self.rows.make_contiguous()
-    }
-
     /// Evict oldest non-pending rows until we're at or under capacity.
     fn evict_if_needed(&mut self) {
         while self.rows.len() > self.capacity {
@@ -510,6 +507,27 @@ mod tests {
         c.insert_decided(decided_row("f", "allow"));
         let ids: Vec<&str> = c.rows().iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["p2", "d", "e", "f"]);
+    }
+
+    /// Once the deque wraps its rows are two slices; the order must not show it.
+    #[tokio::test]
+    async fn a_wrapped_cache_keeps_its_order_and_its_front_prompt() {
+        let mut c = ConnectionCache::new(4);
+        let _prompt = c.insert_pending(pending_row("p"));
+        let mut last = 0;
+        while c.rows().as_slices().1.is_empty() {
+            last += 1;
+            assert!(last < 100, "never wrapped");
+            c.insert_decided(decided_row(&last.to_string(), "allow"));
+        }
+        let want = [
+            "p".to_string(),
+            (last - 2).to_string(),
+            (last - 1).to_string(),
+            last.to_string(),
+        ];
+        let ids: Vec<&str> = c.rows().iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, want);
     }
 
     /// Not a gate: prints what one insert into a full cache costs.
