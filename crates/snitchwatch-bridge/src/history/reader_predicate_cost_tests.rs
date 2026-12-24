@@ -277,6 +277,16 @@ fn a_dense_store_of_ordinary_rows_is_not_slowed_by_the_worst_case_filter_shape()
     assert_eq!(page.end, End::OldestRecorded);
 }
 
+/// Sets the flag when dropped, so a panicking reader still ends the writer and
+/// the test fails instead of waiting for it.
+struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Commits of a writer with the capture writer's busy timeout (250 ms) while
 /// worst-case reads run: counts the commits and the times it was refused.
 fn contending_writer(
@@ -328,6 +338,7 @@ fn no_statement_of_a_worst_case_read_makes_the_capture_writer_give_up() {
     let (stop, commits) = (AtomicBool::new(false), AtomicU32::new(0));
     let (pages, refused) = std::thread::scope(|s| {
         let writer = s.spawn(|| contending_writer(&fx.db, &stop, &commits));
+        let stopper = StopOnDrop(&stop);
         let mut cursor = None;
         let mut pages = 0;
         // The writer commits in a loop the whole time, so every statement of
@@ -338,9 +349,7 @@ fn no_statement_of_a_worst_case_read_makes_the_capture_writer_give_up() {
                 cursor = page.next_cursor;
             }
         }
-        // Assert only after the scope: a panic in here, before `stop`, would
-        // wait forever for the writer.
-        stop.store(true, SeqCst);
+        drop(stopper);
         (pages, writer.join().unwrap())
     });
     assert!(

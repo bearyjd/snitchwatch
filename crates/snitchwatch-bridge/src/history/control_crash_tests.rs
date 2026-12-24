@@ -9,7 +9,7 @@ use std::process::Command;
 
 use super::control::{ControlGate, Limits};
 use super::control_files::Step;
-use super::control_support::{consent, count, event};
+use super::control_support::{consent, count, event, wait_written};
 use super::reader::{read_page, Context, Limits as ReadLimits, Outcome, Request};
 use super::reader_registry::CancelToken;
 use super::test_support::{state_dir, tempdir};
@@ -59,9 +59,7 @@ fn clear_child() {
         .collect();
     capture.observe(&events.iter().collect::<Vec<_>>());
     let location = locate(Mode::User, Some(Path::new(&state))).unwrap();
-    while count(&location, "SELECT COUNT(*) FROM events") < 3 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait_written(&capture, 3);
     let off = kind.starts_with("off");
     if off {
         gate.disable().unwrap();
@@ -75,9 +73,7 @@ fn clear_child() {
     } else if !off {
         let later = event("/usr/bin/curl", "carry.example", 99);
         capture.observe(&[&later]);
-        while count(&location, "SELECT COUNT(*) FROM events") < 4 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait_written(&capture, 4);
     }
     let kill = |step: Step| {
         if format!("{step:?}") == at {

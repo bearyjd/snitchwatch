@@ -120,6 +120,20 @@ pub(crate) fn event(path: &str, host: &str, ms: i64) -> Event {
     }
 }
 
+/// Waits until `capture` has committed `rows` events. Asks the writer, not the
+/// file: on a slow disk its back-to-back commits can keep a reader locked out.
+pub(crate) fn wait_written(capture: &Capture, rows: u64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while capture.stats().written < rows {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{rows} rows not written: {:?}",
+            capture.stats()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 pub(crate) fn count(location: &Location, sql: &str) -> i64 {
     let db = Db::open_with_flags(
         location.db_path(),
