@@ -385,6 +385,15 @@ fn an_allow_for_a_launcher_with_a_match_all_destination_starts_unticked() {
         leaf("network", "dest.network", "::/0"),
         leaf("regexp", "dest.host", ".+"),
         leaf("regexp", "dest.ip", ".+"),
+        // One address family, or half of one.
+        leaf("regexp", "dest.ip", "^[0-9.]+$"),
+        leaf("regexp", "dest.ip", ":"),
+        leaf("network", "dest.network", "128.0.0.0/1"),
+        leaf("network", "dest.network", "2000::/3"),
+        // Any name with a dot; every connection without a name.
+        leaf("regexp", "dest.host", r"\."),
+        leaf("regexp", "dest.host", "^$"),
+        leaf("simple", "dest.host", ""),
     ] {
         assert_unticked(
             &preview_one(None, import(python.clone(), everywhere)),
@@ -393,7 +402,17 @@ fn an_allow_for_a_launcher_with_a_match_all_destination_starts_unticked() {
     }
     for narrow in [
         leaf("network", "dest.network", "10.0.0.0/8"),
+        leaf("network", "dest.network", "2001:db8::/32"),
+        leaf("simple", "dest.host", "pypi.org"),
+        leaf("simple", "dest.ip", "93.184.216.34"),
+        leaf("regexp", "dest.ip", r"^10\."),
         leaf("regexp", "dest.host", r"^(.*\.)?pypi\.org$"),
+        // Bounded, though it names every host `narrows` probes.
+        leaf(
+            "regexp",
+            "dest.host",
+            r"^(example\.com|github\.com|a\.b\.example\.org|localhost|xn--bcher-kva\.example)$",
+        ),
     ] {
         let item = preview_one(None, import(python.clone(), narrow));
         assert!(item.ticked, "{item:?}");
@@ -403,13 +422,27 @@ fn an_allow_for_a_launcher_with_a_match_all_destination_starts_unticked() {
 /// The daemon ignores case in a condition that isn't `sensitive`.
 #[test]
 fn a_launcher_name_is_read_as_the_daemon_compares_it() {
-    let program = |sensitive: bool| {
+    let program = |path: &str, sensitive: bool| {
         json!({ "name": "100-x", "enabled": true, "action": "allow", "duration": "always",
                 "operator": { "type": "simple", "operand": "process.path",
-                              "data": "/usr/bin/PYTHON3", "sensitive": sensitive } })
+                              "data": path, "sensitive": sensitive } })
     };
-    assert_unticked(&preview_one(None, program(false)), "runs other programs");
-    assert!(preview_one(None, program(true)).ticked);
+    // U+017F and U+212A fold to `s` and `k`.
+    for path in [
+        "/usr/bin/PYTHON3",
+        "/usr/bin/ba\u{17f}h",
+        "/usr/bin/p\u{212a}exec",
+    ] {
+        assert_unticked(
+            &preview_one(None, program(path, false)),
+            "runs other programs",
+        );
+        assert!(preview_one(None, program(path, true)).ticked, "{path}");
+    }
+    assert_unticked(
+        &preview_one(None, program("/usr/bin/node-22", true)),
+        "runs other programs",
+    );
 }
 
 // --- Shared with the rule editor (P2.1) -----------------------------------

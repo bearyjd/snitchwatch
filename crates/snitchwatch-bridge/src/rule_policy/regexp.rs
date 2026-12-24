@@ -19,7 +19,8 @@
 //!   the daemon runs;
 //! - it uses syntax Go doesn't share: a repetition count over 1000 (nested
 //!   counts multiply), a repetition of a repetition (`a{2}{3}`), class set
-//!   operations (`&&`, `--`, `~~`), nested classes, flags other than
+//!   operations (`&&`, `--`, `~~`), a class starting `[--` or `[]-` (a range
+//!   in Go), nested classes, flags other than
 //!   `i`, `m`, `s` and `U`, the `\<`/`\>`/`\b{…}` assertions, `\u`/`\U`
 //!   escapes, or `\p{name=value}` properties;
 //! - it matches every host: the daemon searches unanchored, so a pattern
@@ -35,7 +36,7 @@
 use std::borrow::Cow;
 
 use regex_syntax::ast::{
-    self, parse::ParserBuilder, AssertionKind, Ast, ClassSetBinaryOp, ClassSetItem,
+    self, parse::ParserBuilder, AssertionKind, Ast, ClassSet, ClassSetBinaryOp, ClassSetItem,
     ClassUnicodeKind, Flag, Flags, FlagsItemKind, GroupKind, HexLiteralKind, Literal, LiteralKind,
     RepetitionKind, RepetitionRange,
 };
@@ -77,7 +78,7 @@ pub(super) fn validate_regexp(data: &str, sensitive: bool) -> Result<(), String>
     let effective = if sensitive {
         Cow::Borrowed(data)
     } else {
-        Cow::Owned(data.to_lowercase())
+        Cow::Owned(go_lowercase(data))
     };
     let ast = parse(&effective)?;
     ast::visit(&ast, DialectCheck).map_err(str::to_string)?;
@@ -103,6 +104,11 @@ pub(super) fn validate_regexp(data: &str, sensitive: bool) -> Result<(), String>
         return Err(MATCHES_EVERY_HOST.to_string());
     }
     Ok(())
+}
+
+/// Go's `strings.ToLower`: letter by letter, so a final `Σ` is `σ`.
+pub(super) fn go_lowercase(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
 }
 
 fn parse(pattern: &str) -> Result<Ast, String> {
@@ -191,6 +197,7 @@ impl ast::Visitor for DialectCheck {
             },
             Ast::Literal(literal) => check_literal(literal),
             Ast::ClassUnicode(class) => check_unicode_class(&class.kind),
+            Ast::ClassBracketed(class) => check_class_start(&class.kind),
             _ => Ok(()),
         }
     }
@@ -242,6 +249,23 @@ fn repeats_fit(ast: &Ast, budget: u32) -> bool {
             count <= budget && repeats_fit(&repetition.ast, budget / count.max(1))
         }
         _ => true,
+    }
+}
+
+/// A class starting `[--` or `[]-`: Go reads a range from that first
+/// character, Rust two single characters.
+fn check_class_start(set: &ClassSet) -> Result<(), &'static str> {
+    let written = |item: Option<&ClassSetItem>, any: &[char]| {
+        matches!(item, Some(ClassSetItem::Literal(l))
+            if l.kind == LiteralKind::Verbatim && any.contains(&l.c))
+    };
+    match set {
+        ClassSet::Item(ClassSetItem::Union(union))
+            if written(union.items.first(), &['-', ']']) && written(union.items.get(1), &['-']) =>
+        {
+            Err("a regular expression can't start a class with [-- or []-; escape the -")
+        }
+        _ => Ok(()),
     }
 }
 
@@ -310,6 +334,33 @@ mod tests {
         }
         assert_eq!(sensitive("^\u{130}stanbul$"), Ok(()));
         assert_eq!(insensitive("^istanbul$"), Ok(()));
+    }
+
+    /// Go lowercases letter by letter; Rust's `str::to_lowercase` turns a
+    /// final `Σ` into `ς`, which would make this range look valid.
+    #[test]
+    fn a_pattern_is_lowercased_letter_by_letter_as_go_does() {
+        assert!(insensitive("^[\u{391}\u{3a3}-\u{3c2}]$").is_err());
+    }
+
+    /// Go reads `[--z]` as the range from `-` to `z`, nearly every
+    /// character; Rust as the two characters `-` and `z`.
+    #[test]
+    fn a_class_go_reads_as_a_range_is_refused() {
+        for pattern in ["^[--z]+$", "^[^--z]+$", "^[]-z]+$", "^a(?:b|[--z])$"] {
+            assert!(sensitive(pattern).is_err(), "{pattern}");
+            assert!(insensitive(pattern).is_err(), "{pattern}");
+        }
+        for pattern in [
+            "^[-a]+$",
+            "^[a-]+$",
+            "^[]a]+$",
+            r"^[\--z]+$",
+            r"^[a\-z]+$",
+            "^[a-z-]+$",
+        ] {
+            assert_eq!(sensitive(pattern), Ok(()), "{pattern}");
+        }
     }
 
     /// Go refuses a repetition of a repetition, and counts that multiply to

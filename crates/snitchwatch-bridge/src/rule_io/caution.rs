@@ -15,7 +15,7 @@
 //! reject) start ticked.
 
 use super::preview::PreviousRule;
-use crate::rule_policy::narrows;
+use crate::rule_policy::names_destinations;
 use crate::translator::verdict::strip_display_hazards;
 use snitchwatch_proto::protocol::{Operator, Rule};
 
@@ -53,6 +53,8 @@ const LAUNCHERS: &[&str] = &[
     "bun",
     "lua",
     "tclsh",
+    "tcsh",
+    "gjs",
     "pwsh",
     "java",
     "php",
@@ -67,6 +69,8 @@ const LAUNCHERS: &[&str] = &[
     "netcat",
     "wine",
     "wine64",
+    "wine-preloader",
+    "wine64-preloader",
     "xargs",
     "nohup",
     "sudo",
@@ -78,7 +82,7 @@ const LAUNCHERS: &[&str] = &[
     "steam",
 ];
 
-/// Versioned names (`python3.12`, `php8.3`) and the dynamic loader
+/// Versioned names (`python3.12`, `php8.3`, `node-22`) and the dynamic loader
 /// (`ld-linux-x86-64.so.2`, which runs any program given to it).
 fn is_launcher(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -87,7 +91,7 @@ fn is_launcher(path: &str) -> bool {
             .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
     };
     LAUNCHERS.contains(&name)
-        || ["python3.", "python", "php", "perl", "ruby", "lua"]
+        || ["python3.", "python", "php", "perl", "ruby", "lua", "node-"]
             .iter()
             .any(|prefix| versioned(prefix))
         || name.starts_with("ld-linux")
@@ -99,12 +103,23 @@ fn is_launcher(path: &str) -> bool {
 fn names_launcher(leaf: &Operator) -> bool {
     leaf.operand == "process.path"
         && leaf.r#type == "simple"
-        && (is_launcher(&leaf.data)
-            || !leaf.sensitive && is_launcher(&leaf.data.to_ascii_lowercase()))
+        && (is_launcher(&leaf.data) || !leaf.sensitive && is_launcher(&ascii_folded(&leaf.data)))
+}
+
+/// Lowercase as Go's `strings.EqualFold` compares: besides `A` to `Z`, only
+/// U+017F (`s`) and U+212A (`k`) equal an ASCII letter.
+fn ascii_folded(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{17f}' => 's',
+            '\u{212a}' => 'k',
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect()
 }
 
 /// An allow tied to a launcher's path with no destination condition that
-/// limits anything (`0.0.0.0/0` or `.+` doesn't).
+/// limits anything (`0.0.0.0/0`, `.+` or all of IPv4 doesn't).
 fn launcher_anywhere(rule: &Rule) -> bool {
     let Some(op) = &rule.operator else {
         return false;
@@ -116,9 +131,7 @@ fn launcher_anywhere(rule: &Rule) -> bool {
     };
     let launcher = leaves.iter().any(|l| names_launcher(l));
     // A port alone is every host on that port: still anywhere.
-    let destination = leaves.iter().any(|l| {
-        matches!(l.operand.as_str(), "dest.host" | "dest.ip" | "dest.network") && narrows(l)
-    });
+    let destination = leaves.iter().any(|l| names_destinations(l));
     launcher && !destination
 }
 
