@@ -252,6 +252,8 @@ Window {
         case 1: return decision.armed && banner.armed && probe.stable("deny", probe.find(banner, it => probe.text(it) === "Deny"))
             ? "" : "the armed sheet and banner";
         case 4: case 5: return probe.formReady();
+        // The form closing moves the banner's answers, which arm again.
+        case 6: return banner.armed ? "" : "the banner armed again";
         case 8: case 23: return probe.dialog().opened ? "" : "the confirm dialog open";
         case 9: case 22: return !probe.dialog().visible ? "" : "the confirm dialog closed";
         case 10: case 11: case 12: case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20: case 21:
