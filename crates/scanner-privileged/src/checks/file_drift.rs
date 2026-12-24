@@ -21,12 +21,15 @@ use crate::model::{CheckType, Finding};
 pub const FILE_DRIFT_BUDGET: Duration = Duration::from_secs(180);
 
 // Worst case: the file_drift budget, one candidate overshooting it with an
-// `ostree ls`, an `ostree checksum` and an owner lookup, and a last slow
-// primitive (chkrootkit) must all fit inside the scan watchdog.
+// `ostree ls`, an `ostree checksum` and an owner lookup, the module audit
+// budget with one module overshooting it by its three lookups, and a last
+// slow primitive (chkrootkit) must all fit inside the scan watchdog.
 const _: () = assert!(
     FILE_DRIFT_BUDGET.as_secs()
         + crate::facts::FILE_OWNER_DEADLINE.as_secs()
         + 2 * crate::facts::OSTREE_LOOKUP_DEADLINE.as_secs()
+        + crate::checks::modules::MODULE_AUDIT_BUDGET.as_secs()
+        + 3 * crate::facts::MODULE_LOOKUP_DEADLINE.as_secs()
         + crate::command::PRIMITIVE_DEADLINE.as_secs()
         < crate::command::SCAN_WATCHDOG.as_secs()
 );
@@ -312,7 +315,7 @@ fn drift_finding(class: Classification, path: &str, detail: &str) -> Option<Find
 
 /// Escape control characters and bidi overrides (a file name is chosen by
 /// whoever can write it) so reports cannot spoof a terminal or a reader.
-fn escape_untrusted(text: &str) -> String {
+pub(crate) fn escape_untrusted(text: &str) -> String {
     text.chars()
         .fold(String::with_capacity(text.len()), |mut out, c| {
             match c {

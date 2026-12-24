@@ -13,7 +13,8 @@
 //! access pkexec grants). Override is useful for a non-privileged manual/dev
 //! run against a writable path.
 //!
-//! Exit status: 0 clean; 1 the scan could not run (error on stderr); 2 new
+//! Exit status: 0 no new anomalies (checks may still have been skipped: see the
+//! report's skipped list); 1 the scan could not run (error on stderr); 2 new
 //! anomalies found; 3 the exit sweep was incomplete (a descendant of this
 //! process may have survived it; marker `SNITCHWATCH_SCANNER_EXIT_SWEEP_INCOMPLETE`
 //! on a piped stderr), which takes precedence over 0, 1 and 2. Killed by

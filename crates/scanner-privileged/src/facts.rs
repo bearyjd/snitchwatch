@@ -15,6 +15,16 @@ use crate::checks::base_tree::{
 };
 use crate::error::{Result, ScanError};
 
+/// What the host says about who provides a loaded module's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleOwner {
+    Package(String),
+    /// The module file exists and no package owns it.
+    Unowned,
+    /// There is no module file on disk for the loaded name.
+    NoFile,
+}
+
 /// All host reads the scanner performs, behind one trait for testability.
 ///
 /// Provenance for loaded modules is expressed via the same three tiers the
@@ -36,8 +46,15 @@ pub trait SystemFacts {
     /// `/usr/lib/modules/$(uname -r)/`. Tier-1 provenance source.
     fn base_tree_modules(&self) -> Result<Vec<String>>;
 
-    /// Name of the layered/DKMS package owning `module`, if any (tier 2).
-    fn module_layered_package(&self, module: &str) -> Result<Option<String>>;
+    /// The layered/DKMS package owning `module` (tier 2), or which way there
+    /// is none. A lookup that failed is an `Err`, never an absence.
+    fn module_layered_package(&self, module: &str) -> Result<ModuleOwner>;
+
+    /// Whether the whole-scan watchdog has begun to expire this process, so
+    /// that nothing read so far may be trusted as a finished scan.
+    fn watchdog_expired(&self) -> bool {
+        false
+    }
 
     /// Whether `module` carries a signature (`modinfo -F sig_key` non-empty).
     fn module_signed(&self, module: &str) -> Result<bool>;
@@ -86,6 +103,9 @@ pub trait SystemFacts {
 /// `checks::file_drift::FILE_DRIFT_BUDGET`; a lookup may overshoot it once).
 pub(crate) const FILE_OWNER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// Deadline of each module audit lookup (`modinfo`, `rpm -qf`).
+pub(crate) const MODULE_LOOKUP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Deadline of each `ostree` spawn of the base-tree pass (`ls`, `checksum`).
 pub(crate) const OSTREE_LOOKUP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -133,6 +153,35 @@ fn vanished_if_gone(error: ScanError, path: &str) -> ScanError {
         };
     }
     error
+}
+
+/// [`SystemFacts::module_layered_package`] over `run`: `modinfo -n` for the
+/// module's file, then `rpm -qf` for its owner. No output, `(builtin)` or a
+/// path that is not there all mean there is no module file.
+fn module_owner_with(
+    module: &str,
+    run: impl Fn(&str, &[&str]) -> Result<String>,
+) -> Result<ModuleOwner> {
+    let out = run("modinfo", &["-n", module])?;
+    let filename = out.lines().next().unwrap_or("").trim();
+    let gone = || {
+        std::fs::symlink_metadata(filename).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    if !filename.starts_with('/') || gone() {
+        return Ok(ModuleOwner::NoFile);
+    }
+    let owner = run("rpm", &["-qf", filename])?;
+    let owner = owner.trim();
+    if owner.is_empty() {
+        Err(ScanError::Io {
+            path: "rpm".to_string(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, "no owner answer"),
+        })
+    } else if owner.contains("not owned by any package") {
+        Ok(ModuleOwner::Unowned)
+    } else {
+        Ok(ModuleOwner::Package(owner.to_string()))
+    }
 }
 
 /// Production [`SystemFacts`]: reads real sysfs/procfs paths and shells out
@@ -194,6 +243,10 @@ impl LiveSystem {
 }
 
 impl SystemFacts for LiveSystem {
+    fn watchdog_expired(&self) -> bool {
+        crate::command::watchdog_expired()
+    }
+
     fn proc_cmdline(&self) -> Result<String> {
         Self::read_file("/proc/cmdline")
     }
@@ -221,25 +274,15 @@ impl SystemFacts for LiveSystem {
         Ok(names)
     }
 
-    fn module_layered_package(&self, module: &str) -> Result<Option<String>> {
-        // Resolve the module's on-disk file, then ask rpm which package owns
-        // it. `modinfo -n` gives the path; `rpm -qf` the owning package.
-        let filename = Self::run("modinfo", &["-n", module])?;
-        let filename = filename.trim();
-        if filename.is_empty() {
-            return Ok(None);
-        }
-        let owner = Self::run("rpm", &["-qf", filename])?;
-        let owner = owner.trim();
-        if owner.is_empty() || owner.contains("not owned by any package") {
-            Ok(None)
-        } else {
-            Ok(Some(owner.to_string()))
-        }
+    fn module_layered_package(&self, module: &str) -> Result<ModuleOwner> {
+        module_owner_with(module, |program, args| {
+            Self::run_within(program, args, MODULE_LOOKUP_DEADLINE)
+        })
     }
 
     fn module_signed(&self, module: &str) -> Result<bool> {
-        let sig = Self::run("modinfo", &["-F", "sig_key", module])?;
+        let args = ["-F", "sig_key", module];
+        let sig = Self::run_within("modinfo", &args, MODULE_LOOKUP_DEADLINE)?;
         Ok(!sig.trim().is_empty())
     }
 
@@ -385,6 +428,9 @@ pub mod testing {
         checksums: HashMap<String, String>,
         checksum_errors: HashMap<String, std::io::ErrorKind>,
         watchdog_expired: HashSet<String>,
+        without_file: HashSet<String>,
+        failures: HashSet<String>,
+        expired: bool,
         pub lookups: std::cell::Cell<usize>,
         lookup_delay: std::time::Duration,
     }
@@ -425,6 +471,32 @@ pub mod testing {
         pub fn with_signed_module(mut self, module: impl Into<String>) -> Self {
             self.signed.insert(module.into());
             self
+        }
+        /// The loaded module has no file on disk.
+        pub fn with_module_without_file(mut self, module: impl Into<String>) -> Self {
+            self.without_file.insert(module.into());
+            self
+        }
+        /// The named read fails with a generic I/O error: `committed_kargs`,
+        /// `secure_boot`, `lockdown`, `chkrootkit`, `proc_modules` or
+        /// `module:<name>` (its owner lookup).
+        pub fn with_failure(mut self, what: impl Into<String>) -> Self {
+            self.failures.insert(what.into());
+            self
+        }
+        /// The whole-scan watchdog has begun to expire the scanner.
+        pub fn with_watchdog_expired(mut self) -> Self {
+            self.expired = true;
+            self
+        }
+        fn fail_if(&self, what: &str) -> Result<()> {
+            if !self.failures.contains(what) {
+                return Ok(());
+            }
+            Err(ScanError::Io {
+                path: what.to_string(),
+                source: std::io::Error::other("synthetic failure"),
+            })
         }
         pub fn with_lockdown(mut self, v: impl Into<String>) -> Self {
             self.lockdown = Some(v.into());
@@ -532,11 +604,13 @@ pub mod testing {
                 .ok_or_else(|| Self::unavailable("proc_cmdline"))
         }
         fn committed_kargs(&self) -> Result<String> {
+            self.fail_if("committed_kargs")?;
             self.committed_kargs
                 .clone()
                 .ok_or_else(|| Self::unavailable("committed_kargs"))
         }
         fn proc_modules(&self) -> Result<String> {
+            self.fail_if("proc_modules")?;
             self.proc_modules
                 .clone()
                 .ok_or_else(|| Self::unavailable("proc_modules"))
@@ -546,18 +620,32 @@ pub mod testing {
             // modules fall through to the layered/anomalous tiers.
             Ok(self.base_tree_modules.clone().unwrap_or_default())
         }
-        fn module_layered_package(&self, module: &str) -> Result<Option<String>> {
-            Ok(self.layered.get(module).cloned())
+        fn module_layered_package(&self, module: &str) -> Result<ModuleOwner> {
+            self.fail_if(&format!("module:{module}"))?;
+            if self.without_file.contains(module) {
+                return Ok(ModuleOwner::NoFile);
+            }
+            Ok(self
+                .layered
+                .get(module)
+                .map_or(ModuleOwner::Unowned, |pkg| {
+                    ModuleOwner::Package(pkg.clone())
+                }))
+        }
+        fn watchdog_expired(&self) -> bool {
+            self.expired
         }
         fn module_signed(&self, module: &str) -> Result<bool> {
             Ok(self.signed.contains(module))
         }
         fn lockdown_state(&self) -> Result<String> {
+            self.fail_if("lockdown")?;
             self.lockdown
                 .clone()
                 .ok_or_else(|| Self::unavailable("lockdown_state"))
         }
         fn secure_boot_enabled(&self) -> Result<bool> {
+            self.fail_if("secure_boot")?;
             self.secure_boot
                 .ok_or_else(|| Self::unavailable("secure_boot"))
         }
@@ -565,6 +653,7 @@ pub mod testing {
             self.chkrootkit.clone()
         }
         fn run_chkrootkit(&self, _program: &str) -> Result<String> {
+            self.fail_if("chkrootkit")?;
             self.chkrootkit_output
                 .clone()
                 .ok_or_else(|| Self::unavailable("chkrootkit_output"))
@@ -716,5 +805,39 @@ mod tests {
             module_name_from_file(Path::new("/lib/modules/x/README")),
             None
         );
+    }
+
+    #[test]
+    fn a_module_without_a_file_is_known_without_asking_rpm() {
+        for out in ["", "(builtin)\n", "/nonexistent/sw/x.ko.xz\n"] {
+            let got = module_owner_with("x", |program, _| {
+                assert_eq!(program, "modinfo", "{out:?}");
+                Ok(out.to_string())
+            });
+            assert_eq!(got.unwrap(), ModuleOwner::NoFile, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn an_owner_lookup_tells_unowned_owned_and_failed_apart() {
+        let file = std::env::current_exe().unwrap().display().to_string();
+        let ask = |rpm: Option<String>| {
+            module_owner_with("x", |program, _| match (program, &rpm) {
+                ("modinfo", _) => Ok(format!("{file}\n")),
+                (_, Some(out)) => Ok(out.clone()),
+                (_, None) => Err(ScanError::Io {
+                    path: "rpm".to_string(),
+                    source: std::io::Error::other("rpmdb locked"),
+                }),
+            })
+        };
+        let unowned = format!("file {file} is not owned by any package\n");
+        assert_eq!(ask(Some(unowned)).unwrap(), ModuleOwner::Unowned);
+        assert_eq!(
+            ask(Some("kmod-x-1-1\n".to_string())).unwrap(),
+            ModuleOwner::Package("kmod-x-1-1".to_string())
+        );
+        assert!(ask(Some(String::new())).is_err());
+        assert!(ask(None).is_err());
     }
 }

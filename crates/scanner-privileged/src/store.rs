@@ -123,15 +123,6 @@ impl ScanStore {
         Ok(conn.last_insert_rowid())
     }
 
-    pub fn finish_scan(&self, scan_id: i64) -> Result<()> {
-        let conn = self.lock()?;
-        conn.execute(
-            "UPDATE scan_runs SET finished_at = ?1 WHERE scan_id = ?2",
-            params![Utc::now().to_rfc3339(), scan_id],
-        )?;
-        Ok(())
-    }
-
     /// Reconcile this scan's anomalous findings against the prior open set,
     /// implementing the baseline spec's new/still-outstanding/resolved diff
     /// (§4). Non-anomalous findings are ignored here (not persisted).
@@ -145,6 +136,19 @@ impl ScanStore {
         scan_id: i64,
         findings: &[Finding],
         completed: &[CheckType],
+    ) -> Result<ReconcileReport> {
+        self.record_scan(scan_id, findings, completed, &[])
+    }
+
+    /// [`reconcile`](Self::reconcile), storing the state `snapshots` and the
+    /// run's finish time in the same transaction: a transition is never
+    /// consumed without its finding being stored.
+    pub fn record_scan(
+        &self,
+        scan_id: i64,
+        findings: &[Finding],
+        completed: &[CheckType],
+        snapshots: &[(&str, String)],
     ) -> Result<ReconcileReport> {
         let anomalies: Vec<&Finding> = findings
             .iter()
@@ -225,6 +229,14 @@ impl ScanStore {
             }
         }
 
+        for (kind, value) in snapshots {
+            write_snapshot(&tx, kind, value)?;
+        }
+        tx.execute(
+            "UPDATE scan_runs SET finished_at = ?1 WHERE scan_id = ?2",
+            params![Utc::now().to_rfc3339(), scan_id],
+        )?;
+
         tx.commit()?;
         Ok(report)
     }
@@ -245,14 +257,17 @@ impl ScanStore {
 
     /// Persist the current snapshot value for a state kind.
     pub fn set_state_snapshot(&self, kind: &str, value: &str) -> Result<()> {
-        let conn = self.lock()?;
-        conn.execute(
-            "INSERT INTO state_snapshots (kind, value, recorded_at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT(kind) DO UPDATE SET value = excluded.value, recorded_at = excluded.recorded_at",
-            params![kind, value, Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
+        write_snapshot(&*self.lock()?, kind, value)
     }
+}
+
+fn write_snapshot(conn: &Connection, kind: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO state_snapshots (kind, value, recorded_at) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(kind) DO UPDATE SET value = excluded.value, recorded_at = excluded.recorded_at",
+        params![kind, value, Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
