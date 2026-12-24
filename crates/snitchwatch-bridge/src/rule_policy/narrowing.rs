@@ -149,14 +149,13 @@ const UNRELATED_IPS: &[&str] = &[
     "2001:db8:5:6::7",
 ];
 
-/// Words of a pattern tried as endings; one with more gets the caution.
+/// Endings tried from one pattern; one with more gets the caution.
 const MAX_WORDS: usize = 64;
 
 /// Whether a host pattern matches an unrelated name under an ending it spells
-/// out itself, as `\.edu$`, `\.(de|ru)$` and `\.com\.au$` do. An ending only
-/// used on private networks doesn't count.
+/// out itself, as `\.edu$`, `\.(de|ru)$` and `\.com\.au$` do.
 fn covers_an_ending(leaf: &Operator, pattern: &regex::Regex) -> bool {
-    let data = leaf.data.replace("\\.", ".");
+    let data = leaf.data.replace("\\.", ".").replace("[.]", ".");
     let mut words: Vec<&str> = data
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
         .map(|word| word.trim_matches('.'))
@@ -171,22 +170,11 @@ fn covers_an_ending(leaf: &Operator, pattern: &regex::Regex) -> bool {
         })
 }
 
-/// One label, or a registry's two such as `co.uk`.
+/// Whether anyone can register a name under `word`, by the Public Suffix List.
 fn is_ending(word: &str) -> bool {
     let word = word.to_ascii_lowercase();
-    match word.split_once('.') {
-        None => !matches!(
-            word.as_str(),
-            "" | "local" | "lan" | "home" | "internal" | "localhost"
-        ),
-        Some((second, country)) => {
-            country.len() == 2
-                && matches!(
-                    second,
-                    "co" | "com" | "net" | "org" | "gov" | "edu" | "ac" | "ne" | "or" | "go"
-                )
-        }
-    }
+    addr::parse_dns_name(&word)
+        .is_ok_and(|name| name.has_known_suffix() && name.suffix() == Some(word.as_str()))
 }
 
 /// Whether a destination leaf names particular destinations. Stricter than
@@ -258,6 +246,7 @@ mod tests {
             // A home or office network.
             r"\.(local|lan)$",
             r"\.internal$",
+            r"\.localdomain$",
         ] {
             let leaf = leaf("regexp", "dest.host", pattern);
             assert!(names_destinations(&leaf), "{pattern}");
@@ -270,6 +259,10 @@ mod tests {
             r"\.edu$",
             r"\.com\.au$",
             r"\.(co\.jp|org\.uk)$",
+            r"\.com[.]au$",
+            r"\.me\.uk$",
+            r"\.github\.io$",
+            "^[^.]+$",
             "^[a-z0-9.]+$",
             "^[^-]+$",
             r"^[a-z]+\.de$",
@@ -281,8 +274,8 @@ mod tests {
         assert!(!names_destinations(&upper));
         upper.sensitive = true;
         assert!(!names_destinations(&upper), "case-sensitive");
-        // More words than are tried.
-        let many: Vec<String> = (0..=MAX_WORDS).map(|i| format!("w{i}")).collect();
+        // More endings than are tried (`*.ck` is on the list).
+        let many: Vec<String> = (0..=MAX_WORDS).map(|i| format!("w{i}.ck")).collect();
         let many = format!(r"^({})\.example\.com$", many.join("|"));
         assert!(!names_destinations(&leaf("regexp", "dest.host", &many)));
     }
