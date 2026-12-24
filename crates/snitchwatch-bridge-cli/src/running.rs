@@ -96,6 +96,13 @@ impl RunningBridge {
     /// it. The process must not stay up without one: it would look healthy
     /// while no GUI, or no daemon, can connect.
     pub async fn server_ended(&mut self) -> &'static str {
+        // A handle may be awaited only once; this can be asked again.
+        if self.servers.gui.is_finished() {
+            return "GUI";
+        }
+        if self.servers.daemon.is_finished() {
+            return "daemon";
+        }
         tokio::select! {
             _ = &mut self.servers.gui => "GUI",
             _ = &mut self.servers.daemon => "daemon",

@@ -27,8 +27,6 @@ pub mod logging;
 mod profile_actions;
 #[cfg(test)]
 mod profile_audit_tests;
-#[cfg(test)]
-mod support_bundle_tests;
 mod profile_storage;
 mod relays;
 mod replier;
@@ -38,6 +36,8 @@ mod rule_hits_storage;
 mod rules_import;
 mod running;
 mod storage;
+#[cfg(test)]
+mod support_bundle_tests;
 #[cfg(test)]
 mod test_daemon;
 mod user_socket;
@@ -288,7 +288,9 @@ where
     IO::ConnectInfo: Clone + Send + Sync + 'static,
 {
     let support_started = std::time::Instant::now();
-    let support_mode = options.mode.support_mode(matches!(grpc_endpoint, GrpcEndpoint::Tcp(_)));
+    let support_mode = options
+        .mode
+        .support_mode(matches!(grpc_endpoint, GrpcEndpoint::Tcp(_)));
     info!(?grpc_endpoint, ws_socket = %config.ws_socket_path.display(), cache_capacity = config.cache_capacity, "starting snitchwatch-bridge");
 
     // Channels between the WS server and the orchestrator.
@@ -436,7 +438,8 @@ where
         daemon_version: ui_service_inner.daemon_version_handle(),
     };
     let support_capabilities = snitchwatch_bridge::bridge_capabilities::for_services(
-        gate.is_some(), threat_feeds.is_some(),
+        gate.is_some(),
+        threat_feeds.is_some(),
     );
     let ws_server = WsServer::new(config.ws_socket_path.clone(), token.clone(), ws_handles)
         .with_history_control(gate.clone())
@@ -459,26 +462,32 @@ where
             dir.join(snitchwatch_bridge::profiles::audit::AUDIT_FILE_NAME),
             audit_clock(),
         ),
-        storage::Storage::Ephemeral(_) => snitchwatch_bridge::profiles::audit::AuditStore::in_memory(),
+        storage::Storage::Ephemeral(_) => {
+            snitchwatch_bridge::profiles::audit::AuditStore::in_memory()
+        }
     };
     #[cfg(not(test))]
     let (audit_writer, audit_task) =
         snitchwatch_bridge::profiles::audit_writer::spawn(audit_store, audit_clock);
     #[cfg(test)]
-    let (audit_writer, audit_task) =
-        snitchwatch_bridge::profiles::audit_writer::spawn_with_gates(audit_store, audit_clock, test_gates.audit);
+    let (audit_writer, audit_task) = snitchwatch_bridge::profiles::audit_writer::spawn_with_gates(
+        audit_store,
+        audit_clock,
+        test_gates.audit,
+    );
     profiles_mgr.attach_audit(audit_writer.clone()).await;
     let mut profile_tasks = profiles_mgr
         .clone()
         .spawn_enforcer(vec![profile_rules_synced, profile_version_changed]);
     profile_tasks.push(profiles_mgr.clone().spawn_auto_switch(network_watcher));
     profile_tasks.push(audit_task);
-    let profile_audit =
-        snitchwatch_bridge::profiles::audit_router::ProfileAuditRouter::new(audit_writer.clone(), profiles_mgr.clone());
+    let profile_audit = snitchwatch_bridge::profiles::audit_router::ProfileAuditRouter::new(
+        audit_writer.clone(),
+        profiles_mgr.clone(),
+    );
     let (process_details_router, process_settings_task) =
         snitchwatch_bridge::process_details::ProcessDetailsRouter::spawn(process_details.clone());
-    let process_expiry_task =
-        tokio::spawn(async move { process_details.expire_entries().await });
+    let process_expiry_task = tokio::spawn(async move { process_details.expire_entries().await });
     let blocklist_tasks = BlocklistTasks::spawn(
         blocklists_mgr.clone(),
         broadcast_tx.clone(),
@@ -641,7 +650,7 @@ where
         if let Err(e) = serve.await {
             error!(error = %e, "grpc Ui server exited");
         } else {
-            info!("grpc Ui server shutdown signal received");
+            info!("grpc Ui server stopped");
         }
     });
 

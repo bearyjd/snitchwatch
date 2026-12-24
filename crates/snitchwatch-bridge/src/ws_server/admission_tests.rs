@@ -1,3 +1,4 @@
+use super::admission::{MAX_UNAUTHENTICATED, MAX_UNAUTHENTICATED_PER_USER};
 use super::tests::{connect, default_handles};
 use super::*;
 use futures_util::{SinkExt, StreamExt};
@@ -10,7 +11,7 @@ type Client = tokio_tungstenite::WebSocketStream<UnixStream>;
 
 /// The handshake limit the tests that wait for it use. Real time: Tokio's
 /// paused clock moves on while socket data is still on its way.
-const SHORT: Duration = Duration::from_millis(300);
+const SHORT: Duration = Duration::from_secs(2);
 /// Only reached when a test fails, so it can be generous to a busy machine.
 const LONG: Duration = Duration::from_secs(60);
 
@@ -62,7 +63,15 @@ async fn a_connection_that_never_upgrades_is_closed() {
 async fn an_upgraded_connection_that_sends_no_token_is_closed() {
     let server = start(SHORT).await;
     let mut silent = connect(&server.path).await;
-    let ended = async { while let Some(Ok(TMessage::Ping(_))) = silent.next().await {} };
+    let ended = async {
+        loop {
+            match silent.next().await {
+                Some(Ok(TMessage::Ping(_))) => {}
+                Some(Ok(TMessage::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(other)) => panic!("answered without a token: {other:?}"),
+            }
+        }
+    };
     tokio::time::timeout(LONG, ended).await.expect("still open");
 }
 
@@ -70,7 +79,7 @@ async fn an_upgraded_connection_that_sends_no_token_is_closed() {
 async fn an_authenticated_session_has_no_time_limit() {
     let server = start(SHORT).await;
     let mut client = authenticate(&server).await;
-    tokio::time::sleep(SHORT * 4).await;
+    tokio::time::sleep(SHORT * 2).await;
     server
         .broadcast
         .send(ServerMessage::ClearConnectionRows)
@@ -89,18 +98,55 @@ async fn an_authenticated_session_has_no_time_limit() {
 }
 
 #[tokio::test]
-async fn waiting_connections_are_limited_and_only_delay_a_client() {
-    let server = start(SHORT).await;
-    let started = std::time::Instant::now();
+async fn one_user_can_only_have_so_many_connections_waiting() {
+    let server = start(LONG * 10).await;
     let mut silent = Vec::new();
-    for _ in 0..MAX_UNAUTHENTICATED {
+    for _ in 0..MAX_UNAUTHENTICATED_PER_USER {
         silent.push(UnixStream::connect(&server.path).await.unwrap());
     }
-    tokio::time::timeout(LONG, authenticate(&server))
+    // None of those runs out of time here, so only the limit closes this one.
+    let mut extra = UnixStream::connect(&server.path).await.unwrap();
+    let read = tokio::time::timeout(LONG, extra.read(&mut [0; 16])).await;
+    assert_eq!(read.expect("still open").unwrap_or(0), 0);
+
+    drop(silent);
+    let retried = async {
+        loop {
+            let stream = UnixStream::connect(&server.path).await.unwrap();
+            if tokio_tungstenite::client_async("ws://localhost/stream", stream)
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(LONG, retried)
         .await
-        .expect("the client never got in");
-    // It had to wait until a silent connection ran out of time.
-    assert!(started.elapsed() >= SHORT);
+        .expect("the slots were never freed");
+}
+
+#[tokio::test]
+async fn no_user_can_take_every_slot_and_all_together_have_a_limit() {
+    let slots = WaitingSlots::new();
+    let mut held = Vec::new();
+    for user in [Some(1000), None] {
+        for _ in 0..MAX_UNAUTHENTICATED_PER_USER {
+            let free = slots.free().await.unwrap();
+            held.push(slots.take(free, user).expect("within the limit"));
+        }
+        if held.len() < MAX_UNAUTHENTICATED {
+            let free = slots.free().await.unwrap();
+            assert!(slots.take(free, user).is_none(), "{user:?}");
+        }
+    }
+    let full = tokio::time::timeout(Duration::from_millis(50), slots.free()).await;
+    assert!(full.is_err(), "more than the total were let in");
+    // Authenticating frees the slot even while its connection lives on.
+    held[0].release();
+    let free = slots.free().await.unwrap();
+    assert!(slots.take(free, Some(1000)).is_some());
 }
 
 #[tokio::test]

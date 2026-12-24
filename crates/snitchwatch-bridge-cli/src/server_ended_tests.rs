@@ -28,6 +28,7 @@ async fn either_server_ending_is_reported() {
         }
         let ended = tokio::time::timeout(Duration::from_secs(5), bridge.server_ended()).await;
         assert_eq!(ended, Ok(expected));
+        assert_eq!(bridge.server_ended().await, expected, "asked again");
         bridge.shutdown();
     }
 }

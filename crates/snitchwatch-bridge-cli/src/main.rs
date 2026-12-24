@@ -53,6 +53,10 @@ use snitchwatch_bridge_cli::{
 };
 use tracing::info;
 
+/// How long unfinished blocking work may hold up the exit; below the unit's
+/// `TimeoutStopSec`.
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
+
 fn main() -> Result<()> {
     // Before anything else — before the async runtime, tracing, or any
     // socket/token/bind: these flags must never touch the socket, the token
@@ -68,11 +72,15 @@ fn main() -> Result<()> {
     }
 
     // The same runtime `#[tokio::main]` would build.
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("failed to build the tokio runtime")?
-        .block_on(run_bridge())
+        .context("failed to build the tokio runtime")?;
+    let outcome = runtime.block_on(run_bridge());
+    // Dropping the runtime would wait without limit for blocking work, and a
+    // bridge that stopped serving must exit to be restarted.
+    runtime.shutdown_timeout(EXIT_GRACE);
+    outcome
 }
 
 /// Write the `--help` / `--version` text to stdout. Not `print!`: that panics

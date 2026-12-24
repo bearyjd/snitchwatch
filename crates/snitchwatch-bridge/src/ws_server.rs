@@ -25,11 +25,11 @@ use crate::profiles::ProfilesManager;
 use crate::ws_messages::{ClientMessage, DaemonPolicy, ServerMessage};
 use anyhow::Context;
 use axum::{
-    Extension, Router,
-    extract::State,
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::State,
     response::IntoResponse,
     routing::get,
+    Extension, Router,
 };
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -37,16 +37,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UnixListener;
-use tokio::sync::{Semaphore, broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
 mod admission;
 mod history_control;
 mod threat_feeds;
 
-use admission::{
-    ACCEPT_RETRY, HANDSHAKE_TIMEOUT, MAX_UNAUTHENTICATED, WaitingSlot, accept_error_passes,
-};
+pub use admission::{accept_error_passes, ACCEPT_RETRY};
+use admission::{WaitingSlot, WaitingSlots, HANDSHAKE_TIMEOUT};
 
 /// Channels the bridge core uses to talk to the WS server.
 #[derive(Clone)]
@@ -218,9 +217,9 @@ impl WsServer {
         app: Router,
         handshake_timeout: Duration,
     ) -> std::io::Result<()> {
-        let slots = Arc::new(Semaphore::new(MAX_UNAUTHENTICATED));
+        let slots = WaitingSlots::new();
         loop {
-            let slot = WaitingSlot::acquire(&slots).await?;
+            let free = slots.free().await?;
             let (stream, _peer_addr) = match listener.accept().await {
                 Ok(accepted) => accepted,
                 Err(e) if accept_error_passes(&e) => {
@@ -231,6 +230,10 @@ impl WsServer {
                 Err(e) => return Err(e),
             };
             let peer_uid = PeerUid(stream.peer_cred().ok().map(|cred| cred.uid()));
+            let Some(slot) = slots.take(free, peer_uid.0) else {
+                debug!("connection closed: its user has too many waiting");
+                continue;
+            };
             let tower_service = app.clone();
             tokio::spawn(async move {
                 let io = hyper_util::rt::TokioIo::new(stream);
@@ -341,7 +344,8 @@ async fn handle_socket(
     // handshake. The daemon's policy follows it (`DAEMON_POLICY_V1`):
     // subscribed first, so a version change after this read is re-sent.
     let history_client = history_control.and_then(history_control::Service::connect);
-    let capabilities = crate::bridge_capabilities::for_services(history_client.is_some(), threat_feeds.is_some());
+    let capabilities =
+        crate::bridge_capabilities::for_services(history_client.is_some(), threat_feeds.is_some());
     let authenticated = ServerMessage::Authenticated { capabilities };
     if !send_frame(
         &mut sender,
@@ -535,14 +539,16 @@ async fn pump_authenticated<S, R>(
                             if let Some(request_id) = error.request_id {
                                 let _ = reply_to.try_send(ServerMessage::ProcessDetails {
                                     request_id,
-                                    outcome: crate::ws_messages::ProcessDetailsOutcome::InvalidRequest,
+                                    outcome:
+                                        crate::ws_messages::ProcessDetailsOutcome::InvalidRequest,
                                 });
                             }
                         } else if error.profile_audit {
                             if let Some(request_id) = error.request_id {
                                 let _ = reply_to.try_send(ServerMessage::ProfileAudit {
                                     request_id,
-                                    outcome: crate::ws_messages::ProfileAuditOutcome::InvalidRequest,
+                                    outcome:
+                                        crate::ws_messages::ProfileAuditOutcome::InvalidRequest,
                                 });
                             }
                         } else if error.threat_feeds {

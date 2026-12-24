@@ -19,11 +19,15 @@ Status: in progress, 2026-12-23. Component A, bridge only.
    An authenticated session has no time limit.
 2. At most `MAX_UNAUTHENTICATED` (64) connections may be waiting. The slot is
    held from accept until the token is accepted or the connection ends, so
-   authenticated sessions never use one. Above that the kernel queues.
+   authenticated sessions never use one. Above that the kernel queues. One
+   user may hold half of them; more from that user are closed at once.
 3. Accept errors that pass (descriptors, memory, an aborted peer) are logged
-   and retried after a pause. Any other error still ends the server.
+   and retried after a pause, on the GUI's and the daemon's listener. Any other
+   error still ends the server.
 4. If the GUI or the daemon server ends without a shutdown request, the bridge
-   saves its state and exits non-zero, so systemd restarts it.
+   saves its state and exits non-zero, so systemd restarts it. Unfinished
+   blocking work can delay that exit by 8 s at most. The daemon server ends
+   only once its open connections have, which the daemon does on GOAWAY.
 
 ## Not changed
 
