@@ -164,9 +164,8 @@ fn module_owner_with(
 ) -> Result<ModuleOwner> {
     let out = run("modinfo", &["-n", module])?;
     let filename = out.lines().next().unwrap_or("").trim();
-    let gone = || {
-        std::fs::symlink_metadata(filename).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    };
+    let gone =
+        || std::fs::metadata(filename).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     if !filename.starts_with('/') || gone() {
         return Ok(ModuleOwner::NoFile);
     }
@@ -378,7 +377,7 @@ fn collect_module_names(dir: &Path, out: &mut Vec<String>) -> std::io::Result<()
         let path = entry.path();
         if path.is_dir() {
             collect_module_names(&path, out)?;
-        } else if let Some(name) = module_name_from_file(&path) {
+        } else if let Some(name) = module_name_from_file(&path).filter(|_| path.is_file()) {
             out.push(name);
         }
     }
@@ -840,5 +839,40 @@ mod tests {
         );
         assert!(ask(Some(String::new())).is_err());
         assert!(ask(None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod module_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_dangling_link_is_no_module_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link, dangling) = (
+            dir.path().join("real.ko"),
+            dir.path().join("link.ko"),
+            dir.path().join("dangling.ko"),
+        );
+        std::fs::write(&real, "").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("gone.ko"), &dangling).unwrap();
+
+        let mut names = Vec::new();
+        collect_module_names(dir.path(), &mut names).unwrap();
+        names.sort();
+        assert_eq!(names, ["link", "real"]);
+
+        let owner = |path: &Path| {
+            module_owner_with("x", |program, _| {
+                Ok(match program {
+                    "modinfo" => format!("{}\n", path.display()),
+                    _ => "kernel-modules\n".to_string(),
+                })
+            })
+            .unwrap()
+        };
+        assert!(matches!(owner(&dangling), ModuleOwner::NoFile));
+        assert!(matches!(owner(&link), ModuleOwner::Package(_)));
     }
 }

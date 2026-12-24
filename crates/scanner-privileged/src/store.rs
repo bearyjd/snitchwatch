@@ -98,6 +98,7 @@ pub const NOT_RECHECKED: &str = "(not rechecked by this scan)";
 /// How many of those a report lists; the rest are counted. The broker refuses
 /// a report over 4 MiB.
 const MAX_NOT_RECHECKED: usize = 500;
+const MAX_NOT_RECHECKED_BYTES: usize = 1024 * 1024;
 
 impl ScanStore {
     pub fn open(path: &Path) -> Result<Self> {
@@ -175,7 +176,7 @@ impl ScanStore {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 ))
             })?;
             for row in rows {
@@ -223,7 +224,7 @@ impl ScanStore {
             }
         }
 
-        let mut not_rechecked = 0;
+        let mut not_rechecked = Vec::new();
         // Prior open findings absent now: resolved if their check completed,
         // else still open, and reported so.
         for (path, (check_type, detail)) in &prior_open {
@@ -231,15 +232,12 @@ impl ScanStore {
                 continue;
             }
             if !check_type.is_some_and(|c| completed.contains(&c)) {
-                not_rechecked += 1;
-                if not_rechecked > MAX_NOT_RECHECKED {
-                    continue;
-                }
-                report.still_outstanding.push(ReconciledFinding {
+                let finding = ReconciledFinding {
                     path: path.clone(),
                     status: DiffStatus::StillOutstanding,
-                    detail: format!("{detail} {NOT_RECHECKED}"),
-                });
+                    detail: format!("{detail} {NOT_RECHECKED}").trim_start().to_string(),
+                };
+                not_rechecked.push((*check_type == Some(CheckType::FileDrift), finding));
             } else {
                 tx.execute(
                     "UPDATE findings SET resolved_at_scan_id = ?1 \
@@ -254,14 +252,26 @@ impl ScanStore {
             }
         }
 
-        if not_rechecked > MAX_NOT_RECHECKED {
+        // Changed files can be many, so they are the ones left out.
+        not_rechecked.sort_by_key(|(is_file, _)| *is_file);
+        let mut bytes = 0;
+        let listed = not_rechecked
+            .iter()
+            .take(MAX_NOT_RECHECKED)
+            .take_while(|(_, finding)| {
+                bytes += json_len(finding);
+                bytes <= MAX_NOT_RECHECKED_BYTES
+            })
+            .count();
+        let left_out = not_rechecked.split_off(listed).len();
+        report
+            .still_outstanding
+            .extend(not_rechecked.into_iter().map(|(_, finding)| finding));
+        if left_out > 0 {
             report.still_outstanding.push(ReconciledFinding {
                 path: "(not listed)".to_string(),
                 status: DiffStatus::StillOutstanding,
-                detail: format!(
-                    "{} more open findings {NOT_RECHECKED}",
-                    not_rechecked - MAX_NOT_RECHECKED
-                ),
+                detail: format!("{left_out} more open findings {NOT_RECHECKED}"),
             });
         }
 
@@ -306,6 +316,14 @@ fn write_snapshot(conn: &Connection, kind: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Bytes a finding takes in the JSON report.
+fn json_len(finding: &ReconciledFinding) -> usize {
+    [&finding.path, &finding.detail]
+        .iter()
+        .map(|text| serde_json::to_string(text).map_or(0, |json| json.len()))
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +363,57 @@ mod tests {
             many.len(),
             "none was dropped from the store"
         );
+    }
+
+    #[test]
+    fn file_findings_not_rechecked_never_push_out_the_others() {
+        let store = ScanStore::open_in_memory().unwrap();
+        let scan = store.start_scan("dep1", TIER_PRIVILEGED).unwrap();
+        let mut many: Vec<_> = (0..MAX_NOT_RECHECKED + 1)
+            .map(|i| typed(CheckType::FileDrift, &format!("/usr/bin/{i:05}")))
+            .collect();
+        many.push(typed(CheckType::RootkitSignature, "rootkit:chkrootkit:lkm"));
+        store.reconcile(scan, &many, &ALL).unwrap();
+        let scan = store.start_scan("dep1", TIER_PRIVILEGED).unwrap();
+        let open = store.reconcile(scan, &[], &[]).unwrap().still_outstanding;
+        assert_eq!(open[0].path, "rootkit:chkrootkit:lkm");
+    }
+
+    /// Backslashes double in the JSON the broker measures.
+    #[test]
+    fn findings_not_rechecked_are_limited_by_size_too() {
+        let store = ScanStore::open_in_memory().unwrap();
+        let scan = store.start_scan("dep1", TIER_PRIVILEGED).unwrap();
+        let long = "\\".repeat(4000);
+        let many: Vec<_> = (0..MAX_NOT_RECHECKED)
+            .map(|i| typed(CheckType::FileDrift, &format!("/usr/{long}/{i:05}")))
+            .collect();
+        store.reconcile(scan, &many, &ALL).unwrap();
+        let scan = store.start_scan("dep1", TIER_PRIVILEGED).unwrap();
+        let open = store.reconcile(scan, &[], &[]).unwrap().still_outstanding;
+        let size: usize = open.iter().map(json_len).sum();
+        assert!(size < 1100 * 1024, "{size}");
+        let left = many.len() + 1 - open.len();
+        assert!(open
+            .last()
+            .unwrap()
+            .detail
+            .starts_with(&format!("{left} more")));
+    }
+
+    #[test]
+    fn an_open_finding_without_a_detail_does_not_stop_a_scan() {
+        let store = ScanStore::open_in_memory().unwrap();
+        let scan = store.start_scan("dep1", TIER_PRIVILEGED).unwrap();
+        store.reconcile(scan, &[anomaly("module:a")], &ALL).unwrap();
+        store
+            .lock()
+            .unwrap()
+            .execute("UPDATE findings SET detail = NULL", [])
+            .unwrap();
+        let scan = store.start_scan("dep1", TIER_PRIVILEGED).unwrap();
+        let open = store.reconcile(scan, &[], &[]).unwrap().still_outstanding;
+        assert_eq!(open[0].detail, NOT_RECHECKED);
     }
 
     #[test]
