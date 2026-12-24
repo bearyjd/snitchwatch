@@ -15,6 +15,7 @@
 //! reject) start ticked.
 
 use super::preview::PreviousRule;
+use crate::rule_policy::narrows;
 use crate::translator::verdict::strip_display_hazards;
 use snitchwatch_proto::protocol::{Operator, Rule};
 
@@ -93,7 +94,17 @@ fn is_launcher(path: &str) -> bool {
         || name.starts_with("ld.so")
 }
 
-/// An allow tied to a launcher's path with no destination condition.
+/// Whether a leaf names a launcher's program file, read as the daemon compares
+/// it: without regard to case unless `sensitive`.
+fn names_launcher(leaf: &Operator) -> bool {
+    leaf.operand == "process.path"
+        && leaf.r#type == "simple"
+        && (is_launcher(&leaf.data)
+            || !leaf.sensitive && is_launcher(&leaf.data.to_ascii_lowercase()))
+}
+
+/// An allow tied to a launcher's path with no destination condition that
+/// limits anything (`0.0.0.0/0` or `.+` doesn't).
 fn launcher_anywhere(rule: &Rule) -> bool {
     let Some(op) = &rule.operator else {
         return false;
@@ -103,13 +114,11 @@ fn launcher_anywhere(rule: &Rule) -> bool {
     } else {
         vec![op]
     };
-    let launcher = leaves
-        .iter()
-        .any(|l| l.operand == "process.path" && l.r#type == "simple" && is_launcher(&l.data));
+    let launcher = leaves.iter().any(|l| names_launcher(l));
     // A port alone is every host on that port: still anywhere.
-    let destination = leaves
-        .iter()
-        .any(|l| matches!(l.operand.as_str(), "dest.host" | "dest.ip" | "dest.network"));
+    let destination = leaves.iter().any(|l| {
+        matches!(l.operand.as_str(), "dest.host" | "dest.ip" | "dest.network") && narrows(l)
+    });
     launcher && !destination
 }
 

@@ -53,6 +53,10 @@ fn with(rule: &Rule, change: impl FnOnce(&mut Value)) -> Value {
 
 fn assert_cautioned(item: &ImportItem, needle: &str) {
     assert_eq!(item.kind, ImportKind::Replace, "{item:?}");
+    assert_unticked(item, needle);
+}
+
+fn assert_unticked(item: &ImportItem, needle: &str) {
     assert!(!item.ticked, "should start unticked: {item:?}");
     assert!(
         item.cautions.iter().any(|c| c.contains(needle)),
@@ -364,6 +368,48 @@ fn an_allow_for_a_launcher_with_no_destination_starts_unticked() {
         !preview_one(None, port_only).ticked,
         "a port alone isn't a destination"
     );
+}
+
+/// A destination condition that matches everything is no destination.
+#[test]
+fn an_allow_for_a_launcher_with_a_match_all_destination_starts_unticked() {
+    let import = |program: serde_json::Value, destination: serde_json::Value| {
+        json!({ "name": "100-x", "enabled": true, "action": "allow", "duration": "always",
+                "operator": { "type": "list", "operands": [program, destination] } })
+    };
+    let python = json!({ "type": "simple", "operand": "process.path",
+                         "data": "/usr/bin/python3", "sensitive": true });
+    let leaf = |kind: &str, operand: &str, data: &str| json!({ "type": kind, "operand": operand, "data": data });
+    for everywhere in [
+        leaf("network", "dest.network", "0.0.0.0/0"),
+        leaf("network", "dest.network", "::/0"),
+        leaf("regexp", "dest.host", ".+"),
+        leaf("regexp", "dest.ip", ".+"),
+    ] {
+        assert_unticked(
+            &preview_one(None, import(python.clone(), everywhere)),
+            "runs other programs",
+        );
+    }
+    for narrow in [
+        leaf("network", "dest.network", "10.0.0.0/8"),
+        leaf("regexp", "dest.host", r"^(.*\.)?pypi\.org$"),
+    ] {
+        let item = preview_one(None, import(python.clone(), narrow));
+        assert!(item.ticked, "{item:?}");
+    }
+}
+
+/// The daemon ignores case in a condition that isn't `sensitive`.
+#[test]
+fn a_launcher_name_is_read_as_the_daemon_compares_it() {
+    let program = |sensitive: bool| {
+        json!({ "name": "100-x", "enabled": true, "action": "allow", "duration": "always",
+                "operator": { "type": "simple", "operand": "process.path",
+                              "data": "/usr/bin/PYTHON3", "sensitive": sensitive } })
+    };
+    assert_unticked(&preview_one(None, program(false)), "runs other programs");
+    assert!(preview_one(None, program(true)).ticked);
 }
 
 // --- Shared with the rule editor (P2.1) -----------------------------------

@@ -53,6 +53,7 @@ mod regexp;
 
 pub use context::{PolicyContext, DEST_NETWORK_ONLY_SINCE, SOURCE_NETWORK_REFUSED};
 
+pub(crate) use narrowing::narrows;
 pub use narrowing::binds_to_programs;
 
 pub use profile::{
