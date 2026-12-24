@@ -8,7 +8,7 @@ use std::process::Command;
 
 use super::control::{ControlGate, Limits};
 use super::control_scoped::ScopedStep;
-use super::control_support::{consent, count, event};
+use super::control_support::{consent, count, event, wait_written};
 use super::control_wire::now_ms;
 use super::test_support::{state_dir, tempdir};
 use super::{enable, locate, settings, Mode};
@@ -41,10 +41,7 @@ fn reduce_child() {
     events.push(event("/usr/bin/curl", "new0.example", now - 1_000));
     events.push(event("/usr/bin/curl", "new1.example", now - 900));
     capture.observe(&events.iter().collect::<Vec<_>>());
-    let location = locate(Mode::User, Some(Path::new(&state))).unwrap();
-    while count(&location, "SELECT COUNT(*) FROM events") < 402 {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_written(&capture, 402);
     let connection = gate.open_preview_session();
     let session = connection.handle();
     let token = session.preview_retention(7).unwrap().token;
@@ -56,8 +53,6 @@ fn reduce_child() {
     };
     let _ = session.reduce_retention_observed(token, &kill);
 }
-
-use std::time::Duration;
 
 #[test]
 fn a_kill_between_chunks_leaves_whole_chunks_and_the_new_retention() {
@@ -142,10 +137,7 @@ fn range_child() {
     events.push(event("/usr/bin/curl", "new0.example", 5_000_000));
     events.push(event("/usr/bin/curl", "new1.example", 5_000_001));
     capture.observe(&events.iter().collect::<Vec<_>>());
-    let location = locate(Mode::User, Some(Path::new(&state))).unwrap();
-    while count(&location, "SELECT COUNT(*) FROM events") < 72 {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_written(&capture, 72);
     let connection = gate.open_preview_session();
     let session = connection.handle();
     let token = session.preview_range(0, 2_000_000).unwrap().token;
