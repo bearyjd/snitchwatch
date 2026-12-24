@@ -20,7 +20,7 @@
 //! - it uses syntax Go doesn't share: a repetition count over 1000 (nested
 //!   counts multiply) or written with a space or a leading zero (literal text
 //!   in Go), a group name beyond letters, digits and `_`, a repetition of a
-//!   repetition (`a{2}{3}`), class set operations (`&&`, `--`, `~~`), a class starting `[--` or `[]-` (a range
+//!   repetition (`a{2}{3}`), class set operations (`&&`, `--`, `~~`), a longer class starting `[--` or `[]-` (a range
 //!   in Go), nested classes, flags other than
 //!   `i`, `m`, `s` and `U`, the `\<`/`\>`/`\b{…}` assertions, `\u`/`\U`
 //!   escapes, or `\p{name=value}` properties;

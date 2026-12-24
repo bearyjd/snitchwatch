@@ -395,6 +395,12 @@ fn an_allow_for_a_launcher_with_a_match_all_destination_starts_unticked() {
         // A whole top-level domain, or a letter most names have.
         leaf("regexp", "dest.host", r"\.com$"),
         leaf("regexp", "dest.host", r"\.(net|org|io)$"),
+        leaf("regexp", "dest.host", r"\.edu$"),
+        leaf("regexp", "dest.host", r"^.+\.(de|ru)$"),
+        leaf("regexp", "dest.host", r"\.co\.uk$"),
+        leaf("regexp", "dest.host", r"^www\."),
+        leaf("regexp", "dest.host", "u"),
+        leaf("regexp", "dest.ip", "^[5-9]"),
         leaf("regexp", "dest.host", "^[b-y]"),
         leaf("regexp", "dest.host", "o"),
         leaf("regexp", "dest.ip", "^[3-9]"),

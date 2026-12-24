@@ -137,13 +137,25 @@ const UNRELATED_HOSTS: &[&str] = &[
     "kq7-canary.net",
     "h2-canary.org",
     "tw-canary.io",
+    "www.bjqux-canary.com",
+    "canary-host.co.uk",
 ];
 const UNRELATED_IPS: &[&str] = &[
     "203.0.113.7",
     "198.51.100.249",
-    "45.67.89.123",
+    "98.76.54.32",
     "2001:db8:5:6::7",
 ];
+
+/// Whether a host pattern matches an unrelated name under an ending it spells
+/// out itself, as `\.edu$` and `\.(de|ru)$` do.
+fn covers_an_ending(data: &str, pattern: &regex::Regex) -> bool {
+    data.replace("\\.", ".")
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+        .map(|word| word.trim_matches('.'))
+        .filter(|word| !word.is_empty() && !word.contains('.'))
+        .any(|word| pattern.is_match(&format!("mid-canary-host.{}", word.to_ascii_lowercase())))
+}
 
 /// Whether a destination leaf names particular destinations. Stricter than
 /// [`narrows`], for a caution only: nearly everything, one address family
@@ -157,9 +169,10 @@ pub(crate) fn names_destinations(leaf: &Operator) -> bool {
     };
     match leaf.r#type.as_str() {
         "network" => narrows(leaf) && !is_wide(&leaf.data),
-        "regexp" => {
-            compiled(leaf).is_some_and(|p| !unrelated.iter().any(|subject| p.is_match(subject)))
-        }
+        "regexp" => compiled(leaf).is_some_and(|p| {
+            !unrelated.iter().any(|subject| p.is_match(subject))
+                && !(leaf.operand == "dest.host" && covers_an_ending(&leaf.data, &p))
+        }),
         _ => !leaf.data.is_empty(),
     }
 }
@@ -199,6 +212,26 @@ pub fn binds_to_programs(op: &Operator) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_for_one_site_names_its_destination() {
+        for pattern in [
+            r"^(.*\.)?github\.com$",
+            r"\.pypi\.org$",
+            r"^(api|www)\.example\.edu$",
+            r"\.(github|gitlab)\.com$",
+            r"\.bbc\.co\.uk$",
+            r"^mirror[0-9]+\.example\.de$",
+        ] {
+            let leaf = Operator {
+                r#type: "regexp".into(),
+                operand: "dest.host".into(),
+                data: pattern.into(),
+                ..Default::default()
+            };
+            assert!(names_destinations(&leaf), "{pattern}");
+        }
+    }
 
     fn leaf(r#type: &str, operand: &str, data: &str) -> Operator {
         Operator {
