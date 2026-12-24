@@ -326,7 +326,7 @@ fn no_statement_of_a_worst_case_read_makes_the_capture_writer_give_up() {
     fx.limits.query_deadline = Duration::from_millis(600);
     let scope = worst_filter();
     let (stop, commits) = (AtomicBool::new(false), AtomicU32::new(0));
-    let refused = std::thread::scope(|s| {
+    let (pages, refused) = std::thread::scope(|s| {
         let writer = s.spawn(|| contending_writer(&fx.db, &stop, &commits));
         let mut cursor = None;
         let mut pages = 0;
@@ -338,13 +338,15 @@ fn no_statement_of_a_worst_case_read_makes_the_capture_writer_give_up() {
                 cursor = page.next_cursor;
             }
         }
-        assert!(
-            pages > 0,
-            "no read got through the writer: nothing was held"
-        );
+        // Assert only after the scope: a panic in here, before `stop`, would
+        // wait forever for the writer.
         stop.store(true, SeqCst);
-        writer.join().unwrap()
+        (pages, writer.join().unwrap())
     });
+    assert!(
+        pages > 0,
+        "no read got through the writer: nothing was held"
+    );
     assert!(commits.load(SeqCst) > 0, "the writer never committed");
     assert_eq!(
         refused,
