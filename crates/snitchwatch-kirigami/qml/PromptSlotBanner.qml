@@ -16,6 +16,9 @@
 // "Review" opens the Connections page, whose auto-select picks the row.
 // "Decide later" (Part C) shows only while the holder's bridge session takes
 // it, under the same arming.
+//
+// The three answers are AnswerButtons: a press or key answers only the holder
+// it began on.
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
@@ -83,6 +86,20 @@ ColumnLayout {
         onExplained: text => banner.explained(text)
     }
 
+    // Disabled (answered, next holder, free slot) cancels a press and drops the
+    // focus. GuardedButton ignores a Space auto-repeat; Qt's other click keys
+    // (Return under some themes) must not repeat onto a later holder either.
+    component AnswerButton: GuardedButton {
+        enabled: banner.actionable
+        onEnabledChanged: if (!enabled) focus = false
+        function dropRepeat(event) {
+            if (event.isAutoRepeat && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select].includes(event.key))
+                event.accepted = true;
+        }
+        Keys.onPressed: event => dropRepeat(event)
+        Keys.onReleased: event => dropRepeat(event)
+    }
+
     function answer(choice) {
         if (!banner.actionable) {
             return;
@@ -110,12 +127,22 @@ ColumnLayout {
                 text: "Allow once"
                 icon.name: "dialog-ok-apply"
                 enabled: banner.actionable
+                displayComponent: AnswerButton {
+                    text: "Allow once"
+                    icon.name: "dialog-ok-apply"
+                    onClicked: banner.answer("allow")
+                }
                 onTriggered: banner.answer("allow")
             },
             Kirigami.Action {
                 text: "Deny"
                 icon.name: "edit-delete-remove"
                 enabled: banner.actionable
+                displayComponent: AnswerButton {
+                    text: "Deny"
+                    icon.name: "edit-delete-remove"
+                    onClicked: banner.answer("deny")
+                }
                 onTriggered: banner.answer("deny")
             },
             Kirigami.Action {
@@ -123,6 +150,11 @@ ColumnLayout {
                 icon.name: "chronometer-pause"
                 visible: banner.decideLaterOffered
                 enabled: banner.actionable
+                displayComponent: AnswerButton {
+                    text: "Decide later"
+                    icon.name: "chronometer-pause"
+                    onClicked: banner.putOff()
+                }
                 onTriggered: banner.putOff()
             },
             Kirigami.Action {
