@@ -78,6 +78,9 @@ Controls.ApplicationWindow {
     }
     function button(text) { return probe.find(sheet, it => it.text === text && it.clicked !== undefined); }
     function box(name) { return probe.find(make, it => it.objectName === name); }
+    function menus() {
+        return [sheet.scopeSelector, sheet.durationSelector, probe.box("makeRuleScope"), probe.box("makeRuleDuration")];
+    }
     function answerable() { return ["Allow", "Deny", "Decide later"].map(t => probe.button(t).enabled).join(); }
     function choices() { return sheet.scopeSelector.currentValue + "/" + sheet.durationSelector.currentValue; }
 
@@ -105,13 +108,21 @@ Controls.ApplicationWindow {
                     probe.check(probe.answerable() === "true,true,true", "a refresh made it unanswerable");
                     probe.button("Allow").clicked();
                     probe.check(probe.submitted.length === 1, "not sent: " + JSON.stringify(probe.submitted));
-                    // The next prompt takes its place.
+                    // The next prompt takes its place while a menu is open:
+                    // its highlighted entry must not become the new choice.
+                    probe.menus().forEach(box => box.popup.open());
+                    probe.check(probe.menus().every(box => box.popup.visible), "a menu did not open");
                     sheet.rowId = "1:b";
+                    make.rowId = "1:w";
+                    probe.check(!sheet.scopeSelector.enabled && !sheet.durationSelector.enabled,
+                                "the next prompt's menus take keys at once");
                     probe.check(probe.choices() === fresh, "carried over: " + probe.choices());
                     probe.check(probe.answerable() === "false,false,false", "the next prompt is answerable at once");
                     done = false;
                 } else if (probe.step === 2) {
                     probe.check(probe.answerable() === "true,true,true", "the next prompt is never answerable");
+                    probe.check(probe.menus().every(box => !box.popup.visible), "a menu stayed open");
+                    probe.check(sheet.scopeSelector.enabled && sheet.durationSelector.enabled, "menus never usable");
                     // By way of a program no rule can name (one duration).
                     sheet.durationSelector.currentIndex = other;
                     sheet.rowId = "1:c";

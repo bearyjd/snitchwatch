@@ -50,12 +50,15 @@ ColumnLayout {
     property bool decideLater: false
     // One sheet serves every prompt in turn, and the next can take this one's
     // place on its own. So a new row starts from the default choices, and its
-    // buttons do nothing for `armDelayMs`: the second click of a double-click
+    // menus and buttons do nothing for `armDelayMs`: the second click of a double-click
     // must not answer a prompt nobody has read. A refresh of the same row
     // changes neither.
     property int armDelayMs: 750
     property bool armed: false
     onRowIdChanged: {
+        // An open menu would apply its highlighted entry to the new row.
+        scopeBox.popup.close();
+        durationBox.popup.close();
         scopeBox.currentIndex = 0;
         // The binding again, which a choice by hand replaced.
         durationBox.currentIndex = Qt.binding(() => sheet.defaultDurationIndex);
@@ -154,6 +157,7 @@ ColumnLayout {
         RoundedComboBox {
             id: scopeBox
             objectName: "scopeSelector"
+            enabled: sheet.armed
             Layout.fillWidth: true
             Accessible.name: "Scope: " + displayText
             textRole: "label"
@@ -197,6 +201,7 @@ ColumnLayout {
             // inline buttons).
             model: sheet.remembers ? Durations.all : [Durations.all[0]]
             currentIndex: sheet.defaultDurationIndex
+            enabled: sheet.armed
         }
     }
 

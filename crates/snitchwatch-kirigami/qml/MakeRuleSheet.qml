@@ -47,6 +47,8 @@ ColumnLayout {
     // Another connection: the form closes and forgets what was chosen in it.
     onRowIdChanged: {
         form.visible = false;
+        scopeBox.popup.close();
+        durationBox.popup.close();
         scopeBox.currentIndex = 0;
         durationBox.currentIndex = Qt.binding(() => sheet.defaultDurationIndex);
     }
