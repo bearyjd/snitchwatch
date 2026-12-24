@@ -303,7 +303,7 @@ Controls.ApplicationWindow {
                     probeWindow.check(banner.actionable, "banner not actionable: shown "
                                       + banner.shown + " armed " + banner.armed + " pending "
                                       + connModel.isPendingRow("1:wait2") + " answered "
-                                      + banner.answeredRowId);
+                                      + Object.keys(banner.answeredRows).join());
                     banner.putOff();
                     banner.putOff();
                     probeWindow.check(JSON.stringify(feedStub.later) === '["1:wait","1:wait2"]',

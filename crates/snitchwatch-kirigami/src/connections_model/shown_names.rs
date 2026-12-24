@@ -43,15 +43,28 @@ pub(super) fn program_keep(shown: &str, is_path: bool) -> usize {
     atoms(name).len()
 }
 
-/// How many of the first [`atoms`] of a path are its first folder, slashes
-/// included: none where it has no folder. `/tmp/...` must not pass for
-/// `/var/...` once cut.
+/// How many of the first [`atoms`] of a path are the folders a cut one must
+/// keep, slashes included, so that a place anyone can write to doesn't pass for
+/// a system or home folder: the first one, or two under `/var`, which holds
+/// `/var/tmp/` beside `/var/lib/` and `/var/home/`. None for a path ending in a
+/// slash, which has no file name to keep apart from them.
 pub(super) fn program_head(shown: &str, is_path: bool) -> usize {
-    let start = shown.len() - shown.trim_start_matches('/').len();
-    match shown[start..].find('/') {
-        Some(at) if is_path => atoms(&shown[..=start + at]).len(),
-        _ => 0,
+    if !is_path || shown.ends_with('/') {
+        return 0;
     }
+    let under_var = shown.trim_start_matches('/').starts_with("var/");
+    let wanted = if under_var { 2 } else { 1 };
+    let (mut end, mut start, mut folders) = (0, 0, 0);
+    for (at, _) in shown.match_indices('/') {
+        if at > start && folders < wanted {
+            end = at + 1;
+            folders += 1;
+        } else if folders > 0 && at == end {
+            end = at + 1;
+        }
+        start = at + 1;
+    }
+    atoms(&shown[..end]).len()
 }
 
 /// How many of the last [`atoms`] of `shown:port` say who the host is: its
@@ -129,12 +142,23 @@ mod tests {
     }
 
     #[test]
-    fn a_path_keeps_its_first_folder() {
+    fn a_path_keeps_the_folders_that_say_who_can_write_it() {
         for (path, head) in [
+            // Under /var, system, home and anyone's folders sit side by side.
+            ("/var/lib/flatpak/app/x/steam", "/var/lib/"),
+            ("/var/tmp/.x/flatpak/app/x/steam", "/var/tmp/"),
+            ("/var/home/u/.local/bin/x", "/var/home/"),
+            ("//var//tmp//x", "//var//tmp//"),
+            ("/var/lib", "/var/"),
+            // Elsewhere the first folder says it.
             ("/tmp/.x/var/lib/steam", "/tmp/"),
-            ("/var/lib/steam", "/var/"),
-            ("//tmp/x", "//tmp/"),
-            ("/usr/lib/x/", "/usr/"),
+            ("/usr/local/bin/x", "/usr/"),
+            ("/run/user/1000/x", "/run/"),
+            ("/variable/x/y", "/variable/"),
+            ("//tmp//x/y/z", "//tmp//"),
+            // No file name to keep apart: shown whole, or the answers off.
+            ("/var/lib/x/", ""),
+            ("/tmp/", ""),
             ("/app", ""),
             ("app", ""),
             ("/", ""),
@@ -143,7 +167,7 @@ mod tests {
             assert_eq!(program_head(path, true), atoms(head).len(), "{path}");
         }
         assert_eq!(program_head("kworker/0:1", false), 0);
-        assert_eq!(program_head(&escape_hidden("/a\u{202e}/b"), true), 4);
+        assert_eq!(program_head(&escape_hidden("/a\u{202e}/b/c"), true), 4);
     }
 
     #[test]

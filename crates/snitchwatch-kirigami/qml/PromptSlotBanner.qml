@@ -10,12 +10,12 @@
 // Its program and destination (host and port, from the model row) come first,
 // in an area whose height depends on the room and the font, never on who
 // holds, so no answer moves. They wrap there; too long, a host loses its start
-// and a program's path its middle, keeping its first folder, cut between whole
+// and a program's path its middle, keeping its first folder (two under /var), cut between whole
 // characters and escapes, marked "…", and another line says so. Both are drawn
 // left to right. The heading shows where they leave it room. Then the answers,
 // then the waiting text, which scrolls in what is left.
 //
-// No answer works unless the program's first folder and file name and the
+// No answer works unless those folders, the program's file name and the
 // host's registrable domain with the port (all of an address) are on screen,
 // inside the window, and a cut name has its line; otherwise a line stands for
 // both and points to Review. When the answers move or change size,
@@ -70,8 +70,10 @@ ColumnLayout {
     signal explained(string text)
     signal reviewRequested(string rowId)
 
-    // The holder this banner answered; another holder can be answered again.
-    property string answeredRowId: ""
+    // Rows answered here or in the sheet Review opens that the model still
+    // holds as waiting: none is answered twice. A row that stops waiting is
+    // taken out, and is answerable if it waits again.
+    property var answeredRows: ({})
     // How long a holder must be shown before it can be answered. Restarted
     // whenever the holder changes or the banner reappears.
     property int armDelayMs: 750
@@ -82,8 +84,9 @@ ColumnLayout {
         && !(banner.bridgeFeed !== null && banner.bridgeFeed.ok === false)
     // Reading `pendingCount` re-evaluates this as rows come and go.
     readonly property bool actionable: banner.shown && banner.armed && banner.identityShown
-        && banner.answersShown && banner.answeredRowId !== banner.rowId
-        && banner.model !== null && banner.model.pendingCount >= 0
+        && banner.answersShown && banner.answeredRows[banner.rowId] !== true
+        // An update can end one row's wait and begin another's: same count.
+        && banner.rowChanges >= 0 && banner.model !== null && banner.model.pendingCount >= 0
         && banner.model.isPendingRow(banner.rowId)
     // Exposed for the headless probe (tests/prompt_slot_banner_qml.rs).
     property alias label: holderLabel
@@ -128,9 +131,18 @@ ColumnLayout {
     // What the area draws, and whether an answer may rest on it. Set by
     // `relayout`, not bound: measuring writes to `ruler`.
     property var names: ({ program: [], destination: [], programWidth: 0, note: "", side: false, ok: false })
+    // What `names` was laid out from: a long path takes tens of milliseconds,
+    // and every model update comes here.
+    property string laidOut: ""
     function relayout() {
-        banner.names = banner.layOut(identityBlock.width - Kirigami.Units.smallSpacing * 2,
-                                     banner.identityLines);
+        const id = banner.identity, lines = banner.identityLines;
+        const width = identityBlock.width - Kirigami.Units.smallSpacing * 2;
+        const key = JSON.stringify([id.shownProgramAtoms, id.shownDestinationAtoms, id.shownProgramHead,
+                                    id.shownProgramKeep, id.shownDestinationKeep, width, lines]);
+        if (key === banner.laidOut)
+            return;
+        banner.laidOut = key;
+        banner.names = banner.layOut(width, lines);
     }
     onIdentityChanged: banner.relayout()
     onIdentityLinesChanged: banner.relayout()
@@ -271,6 +283,29 @@ ColumnLayout {
         }
     }
 
+    // After an answer in the sheet: nothing under it takes the second click of
+    // a double-click.
+    function coverWindow() {
+        sheetShieldTimer.restart();
+    }
+    Item {
+        parent: banner.Window.contentItem
+        anchors.fill: parent
+        z: 999
+        visible: sheetShieldTimer.running
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            hoverEnabled: true
+            onWheel: wheel => wheel.accepted = true
+        }
+    }
+    Timer {
+        id: sheetShieldTimer
+        interval: Qt.styleHints.mouseDoubleClickInterval
+    }
+
     // Under the pointer where an answered banner was, over the page; it looks
     // like nothing and takes no keys.
     Item {
@@ -395,10 +430,54 @@ ColumnLayout {
         function onLiveUpdateApplied() { banner.rowChanges += 1; }
     }
 
-    function answer(choice) {
+    // The latch the sheet Review opens shares.
+    function latch(rowId, answered) {
+        const rows = Object.assign({}, banner.answeredRows);
+        if (answered) {
+            rows[rowId] = true;
+        } else {
+            delete rows[rowId];
+            delete verdicts.submittedIds[rowId];
+        }
+        banner.answeredRows = rows;
+    }
+    function forgetDecided() {
+        for (const id of Object.keys(banner.answeredRows))
+            if (!banner.model.isPendingRow(id))
+                banner.latch(id, false);
+    }
+    // Whether the banner shows or not.
+    Connections {
+        target: banner.model
+        enabled: Object.keys(banner.answeredRows).length > 0
+        ignoreUnknownSignals: true
+        function onDataChanged() { banner.forgetDecided(); }
+        function onModelReset() { banner.forgetDecided(); }
+        function onRowsInserted() { banner.forgetDecided(); }
+        function onPendingCountChanged() { banner.forgetDecided(); }
+        function onLiveUpdateApplied() { banner.forgetDecided(); }
+    }
+
+    // Sends `how` for the holder, if it still waits.
+    function send(how) {
         if (!banner.actionable) {
             return;
         }
+        const id = banner.rowId, before = banner.answeredAt;
+        if (!banner.model.isPendingRow(id)) {
+            banner.rowChanges += 1;
+            return;
+        }
+        // Set first: the banner can hide during the call.
+        banner.latch(id, true);
+        banner.answeredAt = Date.now();
+        if (!how(id)) {
+            banner.latch(id, false);
+            banner.answeredAt = before;
+        }
+    }
+
+    function answer(choice) {
         // The bridge's capability changes with no signal: send only what the
         // button says.
         if (choice === "allow" ? verdicts.allowLabel(banner.rowId) !== banner.allowText
@@ -406,27 +485,11 @@ ColumnLayout {
             banner.rowChanges += 1;
             return;
         }
-        // Set first: the banner can hide during the call.
-        const answered = banner.answeredRowId, before = banner.answeredAt;
-        banner.answeredRowId = banner.rowId;
-        banner.answeredAt = Date.now();
-        if (!verdicts.submit(banner.rowId, choice)) {
-            banner.answeredRowId = answered;
-            banner.answeredAt = before;
-        }
+        banner.send(id => verdicts.submit(id, choice));
     }
 
     function putOff() {
-        if (!banner.actionable) {
-            return;
-        }
-        const answered = banner.answeredRowId, before = banner.answeredAt;
-        banner.answeredRowId = banner.rowId;
-        banner.answeredAt = Date.now();
-        if (!verdicts.decideLater(banner.rowId)) {
-            banner.answeredRowId = answered;
-            banner.answeredAt = before;
-        }
+        banner.send(id => verdicts.decideLater(id));
     }
 
     FontMetrics {
@@ -434,11 +497,6 @@ ColumnLayout {
         font.bold: true
     }
 
-    // The text as drawn: left to right whatever letters it holds, so none
-    // turns a name round.
-    function leftToRight(line) {
-        return "\u200e" + line.replace(/[\/.:]/g, "\u200e$&");
-    }
     // What measures it as the labels draw it: font metrics come out short for
     // some mixtures of scripts.
     Text {
@@ -446,11 +504,14 @@ ColumnLayout {
         visible: false
         textFormat: Text.PlainText
         font: metrics.font
-        onFontChanged: banner.relayout()
+        onFontChanged: {
+            banner.laidOut = "";
+            banner.relayout();
+        }
     }
     // The width `text` takes, with a pixel to spare.
     function wide(text) {
-        ruler.text = banner.leftToRight(text);
+        ruler.text = Theme.leftToRight(text);
         return ruler.contentWidth + 1;
     }
 
@@ -513,7 +574,7 @@ ColumnLayout {
         const nothing = { program: [], destination: [], programWidth: 0, note: "", side: false, ok: false };
         if (!whole || !destination || width <= 0 || max < 1)
             return nothing;
-        // A program is cut after its first folder, a host from the left.
+        // A program is cut after the folders it must keep, a host from the left.
         const first = whole.slice(0, id.shownProgramHead).join("");
         const program = whole.slice(id.shownProgramHead);
         const keep = Math.min(id.shownProgramKeep, program.length);
@@ -567,7 +628,7 @@ ColumnLayout {
         property string full: ""
         visible: part.lines.length > 0
         height: part.lines.length * banner.lineHeight
-        text: part.lines.map(banner.leftToRight).join("\n")
+        text: part.lines.map(Theme.leftToRight).join("\n")
         textFormat: Text.PlainText
         font: metrics.font
         lineHeightMode: Text.FixedHeight

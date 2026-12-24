@@ -448,7 +448,7 @@ QtObject {
         probe.main.visible = true;
         // Key events go to the window the TestCase is in.
         probe.tc.parent = probe.main.contentItem;
-        probe.banner = probe.find(probe.main.contentItem, it => it.answeredRowId !== undefined);
+        probe.banner = probe.find(probe.main.contentItem, it => it.answeredRows !== undefined);
         probe.banner.status = probe.statusStub;
         probe.banner.bridgeFeed = probe.feedStub;
         probe.banner.armDelayMs = 150;

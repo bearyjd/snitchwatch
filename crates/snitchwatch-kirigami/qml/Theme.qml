@@ -24,6 +24,12 @@ QtObject {
     // only under some platform themes): a guarded control drops their repeats.
     readonly property var clickKeys: [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select]
 
+    // A line as drawn where a name must not turn round: left to right whatever
+    // letters it holds.
+    function leftToRight(line) {
+        return "\u200e" + line.replace(/[\/.:]/g, "\u200e$&");
+    }
+
     // Type scale (multipliers of the platform default font size).
     readonly property real scaleSmall: 0.85
     readonly property real scaleBody: 1.0

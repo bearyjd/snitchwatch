@@ -21,7 +21,8 @@ fn review_shows_the_held_request_whatever_the_list_shows() {
     let main = include_str!("../qml/main.qml");
     assert!(
         main.contains("onReviewRequested: rowId => promptReviewSheet.show(rowId)")
-            && main.contains("PromptReviewSheet {"),
+            && main.contains("PromptReviewSheet {")
+            && main.contains("answers: promptSlotBanner;"),
         "main.qml doesn't open the sheet from the banner's Review"
     );
 
@@ -144,7 +145,7 @@ Controls.ApplicationWindow {
         const texts = [];
         const walk = item => {
             if (!item.visible) return;
-            if (item.text !== undefined && item.truncated !== true) texts.push(String(item.text));
+            if (item.text !== undefined && item.truncated !== true) texts.push(String(item.text).replace(/\u200e/g, ""));
             for (let i = 0; i < item.children.length; ++i) walk(item.children[i]);
         };
         walk(sheet.contentItem);

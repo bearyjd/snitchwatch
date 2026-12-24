@@ -55,6 +55,8 @@ ColumnLayout {
     // changes neither.
     property int armDelayMs: 750
     property bool armed: false
+    // Asked right before a send, where set: false withholds it.
+    property var stillWaiting: null
     onRowIdChanged: {
         // An open menu would apply its highlighted entry to the new row.
         scopeBox.popup.close();
@@ -62,6 +64,10 @@ ColumnLayout {
         scopeBox.currentIndex = 0;
         // The binding again, which a choice by hand replaced.
         durationBox.currentIndex = Qt.binding(() => sheet.defaultDurationIndex);
+        sheet.rearm();
+    }
+    // Disarmed for `armDelayMs` again.
+    function rearm() {
         // Or it returns to the same button once enabled, and one more Space
         // answers this prompt too.
         allowButton.focus = false;
@@ -80,6 +86,7 @@ ColumnLayout {
     // `submit()` also sends it to `BridgeFeed.submitVerdict`, whose Rust gate
     // sends a remembered verdict once-only without it.
     property bool bindableProcessPath: false
+    property alias request: requestText
     // Exposed for the headless probe (tests/verdict_not_remembered_qml.rs).
     property alias durationSelector: durationBox
     // Whether the row's bridge advertised app-bound rules
@@ -115,6 +122,8 @@ ColumnLayout {
 
     // Emitted after a verdict is submitted so the container can close/advance.
     signal decided()
+    // An answer for this row went to the bridge.
+    signal sent(string rowId)
     // Why an answer wasn't sent, for the container to show (fixed text).
     signal explained(string text)
 
@@ -143,12 +152,18 @@ ColumnLayout {
     // HTML-escaping wouldn't help — AutoText shows `&lt;` literally unless it
     // already judges the string to be markup). So they live in a PlainText
     // Label rather than in the message above (issue #51).
+    // Set to draw the request left to right; read out and copied unmarked.
+    property bool leftToRight: false
     SelectableText {
+        id: requestText
+        readonly property string sentence: sheet.process + " wants to connect to " + sheet.host
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         font.bold: true
         textFormat: Text.PlainText
-        text: sheet.process + " wants to connect to " + sheet.host
+        unmarked: sheet.leftToRight
+        text: sheet.leftToRight ? Theme.leftToRight(sentence) : sentence
+        Accessible.name: sentence
     }
 
     RowLayout {
@@ -378,9 +393,14 @@ ColumnLayout {
     }
 
     function putOff() {
+        if (sheet.stillWaiting !== null && !sheet.stillWaiting())
+            return;
+        const id = sheet.rowId;
         if (sheet.bridgeFeed !== null) {
-            if (sheet.bridgeFeed.decideLater(sheet.rowId) === false) {
+            if (sheet.bridgeFeed.decideLater(id) === false) {
                 sheet.explained("The connection to the background service was lost, so Decide later wasn't sent.");
+            } else {
+                sheet.sent(id);
             }
         } else {
             console.warn("PendingDecisionSheet: no bridgeFeed; Decide later dropped for", sheet.rowId);
@@ -389,6 +409,9 @@ ColumnLayout {
     }
 
     function submit(action) {
+        if (sheet.stillWaiting !== null && !sheet.stillWaiting())
+            return;
+        const id = sheet.rowId;
         // Issues #44 and #72: never ask to remember an answer the bridge can't
         // bind to this program, whatever the selector holds. `remembers`
         // reads the scope sent below.
@@ -396,11 +419,13 @@ ColumnLayout {
         if (sheet.bridgeFeed !== null) {
             // `bindableProcessPath`, not `remembers`: Rust gates on this flag
             // again, and must not depend on this sheet's own gate.
-            const queued = sheet.bridgeFeed.submitVerdict(sheet.rowId, action,
+            const queued = sheet.bridgeFeed.submitVerdict(id, action,
                                                           scopeBox.currentValue, duration,
                                                           sheet.bindableProcessPath);
             if (queued === false) {
                 sheet.explained("The connection to the background service was lost, so this answer wasn't sent.");
+            } else {
+                sheet.sent(id);
             }
         } else {
             // Unreachable in the running app; logged rather than dropped

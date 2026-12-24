@@ -220,8 +220,10 @@ Controls.ApplicationWindow {
         }
         return cut ? first + "…" + shown : shown;
     }
+    // What a cut program must begin with: its first folder, two under /var,
+    // none for a path that ends in a slash.
     function folder(path) {
-        const first = path.match(/^\/*[^\/]+\//);
+        const first = path.endsWith("/") ? null : path.match(/^\/*(var\/+[^\/]+\/+|[^\/]+\/+)/);
         return first ? first[0] : "";
     }
     // Every character of each line is drawn after the one before it.
@@ -368,6 +370,11 @@ Controls.ApplicationWindow {
             c.host = "a".repeat(63) + "." + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(45) + ".example.com";
             return c;
         },
+        // The same under /var, where one folder of two is anyone's.
+        "a planted copy under /var": t => probe.by((t === "trusted" ? "/var/lib" : "/var/tmp/.x")
+            + "/flatpak/app/com.valvesoftware.Steam/x86_64/stable/" + "c".repeat(64) + "/files/bin/steam", "steam"),
+        "a planted home": t => probe.by((t === "trusted" ? "/var/home/u/" : "/var/tmp/u/") + "d".repeat(400)
+            + "/agent", "agent"),
         "a long directory": t => probe.by("/home/u/" + "d".repeat(400) + "/" + t + "-agent", t + "-agent"),
         "a long file name": t => probe.by("/usr/bin/" + t + "-" + "f".repeat(130), t + "-" + "f".repeat(130)),
         "a very long file name": t => probe.by("/usr/bin/" + t + "-" + "f".repeat(900), t + "-" + "f".repeat(900))
@@ -431,6 +438,19 @@ Controls.ApplicationWindow {
                          width, 640, "mixed scripts, " + width + " wide");
             probe.steps.push({ run: () => probe.check(probe.last && probe.last.enabled,
                 probe.pointSize + " pt, mixed scripts off at " + width + " wide") });
+        }
+        // Folders wider than a line can't be drawn: off, and said.
+        probe.holder(probe.by("/var/" + "w".repeat(150) + "/x/agent", "agent"), 500, 640, "folders wider than a line");
+        probe.steps.push({ run: () => probe.check(!probe.last.enabled
+            && probe.named("holderNote").text === "Too long: Review",
+            probe.pointSize + " pt, folders wider than a line: enabled " + probe.last.enabled
+            + ", note '" + probe.named("holderNote").text + "'") });
+        // A path with no file name is still drawn before it is answered.
+        for (const [path, file] of [["/tmp/", "tmp/"], ["/usr/lib/x/", "x/"], ["/", "/"]]) {
+            probe.holder(probe.by(path, file), 500, 640, "no file name, " + path);
+            probe.steps.push({ run: () => probe.check(probe.last.enabled && probe.named("holderProgram").visible,
+                probe.pointSize + " pt, " + path + ": enabled " + probe.last.enabled + ", program drawn "
+                + probe.named("holderProgram").visible) });
         }
         // With one line, two names that fit it whole answer.
         for (let extra = 0; extra < 16; ++extra) {
