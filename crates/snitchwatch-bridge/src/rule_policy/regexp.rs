@@ -18,8 +18,9 @@
 //!   Rust to two characters, so the pattern checked here would not be the one
 //!   the daemon runs;
 //! - it uses syntax Go doesn't share: a repetition count over 1000 (nested
-//!   counts multiply), a repetition of a repetition (`a{2}{3}`), class set
-//!   operations (`&&`, `--`, `~~`), a class starting `[--` or `[]-` (a range
+//!   counts multiply) or written with a space or a leading zero (literal text
+//!   in Go), a group name beyond letters, digits and `_`, a repetition of a
+//!   repetition (`a{2}{3}`), class set operations (`&&`, `--`, `~~`), a longer class starting `[--` or `[]-` (a range
 //!   in Go), nested classes, flags other than
 //!   `i`, `m`, `s` and `U`, the `\<`/`\>`/`\b{…}` assertions, `\u`/`\U`
 //!   escapes, or `\p{name=value}` properties;
@@ -81,7 +82,13 @@ pub(super) fn validate_regexp(data: &str, sensitive: bool) -> Result<(), String>
         Cow::Owned(go_lowercase(data))
     };
     let ast = parse(&effective)?;
-    ast::visit(&ast, DialectCheck).map_err(str::to_string)?;
+    ast::visit(
+        &ast,
+        DialectCheck {
+            pattern: &effective,
+        },
+    )
+    .map_err(str::to_string)?;
     if !repeats_fit(&ast, MAX_REPEAT) {
         return Err(REPEAT_TOO_LARGE.to_string());
     }
@@ -155,9 +162,11 @@ impl ast::Visitor for CaseFoldCheck {
 }
 
 /// Syntax Rust's `regex` accepts but Go's RE2 refuses or reads differently.
-struct DialectCheck;
+struct DialectCheck<'a> {
+    pattern: &'a str,
+}
 
-impl ast::Visitor for DialectCheck {
+impl ast::Visitor for DialectCheck<'_> {
     type Output = ();
     type Err = &'static str;
 
@@ -170,10 +179,25 @@ impl ast::Visitor for DialectCheck {
             Ast::Flags(set) => check_flags(&set.flags),
             Ast::Group(group) => match &group.kind {
                 GroupKind::NonCapturing(flags) => check_flags(flags),
+                GroupKind::CaptureName { name, .. }
+                    if !name
+                        .name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+                {
+                    Err("a regular expression's group names can only use a-z, 0-9 and _")
+                }
                 _ => Ok(()),
             },
             Ast::Repetition(repetition) if matches!(*repetition.ast, Ast::Repetition(_)) => {
                 Err("a regular expression can't repeat a repetition; put the first in (?:...)")
+            }
+            Ast::Repetition(repetition)
+                if !counts_as_go(
+                    &self.pattern[repetition.op.span.start.offset..repetition.op.span.end.offset],
+                ) =>
+            {
+                Err("a regular expression's counts can't have spaces or leading zeros")
             }
             Ast::Repetition(repetition) => match &repetition.op.kind {
                 RepetitionKind::Range(
@@ -252,8 +276,20 @@ fn repeats_fit(ast: &Ast, budget: u32) -> bool {
     }
 }
 
-/// A class starting `[--` or `[]-`: Go reads a range from that first
-/// character, Rust two single characters.
+/// Whether Go reads this repetition operator as one: a `{…}` with a space or
+/// a leading zero is literal text there.
+fn counts_as_go(operator: &str) -> bool {
+    let Some(counts) = operator.strip_prefix('{') else {
+        return true;
+    };
+    let counts = counts.trim_end_matches('?').trim_end_matches('}');
+    counts.split(',').all(|count| {
+        count.bytes().all(|b| b.is_ascii_digit()) && (count.len() < 2 || !count.starts_with('0'))
+    })
+}
+
+/// A class starting `[--` or `[]-` with more after it: Go reads a range from
+/// that first character, Rust two single characters.
 fn check_class_start(set: &ClassSet) -> Result<(), &'static str> {
     let written = |item: Option<&ClassSetItem>, any: &[char]| {
         matches!(item, Some(ClassSetItem::Literal(l))
@@ -261,7 +297,9 @@ fn check_class_start(set: &ClassSet) -> Result<(), &'static str> {
     };
     match set {
         ClassSet::Item(ClassSetItem::Union(union))
-            if written(union.items.first(), &['-', ']']) && written(union.items.get(1), &['-']) =>
+            if written(union.items.first(), &['-', ']'])
+                && written(union.items.get(1), &['-'])
+                && union.items.len() > 2 =>
         {
             Err("a regular expression can't start a class with [-- or []-; escape the -")
         }
@@ -358,9 +396,37 @@ mod tests {
             r"^[\--z]+$",
             r"^[a\-z]+$",
             "^[a-z-]+$",
+            "^a[--]b$",
+            "^a[]-]b$",
         ] {
             assert_eq!(sensitive(pattern), Ok(()), "{pattern}");
         }
+    }
+
+    /// Go reads `a{01}` and `a{ 2 }` as literal text, Rust as a count.
+    #[test]
+    fn counts_go_reads_as_text_are_refused() {
+        for pattern in [
+            "^a{01}$",
+            "^a{1,02}$",
+            "^a{ 2 }$",
+            "^a{2, 3}$",
+            "^(?:ab{00})$",
+            "^a{,3}$",
+        ] {
+            assert!(sensitive(pattern).is_err(), "{pattern}");
+        }
+        for pattern in ["^a{0}b$", "^a{0,1}b$", "^a{10}$", "^a{2,}?$"] {
+            assert_eq!(sensitive(pattern), Ok(()), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn group_names_go_refuses_are_refused() {
+        for pattern in ["^(?P<a.b>x)$", "^(?P<\u{e9}>x)$", "^(?P<a[0]>x)$"] {
+            assert!(sensitive(pattern).is_err(), "{pattern}");
+        }
+        assert_eq!(sensitive("^(?P<name_1>x)$"), Ok(()));
     }
 
     /// Go refuses a repetition of a repetition, and counts that multiply to
