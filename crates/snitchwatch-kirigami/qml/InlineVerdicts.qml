@@ -100,7 +100,9 @@ QtObject {
         return { rowId: rowId, choice: choice, scope: "this_host",
             duration: verdicts.model ? verdicts.model.inlineDurationFor(rowId, choice, appBound, Durations.defaultToken) : "this_time",
             bindableProcessPath: verdicts.rowBindableProcessPath(rowId), appBoundRules: appBound,
-            processPath: details.processPath || "", host: details.dstHost || "", ip: details.dstIp || "" };
+            processPath: details.processPath || "", host: details.dstHost || "", ip: details.dstIp || "",
+            // Drawn but not sent: what a click or menu pick is compared by.
+            port: details.dstPort || 0, protocol: details.protocol || "" };
     }
 
     function scopeFor(payload) {
@@ -184,14 +186,42 @@ QtObject {
             && verdicts.bridgeFeed.decideLaterFor(rowId) === true;
     }
 
+    // Whether it was queued.
     function decideLater(rowId) {
         if (verdicts.bridgeFeed === null) {
             console.warn("InlineVerdicts.decideLater: no bridgeFeed; dropped for", rowId);
-            return;
+            return false;
         }
         if (verdicts.bridgeFeed.decideLater(rowId) === false) {
             verdicts.explained(verdicts.decideLaterNotSentSentence);
+            return false;
         }
+        return true;
+    }
+
+    // A click or held press answers only what was drawn when it began. These
+    // name that, without flushing the buffered traffic: each connection, still
+    // pending, with everything its answer would be sent with.
+    readonly property string changedSentence: "What this button would answer changed while it was pressed, so nothing was sent."
+    function answerText(ids, choice) {
+        return JSON.stringify(ids.slice().sort().map(id =>
+            [verdicts.model.isPendingRow(id), verdicts.payloadFor(id, choice)]));
+    }
+    function groupIds(json, sourceSession) {
+        return JSON.parse(json).filter(id => !sourceSession || id.startsWith(sourceSession));
+    }
+    function drawnRow(rowId, choice) {
+        return verdicts.model ? verdicts.answerText([rowId], choice) : "";
+    }
+    function drawnGroup(program, level, key, parentDomain, choice, sourceSession) {
+        return verdicts.model ? verdicts.answerText(verdicts.groupIds(
+            verdicts.model.drawnPendingRowIdsForGroup(program, level, key, parentDomain), sourceSession), choice) : "";
+    }
+    // Whether a press's `drawn` answer ("": none) is still what a click sends.
+    function stillDrawn(drawn, now) {
+        if (!drawn || drawn === now) return true;
+        verdicts.explained(verdicts.changedSentence);
+        return false;
     }
 
     // Issue #18 batch actions: the same choice for every pending row under
@@ -208,13 +238,14 @@ QtObject {
         let reason = "";
         let sent = false;
         try {
-            const ids = JSON.parse(verdicts.model.pendingRowIdsForGroup(program, level, key, parentDomain));
+            // Read before the flush below can add rows never drawn.
+            const shown = verdicts.drawnGroup(program, level, key, parentDomain, choice, sourceSession);
+            // The synchronous model flush may also have installed a replacement
+            // service's snapshot since this header was displayed.
+            const ids = verdicts.groupIds(
+                verdicts.model.pendingRowIdsForGroup(program, level, key, parentDomain), sourceSession);
+            if (ids.length > 0 && !verdicts.stillDrawn(shown, verdicts.answerText(ids, choice))) return false;
             for (const id of ids) {
-                // The synchronous model flush may have installed a replacement
-                // service's snapshot since this header was displayed.
-                if (sourceSession && !id.startsWith(sourceSession)) {
-                    continue;
-                }
                 const why = verdicts.send(id, choice, once);
                 if (why === "already_sent") continue;
                 sent = sent || why !== "not_sent";

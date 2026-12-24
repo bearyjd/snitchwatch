@@ -80,6 +80,7 @@ fn main() {
                 "qml/RoundedField.qml",
                 "qml/RoundedTextArea.qml",
                 "qml/GuardedButton.qml",
+                "qml/VerdictButton.qml",
                 "qml/GuardedToolButton.qml",
                 "qml/GuardedSwitch.qml",
                 "qml/GuardedRadioButton.qml",

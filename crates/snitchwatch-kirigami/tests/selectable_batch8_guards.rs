@@ -27,7 +27,7 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
     // Class C: every Label sits on the row's click/right-click MouseArea (a
     // TextEdit would eat the press that selects, opens or toggles the row,
     // and the list's flick); the host line is elided. "Copy row text" in the
-    // row's actions menu copies them all, full length. Two are tooltips (D).
+    // row's actions menu copies them all, full length.
     (
         "ConnectionRow.qml",
         ROW,
@@ -38,9 +38,14 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
             "objectName: \"heldBackLabel\"",
             "objectName: \"verdictLabel\"",
             "text: row.actions.totalText(row)",
-            "text: row.denyAllText",
-            "text: row.denyText",
         ],
+    ),
+    // A Deny button's tooltip (D).
+    (
+        "VerdictButton.qml",
+        include_str!("../qml/VerdictButton.qml"),
+        0,
+        &["text: button.explanation"],
     ),
     // Only a Kirigami PlaceholderMessage (class E) and the row delegate.
     ("ConnectionList.qml", LIST, 0, &[]),
@@ -114,6 +119,7 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
 /// One entry per converted block, so the table also pins the block count.
 const WRAPS: &[(&str, &[(&str, &str)])] = &[
     ("ConnectionRow.qml", &[]),
+    ("VerdictButton.qml", &[]),
     ("ConnectionList.qml", &[]),
     ("ConnectionsHeader.qml", &[("header.title", "Text.NoWrap")]),
     (
@@ -394,7 +400,7 @@ fn batch_8_actions_menu_copies_the_row_text() {
     let item = &items[0];
     for needed in [
         "visible: !actions.rulesOnly && !!actions.target",
-        "enabled: actions.valid() && actions.target.rowText !== \"\"",
+        "enabled: visible && actions.valid() && actions.target.rowText !== \"\"",
         "onTriggered: if (actions.valid()) clipboard.copy(actions.target.rowText)",
     ] {
         assert!(

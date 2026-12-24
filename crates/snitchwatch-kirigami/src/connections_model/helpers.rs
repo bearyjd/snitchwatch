@@ -4,10 +4,10 @@ use std::collections::HashSet;
 
 use super::*;
 
-/// How long grouped-mode mutations are coalesced before one Qt model reset
-/// flushes them all. Chosen well under perception threshold but long enough
-/// that a busy system's per-connection event bursts (dozens/sec) collapse to
-/// ~6 resets/sec worst case instead of one per message.
+/// How long grouped-mode mutations are coalesced before one update applies
+/// them all. Chosen well under perception threshold but long enough that a
+/// busy system's per-connection event bursts (dozens/sec) collapse to ~6
+/// updates/sec worst case instead of one per message.
 pub(super) const GROUPED_FLUSH_DEBOUNCE: std::time::Duration =
     std::time::Duration::from_millis(150);
 
@@ -212,6 +212,16 @@ pub(super) fn needs_rule_for_row(row: &ConnectionRow) -> bool {
     !is_pending(row) && crate::silent_mode::needs_rule(&row.id)
 }
 
+/// A domain or host header's row id. `|` separates its keys, so one inside a
+/// key is escaped: two nodes never share an id.
+pub(super) fn header_id(kind: &str, keys: &[&str]) -> String {
+    let keys: Vec<String> = keys
+        .iter()
+        .map(|key| key.replace('%', "%25").replace('|', "%7C"))
+        .collect();
+    format!("{kind}:{}", keys.join("|"))
+}
+
 pub(super) fn grouped_entry_data(entry: &VisibleEntry, role: i32, store: &RowStore) -> QVariant {
     // Roles every tier answers the same way, whatever its shape.
     match role {
@@ -271,7 +281,7 @@ pub(super) fn grouped_entry_data(entry: &VisibleEntry, role: i32, store: &RowSto
             expanded,
             counts,
         } => match role {
-            ROLE_ID => QVariant::from(&QString::from(&format!("domain:{process_key}|{key}"))),
+            ROLE_ID => QVariant::from(&QString::from(&header_id("domain", &[process_key, key]))),
             ROLE_PROCESS | ROLE_HOST | ROLE_PROTOCOL | ROLE_VERDICT => {
                 QVariant::from(&QString::from(""))
             }
@@ -313,8 +323,9 @@ pub(super) fn grouped_entry_data(entry: &VisibleEntry, role: i32, store: &RowSto
             expanded,
             counts,
         } => match role {
-            ROLE_ID => QVariant::from(&QString::from(&format!(
-                "host:{process_key}|{domain_key}|{key}"
+            ROLE_ID => QVariant::from(&QString::from(&header_id(
+                "host",
+                &[process_key, domain_key, key],
             ))),
             ROLE_DEPTH => QVariant::from(&2i32),
             ROLE_GROUP_PARENT_KEY => QVariant::from(&QString::from(domain_key)),
@@ -332,7 +343,7 @@ pub(super) fn grouped_entry_data(entry: &VisibleEntry, role: i32, store: &RowSto
             ),
         },
         VisibleEntry::Row { id, host_key, .. } => {
-            let Some(row) = store.row_by_id(id) else {
+            let Some(row) = store.row_for_view(id) else {
                 return QVariant::default();
             };
             match role {

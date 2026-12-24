@@ -136,6 +136,10 @@ pub struct RowStore {
     /// How many times `visible` was rebuilt from every row (0c's per-row
     /// path, `incremental`, must not add to it).
     full_recomputes: usize,
+    /// Rows a live update has removed but the list still shows, until its
+    /// removal signals are done.
+    departing: std::collections::HashMap<String, ConnectionRow>,
+    departing_repeats: std::collections::HashMap<String, (usize, Option<i64>)>,
 }
 
 impl RowStore {
@@ -174,6 +178,43 @@ impl RowStore {
     /// content for ids the group tree tracks by id only.
     pub fn row_by_id(&self, id: &str) -> Option<&ConnectionRow> {
         self.rows.iter().find(|r| r.id == id)
+    }
+
+    /// Keep `ids`' rows readable ([`Self::row_for_view`]) past their removal.
+    pub fn keep_departing(&mut self, ids: &[String]) {
+        for id in ids {
+            if let Some(row) = self.row_by_id(id).cloned() {
+                self.departing.insert(id.clone(), row);
+            }
+        }
+    }
+
+    /// The row the list still shows under `id`.
+    pub fn row_for_view(&self, id: &str) -> Option<&ConnectionRow> {
+        self.row_by_id(id).or_else(|| self.departing.get(id))
+    }
+
+    /// Keep what `ids`' rows showed about repeats, read before the collapse
+    /// state forgets them.
+    pub fn keep_departing_repeats(
+        &mut self,
+        ids: &[String],
+        repeats: impl Fn(&str) -> (usize, Option<i64>),
+    ) {
+        for id in ids {
+            self.departing_repeats.insert(id.clone(), repeats(id));
+        }
+    }
+
+    /// Only for a row that is gone: a batch can remove an id and add it back.
+    pub fn departing_repeats(&self, id: &str) -> Option<(usize, Option<i64>)> {
+        let kept = self.departing_repeats.get(id).copied();
+        kept.filter(|_| self.row_by_id(id).is_none())
+    }
+
+    pub fn forget_departing(&mut self) {
+        self.departing_repeats.clear();
+        self.departing.clear();
     }
 
     /// opensnitchd caps a single `AskRule` at 120s and unconditionally clears

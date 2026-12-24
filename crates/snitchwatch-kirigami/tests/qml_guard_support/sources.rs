@@ -37,6 +37,8 @@ pub const CONNECTIONS_PAGE: &str = concat!(
     "\n",
     include_str!("../../qml/ConnectionRow.qml"),
     "\n",
+    include_str!("../../qml/VerdictButton.qml"),
+    "\n",
     include_str!("../../qml/ConnectionsHeader.qml"),
     "\n",
     include_str!("../../qml/ConnectionsFilterBar.qml"),
@@ -397,6 +399,10 @@ pub const ALL_QML: &[(&str, &str)] = &[
     (
         "GuardedButton.qml",
         include_str!("../../qml/GuardedButton.qml"),
+    ),
+    (
+        "VerdictButton.qml",
+        include_str!("../../qml/VerdictButton.qml"),
     ),
     (
         "GuardedToolButton.qml",

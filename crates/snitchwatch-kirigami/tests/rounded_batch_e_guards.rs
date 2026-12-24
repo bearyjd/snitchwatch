@@ -17,7 +17,7 @@ const ONBOARDING: &str = include_str!("../qml/OnboardingPage.qml");
 /// `Controls.ToolButton`, `GuardedToolButton`, plain `Controls.CheckBox`).
 /// `RoundedCheckBox` (restyle batch C) replaces the one tick box.
 const COUNTS: &[(&str, &str, usize, usize, usize, usize, usize)] = &[
-    ("ConnectionRow.qml", ROW, 0, 4, 0, 1, 0),
+    ("ConnectionRow.qml", ROW, 0, 0, 0, 1, 0),
     ("ConnectionList.qml", LIST, 0, 0, 0, 0, 0),
     ("LearningReviewRow.qml", REVIEW_ROW, 0, 1, 0, 0, 0),
     ("LearningReviewPage.qml", REVIEW_PAGE, 0, 6, 0, 0, 0),
@@ -69,6 +69,13 @@ fn remaining_plain_controls_are_exactly_the_documented_ones() {
             code.matches("Controls.Switch {").count(),
             0,
             "{name}: plain Switch"
+        );
+        // Its four answers are VerdictButtons (a GuardedButton).
+        let verdicts = 4 * usize::from(*name == "ConnectionRow.qml");
+        assert_eq!(
+            code.matches("VerdictButton {").count(),
+            verdicts,
+            "{name}: VerdictButton"
         );
         // A plain button is never swapped for the held-key wrapper.
         let guarded = code.matches("GuardedButton {").count();

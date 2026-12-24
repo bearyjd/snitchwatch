@@ -20,6 +20,9 @@ QtObject {
     readonly property int spacingMedium: Kirigami.Units.largeSpacing
     readonly property int spacingLarge: Kirigami.Units.gridUnit
     readonly property int iconRow: Kirigami.Units.iconSizes.smallMedium
+    // The keys that click a button or a menu item (Return, Enter and Select
+    // only under some platform themes): a guarded control drops their repeats.
+    readonly property var clickKeys: [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select]
 
     // Type scale (multipliers of the platform default font size).
     readonly property real scaleSmall: 0.85

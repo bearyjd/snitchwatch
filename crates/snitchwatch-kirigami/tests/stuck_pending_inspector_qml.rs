@@ -125,7 +125,7 @@ Window {
         onTriggered: {
             try {
                 // --- Grouped mode (the default view) -------------------------
-                // No bridge runtime here, so each message resets the model.
+                // No bridge runtime here, so each message applies at once.
                 probeWindow.insertPending("g1");
                 probeWindow.openOn("g1");
                 probeWindow.check(probeWindow.stillOffered(),

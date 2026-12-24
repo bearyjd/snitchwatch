@@ -163,9 +163,9 @@ Kirigami.Page {
         // times out, a snapshot starts with ClearConnectionRows and then
         // re-inserts what is still pending, and a verdict decided elsewhere
         // arrives as an update. Flat mode reports these as rowsRemoved,
-        // rowsInserted and dataChanged; so do grouped expand/collapse and
-        // grouped filter changes. Every other mutation (clear, rows arriving
-        // in grouped mode, flat filters) brackets a full reset.
+        // rowsInserted and dataChanged; so do the grouped view's live updates,
+        // expand/collapse and filter changes. A clear, a new bridge session, a
+        // grouped change too scattered for ranges and flat filters reset.
         function onRowsRemoved() {
             inspect.recheck();
             page.clearIfRowGone();
