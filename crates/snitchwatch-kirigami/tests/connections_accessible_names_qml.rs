@@ -121,7 +121,9 @@ Window {
         case 2: return probe.stable("h1", probe.headerOrNull(1, "example.com")) ? "" : "domain header";
         case 3: return probe.stable("h2", probe.headerOrNull(2, "www.example.com")) ? "" : "host header";
         case 4: return probe.stable("leaf", probe.leafOrNull("w")) ? "" : "pending leaf";
-        case 6: case 8: return probe.settled() && probe.menu.opened ? "" : "menu open";
+        case 6: return probe.settled() && probe.menu.opened ? "" : "menu open";
+        case 8: return probe.settled() && probe.menu.opened && page.decisionSheet && page.decisionSheet.armed
+            ? "" : "menu open and the decision sheet to take answers";
         default: return probe.settled() ? "" : "popup transition";
         }
     }

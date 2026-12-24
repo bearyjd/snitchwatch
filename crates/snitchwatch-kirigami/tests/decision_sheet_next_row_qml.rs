@@ -12,6 +12,8 @@ use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 use snitchwatch_kirigami::bridge_bindings as _;
 
 mod common;
+#[path = "../src/key_repeat_test.rs"]
+mod key_repeat;
 use common::{capture_stderr, init_headless_qt_env};
 
 const PROBE_URL: &str = "qrc:/decision_sheet_next_row_probe.qml";
@@ -22,12 +24,14 @@ fn the_next_prompt_starts_fresh_and_briefly_unanswerable() {
 
     let mut app = QGuiApplication::new();
     let mut engine = QQmlApplicationEngine::new();
+    assert!(key_repeat::ffi::install_auto_repeat_keys());
     let root_ok = Arc::new(AtomicBool::new(false));
 
     let qml = r#"
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
+import QtTest
 import com.snitchwatch.shell
 
 Controls.ApplicationWindow {
@@ -39,11 +43,17 @@ Controls.ApplicationWindow {
     property var submitted: []
     property var failures: []
     property int step: 0
+    property int stalls: 0
+    property bool stepping: false
+    property string nextRow: ""
 
     QtObject {
         id: feedStub
         function submitVerdict(rowId, choice, scope, duration, bindable) {
             probe.submitted.push([rowId, choice, scope, duration].join(":"));
+            // As the inspector does: the next prompt takes the answered one's place.
+            if (probe.nextRow !== "") sheet.rowId = probe.nextRow;
+            return true;
         }
     }
 
@@ -67,6 +77,8 @@ Controls.ApplicationWindow {
         }
     }
 
+    TestCase { id: tc; name: "nextRow"; when: false }
+
     function check(ok, what) { if (!ok) probe.failures.push(what); }
     function find(item, matches) {
         if (matches(item)) return item;
@@ -85,10 +97,19 @@ Controls.ApplicationWindow {
     function choices() { return sheet.scopeSelector.currentValue + "/" + sheet.durationSelector.currentValue; }
 
     Timer {
-        interval: 400
+        interval: 50
         running: true
         repeat: true
         onTriggered: {
+            // Key presses run events, so a tick can arrive inside a step.
+            if (probe.stepping) return;
+            if (!probe.active) probe.requestActivate();
+            if (!probe.active || (probe.step > 0 && !sheet.armed)) {
+                if (++probe.stalls < 600) return;
+                probe.failures.push("never ready for step " + probe.step);
+            }
+            probe.stalls = 0;
+            probe.stepping = true;
             let done = true;
             try {
                 const fresh = "this_host/" + Durations.defaultToken;
@@ -104,7 +125,7 @@ Controls.ApplicationWindow {
                     // The same prompt refreshed: the owner's choice stays.
                     sheet.host = "www.example.com";
                     sheet.deadlineMs = Date.now() + 9000;
-                    probe.check(probe.choices().indexOf("any_host/") === 0, "a refresh dropped the scope");
+                    probe.check(probe.choices() === "any_host/" + Durations.all[other].token, "a refresh changed the choices: " + probe.choices());
                     probe.check(probe.answerable() === "true,true,true", "a refresh made it unanswerable");
                     probe.button("Allow").clicked();
                     probe.check(probe.submitted.length === 1, "not sent: " + JSON.stringify(probe.submitted));
@@ -139,11 +160,42 @@ Controls.ApplicationWindow {
                     make.rowId = "1:y";
                     probe.check(probe.box("makeRuleScope").currentValue === "this_host", "Make a rule kept the scope");
                     probe.check(probe.box("makeRuleDuration").currentValue !== first, "Make a rule kept the duration " + first);
+
+                    sheet.rowId = "1:held";
+                    done = false;
+                } else if (probe.step === 3) {
+                    // Space held on Allow: its repeats answer nothing, and its
+                    // release answers this prompt only.
+                    probe.submitted = [];
+                    probe.nextRow = "1:after";
+                    probe.button("Allow").forceActiveFocus();
+                    tc.keyPress(Qt.Key_Space);
+                    for (let i = 0; i < 3; ++i) {
+                        tc.keyRelease(Qt.Key_Space, Qt.GroupSwitchModifier);
+                        tc.keyPress(Qt.Key_Space, Qt.GroupSwitchModifier);
+                    }
+                    probe.check(probe.submitted.length === 0, "a held Space answered: " + JSON.stringify(probe.submitted));
+                    tc.keyRelease(Qt.Key_Space);
+                    probe.check(probe.submitted.length === 1 && sheet.rowId === "1:after",
+                                "the release did not answer once: " + JSON.stringify(probe.submitted));
+                    done = false;
+                } else if (probe.step === 4) {
+                    // The focus did not come back to Allow with the buttons.
+                    probe.check(!probe.button("Allow").activeFocus, "Allow has the focus on the next prompt");
+                    tc.keyClick(Qt.Key_Space);
+                    probe.check(probe.submitted.length === 1, "Space answered the next prompt: " + JSON.stringify(probe.submitted));
+                    for (const name of ["Deny", "Decide later"]) {
+                        probe.button(name).forceActiveFocus();
+                        sheet.rowId = "1:" + name;
+                        probe.check(!probe.button(name).focus, name + " kept the focus");
+                        sheet.armed = true;
+                    }
                 }
                 probe.step += 1;
             } catch (e) {
                 probe.failures.push(String(e));
             }
+            probe.stepping = false;
             if (done || probe.failures.length > 0) {
                 Qt.quit();
                 if (probe.failures.length > 0)

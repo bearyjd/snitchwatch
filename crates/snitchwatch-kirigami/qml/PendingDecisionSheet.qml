@@ -62,6 +62,11 @@ ColumnLayout {
         scopeBox.currentIndex = 0;
         // The binding again, which a choice by hand replaced.
         durationBox.currentIndex = Qt.binding(() => sheet.defaultDurationIndex);
+        // Or it returns to the same button once enabled, and one more Space
+        // answers this prompt too.
+        allowButton.focus = false;
+        denyButton.focus = false;
+        laterButton.focus = false;
         sheet.armed = false;
         armTimer.restart();
     }
@@ -346,14 +351,16 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Kirigami.Units.smallSpacing
 
-        RoundedButton {
+        GuardedButton {
+            id: allowButton
             Layout.fillWidth: true
             text: "Allow"
             enabled: sheet.armed
             icon.name: "dialog-ok-apply"
             onClicked: sheet.submit("allow")
         }
-        RoundedButton {
+        GuardedButton {
+            id: denyButton
             Layout.fillWidth: true
             text: "Deny"
             enabled: sheet.armed
@@ -361,6 +368,7 @@ ColumnLayout {
             onClicked: sheet.submit("deny")
         }
         DecideLaterButton {
+            id: laterButton
             Layout.fillWidth: true
             flat: false
             visible: sheet.decideLater

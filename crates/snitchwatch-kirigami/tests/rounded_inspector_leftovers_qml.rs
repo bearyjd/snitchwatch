@@ -273,7 +273,7 @@ fn count(src: &str, opener: &str) -> usize {
         .count()
 }
 
-/// (file, RoundedButton, GuardedToolButton). No plain Button / ToolButton /
+/// (file, RoundedButton or its `GuardedButton`, GuardedToolButton). No plain Button / ToolButton /
 /// Switch / RadioButton / CheckBox / ComboBox remains in any of them: the
 /// panel's other controls are Labels, `SelectableText` and Kirigami items
 /// (FormLayout, InlineMessage, PlaceholderMessage), which are not restylable.
@@ -298,9 +298,9 @@ fn the_three_files_hold_no_plain_buttons_and_no_literal_colours() {
             assert_eq!(count(&src, plain), 0, "{file}: plain `{plain}`");
         }
         assert_eq!(
-            count(&src, "RoundedButton {"),
+            count(&src, "RoundedButton {") + count(&src, "GuardedButton {"),
             rounded,
-            "{file}: RoundedButton"
+            "{file}: RoundedButton or GuardedButton"
         );
         assert_eq!(
             count(&src, "GuardedToolButton {"),
