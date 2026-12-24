@@ -184,7 +184,7 @@ async fn a_prompt_nobody_answers_gets_no_answer_after_the_timeout() {
     let cache = cache.lock().await;
     assert_eq!(cache.pending_count(), 0);
     assert_eq!(
-        cache.rows(),
+        *cache.rows(),
         std::slice::from_ref(row),
         "the row stays listed"
     );

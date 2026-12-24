@@ -771,7 +771,10 @@ where
                     // the daemon's rules (empty until a snapshot has been
                     // committed, see `ClientMessage::RequestSnapshot`), diagnostics,
                     // tray and filter-pause state.
-                    let rows = cache_for_upstream.lock().await.rows().to_vec();
+                    let rows: Vec<_> = {
+                        let cache = cache_for_upstream.lock().await;
+                        cache.rows().iter().cloned().collect()
+                    };
                     let _ = snapshot_tx.send(ServerMessage::ClearConnectionRows);
                     if !rows.is_empty() {
                         let _ = snapshot_tx.send(ServerMessage::InsertConnectionRows { rows });

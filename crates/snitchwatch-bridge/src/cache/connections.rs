@@ -11,7 +11,7 @@ use crate::filter_pause::FilterPause;
 use crate::process_details::{Prepared, ProcessDetails};
 use crate::tray_state::{TrayState, TrayStatePublisher};
 use crate::ws_messages::{AutoAnswer, ConnectionRow, VerdictDuration, VerdictScope};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{broadcast, oneshot};
 
@@ -57,7 +57,9 @@ struct PendingEntry {
 }
 
 pub struct ConnectionCache {
-    rows: Vec<ConnectionRow>,
+    /// A deque: once full, every insert evicts near the front, and a `Vec`
+    /// would move all 10,000 rows for each one.
+    rows: VecDeque<ConnectionRow>,
     pending: HashMap<String, PendingEntry>,
     capacity: usize,
     tray: Option<Arc<TrayStatePublisher>>,
@@ -79,7 +81,7 @@ pub enum CacheError {
 impl ConnectionCache {
     pub fn new(capacity: usize) -> Self {
         Self {
-            rows: Vec::with_capacity(capacity),
+            rows: VecDeque::with_capacity(capacity),
             pending: HashMap::new(),
             capacity,
             tray: None,
@@ -91,7 +93,7 @@ impl ConnectionCache {
 
     pub fn with_tray_publisher(capacity: usize, tray: Arc<TrayStatePublisher>) -> Self {
         Self {
-            rows: Vec::with_capacity(capacity),
+            rows: VecDeque::with_capacity(capacity),
             pending: HashMap::new(),
             capacity,
             tray: Some(tray),
@@ -110,7 +112,7 @@ impl ConnectionCache {
         if let (Some(details), Some(prepared)) = (&self.process_details, prepared) {
             // Intake runs at insertion. A decided row may already have been
             // evicted if the cache is full of prompts.
-            if self.rows.last().is_some_and(|row| row.id == row_id) {
+            if self.rows.back().is_some_and(|row| row.id == row_id) {
                 details.insert(row_id, prepared);
             }
         }
@@ -177,7 +179,7 @@ impl ConnectionCache {
     /// Insert a fully-decided row (e.g. from a Ping stats delta).
     pub fn insert_decided(&mut self, row: ConnectionRow) {
         debug_assert!(row.action.is_some(), "use insert_pending for action=None");
-        self.rows.push(row);
+        self.rows.push_back(row);
         self.evict_if_needed();
     }
 
@@ -216,7 +218,7 @@ impl ConnectionCache {
                 cancellations,
             },
         );
-        self.rows.push(row);
+        self.rows.push_back(row);
         self.evict_if_needed();
         self.republish_pending_count();
         rx
@@ -392,8 +394,13 @@ impl ConnectionCache {
             .collect()
     }
 
-    pub fn rows(&self) -> &[ConnectionRow] {
+    pub fn rows(&self) -> &VecDeque<ConnectionRow> {
         &self.rows
+    }
+
+    /// The rows as one slice, for a caller that needs one; may move them.
+    pub fn rows_slice(&mut self) -> &[ConnectionRow] {
+        self.rows.make_contiguous()
     }
 
     /// Evict oldest non-pending rows until we're at or under capacity.
@@ -406,8 +413,9 @@ impl ConnectionCache {
                 .position(|r| !self.pending.contains_key(&r.id));
             match idx {
                 Some(i) => {
-                    let evicted = self.rows.remove(i);
-                    self.forget_details(&evicted.id);
+                    if let Some(evicted) = self.rows.remove(i) {
+                        self.forget_details(&evicted.id);
+                    }
                 }
                 None => {
                     // All rows are pending — we cannot evict, capacity is
@@ -485,6 +493,42 @@ mod tests {
         let ids: Vec<&str> = c.rows().iter().map(|r| r.id.as_str()).collect();
         // "a" was evicted (oldest non-pending); "p1" stayed.
         assert_eq!(ids, vec!["p1", "c"]);
+    }
+
+    #[tokio::test]
+    async fn eviction_skips_prompts_wherever_they_are_and_keeps_the_order() {
+        let mut c = ConnectionCache::new(4);
+        let _first = c.insert_pending(pending_row("p1"));
+        c.insert_decided(decided_row("a", "allow"));
+        let _second = c.insert_pending(pending_row("p2"));
+        for id in ["b", "c", "d", "e"] {
+            c.insert_decided(decided_row(id, "allow"));
+        }
+        let ids: Vec<&str> = c.rows().iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["p1", "p2", "d", "e"]);
+        c.cancel_pending("p1");
+        c.insert_decided(decided_row("f", "allow"));
+        let ids: Vec<&str> = c.rows().iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["p2", "d", "e", "f"]);
+    }
+
+    /// Not a gate: prints what one insert into a full cache costs.
+    /// `cargo test --release -p snitchwatch-bridge full_cache_insert_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn full_cache_insert_cost() {
+        let mut c = ConnectionCache::new(10_000);
+        for i in 0..10_000 {
+            c.insert_decided(decided_row(&i.to_string(), "allow"));
+        }
+        let rows: Vec<_> = (0..5_000)
+            .map(|i| decided_row(&format!("n{i}"), "allow"))
+            .collect();
+        let start = std::time::Instant::now();
+        for row in rows {
+            c.insert_decided(row);
+        }
+        eprintln!("per insert: {:?}", start.elapsed() / 5_000);
     }
 
     #[tokio::test]
