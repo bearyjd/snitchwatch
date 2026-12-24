@@ -561,4 +561,9 @@ impl Schedule {
         }
         due
     }
+
+    /// How long until the next pass is due.
+    pub(super) fn remaining(&self) -> std::time::Duration {
+        self.every.saturating_sub(self.last.elapsed())
+    }
 }

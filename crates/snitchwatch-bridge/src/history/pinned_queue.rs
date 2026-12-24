@@ -19,13 +19,16 @@ pub(super) fn allocated() -> usize {
 
 pub(super) type Entry = (Item, PinId);
 
+/// What the channel carries: an entry, or `None` to wake the writer.
+pub(super) type Message = Option<Entry>;
+
 /// [`super::writer::Queue`] with a pin riding along with each item. A
 /// bounded channel, so a producer never takes a lock the writer holds and
 /// never waits: `try_send` either queues or says why not. The byte bound is
 /// an atomic reservation made before the send.
 pub(super) struct PinnedQueue {
-    tx: SyncSender<Entry>,
-    rx: Mutex<Option<Receiver<Entry>>>,
+    tx: SyncSender<Message>,
+    rx: Mutex<Option<Receiver<Message>>>,
     bytes: AtomicUsize,
     queued: AtomicUsize,
     max_bytes: usize,
@@ -57,17 +60,26 @@ impl PinnedQueue {
             return Err(Box::new((item, pin)));
         }
         self.queued.fetch_add(1, Ordering::AcqRel);
-        self.tx.try_send((item, pin)).map_err(|e| {
+        self.tx.try_send(Some((item, pin))).map_err(|e| {
             self.bytes.fetch_sub(size, Ordering::AcqRel);
             self.queued.fetch_sub(1, Ordering::AcqRel);
             match e {
-                TrySendError::Full(entry) | TrySendError::Disconnected(entry) => Box::new(entry),
+                TrySendError::Full(entry) | TrySendError::Disconnected(entry) => {
+                    Box::new(entry.expect("an entry was sent"))
+                }
             }
         })
     }
 
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// Ends the writer's wait early. A full queue needs no message: the
+    /// writer is not waiting on it.
+    pub(super) fn wake(&self) {
+        let _ = self.tx.try_send(None);
     }
 
     pub(super) fn len(&self) -> usize {
@@ -79,21 +91,21 @@ impl PinnedQueue {
     }
 
     /// The writer's end, once.
-    pub(super) fn take_receiver(&self) -> Option<Receiver<Entry>> {
+    pub(super) fn take_receiver(&self) -> Option<Receiver<Message>> {
         self.rx.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
-    /// Up to `max` entries, waiting at most `wait` for the first. `None`
-    /// once closed and drained.
+    /// Up to `max` entries, waiting at most `wait` for the first (or for a
+    /// wake, which gives an empty batch). `None` once closed and drained.
     pub(super) fn pop_batch(
         &self,
-        rx: &Receiver<Entry>,
+        rx: &Receiver<Message>,
         max: usize,
         wait: Duration,
     ) -> Option<PinnedBatch> {
         let mut entries: Vec<Entry> = Vec::new();
         match rx.recv_timeout(wait) {
-            Ok(first) => entries.push(first),
+            Ok(first) => entries.extend(first),
             Err(RecvTimeoutError::Timeout) => {
                 // `close` precedes the last drain: nothing queues after it.
                 return if self.closed.load(Ordering::Acquire) && self.len() == 0 {
@@ -109,7 +121,7 @@ impl PinnedQueue {
         }
         while entries.len() < max {
             match rx.try_recv() {
-                Ok(next) => entries.push(next),
+                Ok(next) => entries.extend(next),
                 Err(_) => break,
             }
         }

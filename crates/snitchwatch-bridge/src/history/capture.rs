@@ -202,8 +202,11 @@ pub struct CaptureConfig {
     pub queue_max_bytes: usize,
     pub queue_max_count: usize,
     pub admission: AdmissionConfig,
-    /// How often the writer commits a heartbeat and flushes its loss tallies.
+    /// How often the writer looks at its clock and its loss tallies, and
+    /// commits a heartbeat if anything needs one.
     pub heartbeat_every: Duration,
+    /// How often it commits a heartbeat when nothing does.
+    pub idle_beat_every: Duration,
     /// The first pause after eviction could not make room, doubling up to
     /// [`pause_max`](Self::pause_max) (D5).
     pub pause_min: Duration,
@@ -223,6 +226,7 @@ impl CaptureConfig {
             queue_max_count: QUEUE_MAX_COUNT,
             admission: AdmissionConfig::standard(),
             heartbeat_every: HEARTBEAT_EVERY,
+            idle_beat_every: IDLE_BEAT_EVERY,
             pause_min: PAUSE_MIN,
             pause_max: PAUSE_MAX,
             expiry_every: EXPIRY_EVERY,
@@ -244,8 +248,11 @@ pub fn queues_allocated() -> usize {
     super::pinned_queue::allocated()
 }
 
-/// How often the writer commits a heartbeat and flushes its loss tallies.
+/// How often the writer looks for something to commit.
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
+/// The longest an idle writer goes without moving the watermark: after a
+/// crash the gap starts at most about this much before it.
+const IDLE_BEAT_EVERY: Duration = Duration::from_secs(60);
 /// Recording pauses this long after eviction could not make room, doubling
 /// per failed attempt up to the maximum (D5).
 const PAUSE_MIN: Duration = Duration::from_millis(500);
@@ -267,6 +274,7 @@ pub(super) struct Shared {
     admission: Mutex<Admission>,
     losses: Mutex<Losses>,
     heartbeat_every: Duration,
+    idle_beat_every: Duration,
     pause_min: Duration,
     pause_max: Duration,
     expiry_every: Duration,
@@ -285,6 +293,9 @@ pub(super) struct Shared {
     /// Test seam: run an expiry pass at the writer's next turn.
     #[cfg(test)]
     force_expiry: AtomicBool,
+    /// How often the writer loop has woken, for a test.
+    #[cfg(test)]
+    turns: std::sync::atomic::AtomicU64,
 }
 
 impl Shared {
@@ -305,6 +316,7 @@ impl Shared {
             admission: Mutex::new(Admission::new(config.admission)),
             losses: Mutex::new(Losses::new()),
             heartbeat_every: config.heartbeat_every,
+            idle_beat_every: config.idle_beat_every,
             pause_min: config.pause_min,
             pause_max: config.pause_max,
             expiry_every: config.expiry_every,
@@ -318,6 +330,8 @@ impl Shared {
             probe: Mutex::new(None),
             #[cfg(test)]
             force_expiry: AtomicBool::new(false),
+            #[cfg(test)]
+            turns: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -723,10 +737,16 @@ impl Capture {
         self.shared.close_queue_for_test();
     }
 
+    #[cfg(test)]
+    pub(super) fn writer_turns_for_test(&self) -> u64 {
+        self.shared.turns.load(Ordering::SeqCst)
+    }
+
     /// Runs an age-expiry pass at the writer's next turn.
     #[cfg(test)]
     pub(super) fn expire_now_for_test(&self) {
         self.shared.force_expiry.store(true, Ordering::SeqCst);
+        self.shared.queue.wake();
     }
 
     /// The shared state, for a test's observer on the writer thread.
@@ -771,6 +791,9 @@ mod control_ops;
 #[path = "capture_writer.rs"]
 mod writer_loop;
 
+#[cfg(test)]
+#[path = "idle_tests.rs"]
+mod idle_tests;
 #[cfg(test)]
 #[path = "capture_tests.rs"]
 mod tests;

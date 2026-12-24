@@ -11,7 +11,7 @@ use super::super::durable::{DurableError, PinnedBatch};
 use super::super::gaps;
 use super::super::ledger::LedgerLimits;
 use super::super::measure::estimate_bytes;
-use super::super::pinned_queue::Entry;
+use super::super::pinned_queue::Message;
 use super::super::pins::PinId;
 use super::super::retention::{Pause, Schedule};
 use super::super::session::SessionEnd;
@@ -30,6 +30,9 @@ const SHUTDOWN_DRAIN: Duration = Duration::from_secs(2);
 /// An expiry pass gives way after this long (the next one carries on), so it
 /// never holds the writer from its queue, or from a shutdown, for longer.
 const EXPIRY_PASS_LIMIT: Duration = Duration::from_secs(1);
+/// How long the writer sleeps while something has to be polled: a session
+/// start to retry, or a closed queue that a late producer may still reach.
+const POLL: Duration = Duration::from_millis(200);
 
 /// What the writer thread keeps between batches.
 struct Loop {
@@ -50,16 +53,19 @@ fn is_cap(error: &DurableError) -> bool {
 
 impl Shared {
     /// The writer thread: commit pinned batches until the queue is closed and
-    /// empty, or, once closed, until [`SHUTDOWN_DRAIN`] has passed; beat every
-    /// [`CaptureConfig::heartbeat_every`]; expire aged events; then flush the
-    /// loss tallies and end the session.
-    pub(super) fn run_writer(&self, mut engine: Engine, rx: Receiver<Entry>, mut began: bool) {
+    /// empty, or, once closed, until [`SHUTDOWN_DRAIN`] has passed; every
+    /// [`CaptureConfig::heartbeat_every`] beat if anything needs it (see
+    /// [`gaps::Pulse::beat`]); expire aged events; then flush the loss tallies
+    /// and end the session. Between those it sleeps until a message arrives.
+    pub(super) fn run_writer(&self, mut engine: Engine, rx: Receiver<Message>, mut began: bool) {
         let rows = engine.budget().rows_per_txn as usize;
         // A short lock wait: a locked database costs a batch, not the thread.
         let _ = engine.connection().busy_timeout(WRITER_BUSY_TIMEOUT);
         let mut st = self.new_loop(&engine);
         self.seed_admission(&engine);
-        while let Some(batch) = self.queue.pop_batch(&rx, rows, Duration::from_millis(200)) {
+        while let Some(batch) = self.queue.pop_batch(&rx, rows, self.sleep_for(&st, began)) {
+            #[cfg(test)]
+            self.turns.fetch_add(1, Ordering::SeqCst);
             if self.queue.is_closed() {
                 let limit = *self
                     .drain_deadline
@@ -84,9 +90,19 @@ impl Shared {
             self.housekeeping(&mut engine, &mut st);
             if !batch.items.is_empty() {
                 self.write(&mut engine, batch, &mut st);
+                self.give_back(&mut engine);
             }
         }
         self.finish(&mut engine, &st.limits, began, &mut st.pulse);
+    }
+
+    /// How long the writer may sleep for want of a message: until its next
+    /// tick or expiry pass.
+    fn sleep_for(&self, st: &Loop, began: bool) -> Duration {
+        if !began || self.queue.is_closed() {
+            return POLL;
+        }
+        st.pulse.remaining().min(st.expiry.remaining())
     }
 
     /// When an expiry pass gives way: the queue is closed (shutdown is
@@ -98,7 +114,11 @@ impl Shared {
     fn new_loop(&self, engine: &Engine) -> Loop {
         Loop {
             limits: LedgerLimits::from_budget(engine.budget()),
-            pulse: gaps::Pulse::new(self.heartbeat_every, self.registry.now()),
+            pulse: gaps::Pulse::new(
+                self.heartbeat_every,
+                self.idle_beat_every,
+                self.registry.now(),
+            ),
             backoff: RETRY_BACKOFF_MIN,
             last_logged: None,
             pause: Pause::new(self.pause_min, self.pause_max),
@@ -141,7 +161,8 @@ impl Shared {
                 .pulse
                 .beat(engine, &self.registry, &st.limits, &self.losses);
             match beat {
-                Ok(_) => add(&self.counters.heartbeats, 1),
+                Ok(true) => add(&self.counters.heartbeats, 1),
+                Ok(false) => {}
                 Err(e) => log_rate_limited(&mut st.last_logged, &e, 0),
             }
         }
@@ -161,6 +182,11 @@ impl Shared {
                 Err(e) => log_rate_limited(&mut st.last_logged, &e, 0),
             }
         }
+        self.give_back(engine);
+    }
+
+    /// Gives admission back the bytes eviction removed.
+    fn give_back(&self, engine: &mut Engine) {
         let released = engine.take_released();
         if !released.is_empty() {
             let mut admission = self.admission.lock().unwrap_or_else(|e| e.into_inner());
@@ -281,9 +307,9 @@ impl Shared {
     }
 
     /// Shutdown ran out of time: everything still queued is lost.
-    fn abandon(&self, batch: PinnedBatch, rx: &Receiver<Entry>) {
+    fn abandon(&self, batch: PinnedBatch, rx: &Receiver<Message>) {
         let (mut items, mut pins) = (batch.items, batch.pins);
-        for (item, pin) in rx.try_iter() {
+        for (item, pin) in rx.try_iter().flatten() {
             items.push(item);
             pins.push(pin);
         }
