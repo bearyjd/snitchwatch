@@ -49,6 +49,7 @@ Controls.ApplicationWindow {
     property bool stepping: false
     property bool slotReleased: false
     property bool laterOffered: true
+    property int reviews: 0
     property var bubbled: []
     readonly property var verdicts: ({ "Allow (Forever)": "allow", "Deny": "deny", "Decide later": "later" })
 
@@ -106,6 +107,7 @@ Controls.ApplicationWindow {
             model: connModel
             bridgeFeed: feedStub
             armDelayMs: 100
+            onReviewRequested: probe.reviews += 1
         }
     }
     TestCase { id: tc; name: "heldKey"; when: false }
@@ -245,6 +247,18 @@ Controls.ApplicationWindow {
             tc.keyClick(Qt.Key_Select);
             probe.check(probe.sent.length === 0, "a key reached the hidden Decide later: " + JSON.stringify(probe.sent));
             probe.laterOffered = true;
+        } });
+        // Nor Review, once the whole banner has gone.
+        probe.steps.push({ name: "Review", run: () => {
+            const b = probe.button("Review");
+            b.forceActiveFocus();
+            probe.reviews = 0;
+            statusStub.held = false;
+            probe.check(!b.enabled, "Review is hidden but enabled");
+            tc.keyClick(Qt.Key_Space);
+            tc.keyClick(Qt.Key_Select);
+            probe.check(probe.reviews === 0, "a key reached the hidden Review " + probe.reviews + " times");
+            statusStub.held = true;
         } });
     }
     // The same by mouse and by touch.

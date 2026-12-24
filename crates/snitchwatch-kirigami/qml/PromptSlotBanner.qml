@@ -231,6 +231,8 @@ ColumnLayout {
             GuardedButton {
                 text: "Review"
                 icon.name: "view-list-details"
+                // As above: the whole banner hides.
+                enabled: banner.shown
                 onClicked: banner.reviewRequested()
             }
         }

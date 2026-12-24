@@ -43,11 +43,12 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
         5,
         &[],
     ),
+    // Left: Deny's tooltip, which the pointer can't reach to select.
     (
         "PromptSlotBanner.qml",
         include_str!("../qml/PromptSlotBanner.qml"),
         1,
-        &[],
+        &["color: palette.toolTipText"],
     ),
     (
         "BackgroundGroupBar.qml",
