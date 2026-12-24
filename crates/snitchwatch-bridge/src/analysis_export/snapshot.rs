@@ -38,11 +38,16 @@ impl Snapshot {
 
 /// Capture while the caller holds the cache mutex. Filtering, canonicalization,
 /// hashing, sorting and serialization belong to the later, unlocked build stage.
-pub fn capture(
-    rows: &[ConnectionRow],
+pub fn capture<'a, R>(
+    rows: R,
     captured_at_ms: i64,
     control: &ExportControl,
-) -> Result<Snapshot, ExportError> {
+) -> Result<Snapshot, ExportError>
+where
+    R: IntoIterator<Item = &'a ConnectionRow>,
+    R::IntoIter: DoubleEndedIterator + ExactSizeIterator,
+{
+    let rows = rows.into_iter();
     control.check()?;
     if !valid_timestamp(captured_at_ms) {
         return Err(ExportError::InvalidRequest);
@@ -56,7 +61,7 @@ pub fn capture(
             ..SourceCoverage::default()
         },
     };
-    for row in rows.iter().rev().take(MAX_INSPECTED_ROWS) {
+    for row in rows.rev().take(MAX_INSPECTED_ROWS) {
         control.check()?;
         // Exhaustive classification of source fields. New fields require review.
         let ConnectionRow {

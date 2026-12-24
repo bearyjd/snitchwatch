@@ -249,8 +249,9 @@ impl qobject::DaemonHealthModel {
         // Which bridge session supplied the current monitor and list evidence.
         let shown_from: std::sync::Arc<std::sync::Mutex<Option<u64>>> = Default::default();
         let feed_shown_from = shown_from.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::bridge_dispatch::spawn_feed_until(
             &handles,
+            crate::result_feed::gone(&qt_thread),
             "DaemonHealthModel",
             crate::bridge_dispatch::interests_diagnostics,
             move |connection_id, _msg, json| {
@@ -292,7 +293,7 @@ impl qobject::DaemonHealthModel {
                 }
             }
         });
-        // The current report arrives in the snapshot `spawn_feed` requests.
+        // The current report arrives in the snapshot the feed asks for.
         // No automatic `RecheckDiagnostics`: the bridge clears its stored
         // daemon alerts before answering one, so opening the GUI would erase
         // a reported firewall or monitor failure. Only "Recheck" sends it.

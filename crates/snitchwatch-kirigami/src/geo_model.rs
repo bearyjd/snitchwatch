@@ -344,8 +344,9 @@ impl qobject::GeoModel {
             self.resolver.clone(),
         ));
         let session_handles = handles.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::bridge_dispatch::spawn_feed_until(
             &handles,
+            crate::result_feed::gone(&qt_thread),
             "GeoModel",
             crate::bridge_dispatch::interests_geo,
             move |connection_id, msg, _json| {

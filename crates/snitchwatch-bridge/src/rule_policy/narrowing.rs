@@ -129,8 +129,57 @@ fn compiled(leaf: &Operator) -> Option<regex::Regex> {
 /// Lowercase destinations nobody writes a rule for, and the empty host of a
 /// connection by address. A pattern that matches one was not written for
 /// particular destinations.
-const UNRELATED_HOSTS: &[&str] = &["", "zz9-canary.invalid", "alpha-canary.test"];
-const UNRELATED_IPS: &[&str] = &["203.0.113.7", "198.51.100.249", "2001:db8:5:6::7"];
+const UNRELATED_HOSTS: &[&str] = &[
+    "",
+    "zz9-canary.invalid",
+    "alpha-canary.test",
+    "mid-canary-host.com",
+    "kq7-canary.net",
+    "h2-canary.org",
+    "tw-canary.io",
+    "www.bjqux-canary.com",
+    "canary-host.co.uk",
+    "midcanary",
+    "quxcanary.com",
+];
+const UNRELATED_IPS: &[&str] = &[
+    "203.0.113.7",
+    "198.51.100.249",
+    "98.76.54.32",
+    "2001:db8:5:6::7",
+];
+
+/// Endings tried from one pattern; one with more gets the caution.
+const MAX_WORDS: usize = 64;
+
+/// Whether a host pattern matches an unrelated name under an ending it spells
+/// out itself, as `\.edu$`, `\.(de|ru)$` and `\.com\.au$` do.
+fn covers_an_ending(leaf: &Operator, pattern: &regex::Regex) -> bool {
+    let data = leaf.data.replace("\\.", ".").replace("[.]", ".");
+    let mut words: Vec<&str> = data
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+        .map(|word| word.trim_matches('.'))
+        .filter(|word| is_ending(word))
+        .collect();
+    words.sort_unstable();
+    words.dedup();
+    words.len() > MAX_WORDS
+        || words.iter().any(|word| {
+            let name = format!("midcanaryhost.{word}");
+            pattern.is_match(&name) || pattern.is_match(&name.to_ascii_lowercase())
+        })
+}
+
+/// Whether anyone can register a name under `word`, by the Public Suffix List
+/// (which has some endings only as `*.np`). `home.arpa` is for home networks.
+fn is_ending(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    let listed = |name: &str| {
+        addr::parse_dns_name(name)
+            .is_ok_and(|parsed| parsed.has_known_suffix() && parsed.suffix() == Some(name))
+    };
+    !word.is_empty() && word != "home.arpa" && (listed(&word) || listed(&format!("zz.{word}")))
+}
 
 /// Whether a destination leaf names particular destinations. Stricter than
 /// [`narrows`], for a caution only: nearly everything, one address family
@@ -144,9 +193,10 @@ pub(crate) fn names_destinations(leaf: &Operator) -> bool {
     };
     match leaf.r#type.as_str() {
         "network" => narrows(leaf) && !is_wide(&leaf.data),
-        "regexp" => {
-            compiled(leaf).is_some_and(|p| !unrelated.iter().any(|subject| p.is_match(subject)))
-        }
+        "regexp" => compiled(leaf).is_some_and(|p| {
+            !unrelated.iter().any(|subject| p.is_match(subject))
+                && !(leaf.operand == "dest.host" && covers_an_ending(leaf, &p))
+        }),
         _ => !leaf.data.is_empty(),
     }
 }
@@ -186,6 +236,56 @@ pub fn binds_to_programs(op: &Operator) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_for_one_site_names_its_destination() {
+        for pattern in [
+            r"^(.*\.)?github\.com$",
+            r"\.pypi\.org$",
+            r"^(api|www)\.example\.edu$",
+            r"\.(github|gitlab)\.com$",
+            r"\.bbc\.co\.uk$",
+            r"^mirror[0-9]+\.example\.de$",
+            r"\.mycorp\.de$",
+            // A home or office network.
+            r"\.(local|lan)$",
+            r"\.internal$",
+            r"\.localdomain$",
+            r"\.home\.arpa$",
+        ] {
+            let leaf = leaf("regexp", "dest.host", pattern);
+            assert!(names_destinations(&leaf), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_for_a_whole_ending_names_no_destination() {
+        for pattern in [
+            r"\.edu$",
+            r"\.com\.au$",
+            r"\.(co\.jp|org\.uk)$",
+            r"\.com[.]au$",
+            r"\.me\.uk$",
+            // On the list only as `*.np`.
+            r"\.np$",
+            r"\.github\.io$",
+            "^[^.]+$",
+            "^[a-z0-9.]+$",
+            "^[^-]+$",
+            r"^[a-z]+\.de$",
+        ] {
+            let leaf = leaf("regexp", "dest.host", pattern);
+            assert!(!names_destinations(&leaf), "{pattern}");
+        }
+        let mut upper = leaf("regexp", "dest.host", r"\.EDU$");
+        assert!(!names_destinations(&upper));
+        upper.sensitive = true;
+        assert!(!names_destinations(&upper), "case-sensitive");
+        // More endings than are tried (`*.ck` is on the list).
+        let many: Vec<String> = (0..=MAX_WORDS).map(|i| format!("w{i}.ck")).collect();
+        let many = format!(r"^({})\.example\.com$", many.join("|"));
+        assert!(!names_destinations(&leaf("regexp", "dest.host", &many)));
+    }
 
     fn leaf(r#type: &str, operand: &str, data: &str) -> Operator {
         Operator {

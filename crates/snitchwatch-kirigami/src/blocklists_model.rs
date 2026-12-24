@@ -319,8 +319,9 @@ impl qobject::BlocklistsModel {
         };
         let qt_thread = self.qt_thread();
         let session_handles = handles.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::bridge_dispatch::spawn_feed_until(
             &handles,
+            crate::result_feed::gone(&qt_thread),
             "BlocklistsModel",
             crate::bridge_dispatch::interests_blocklists,
             move |connection_id, _msg, json| {
@@ -463,8 +464,9 @@ impl qobject::BlocklistEntriesModel {
         };
         let qt_thread = self.qt_thread();
         let session_handles = handles.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::result_feed::spawn_reply_feed(
             &handles,
+            crate::result_feed::gone(&qt_thread),
             "BlocklistEntriesModel",
             crate::bridge_dispatch::interests_blocklist_entries,
             move |connection_id, _msg, json| {
