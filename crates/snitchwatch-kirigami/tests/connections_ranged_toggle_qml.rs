@@ -38,7 +38,7 @@ Window {
     id: probe
     visible: true
     width: 800
-    height: 600
+    height: 800
     property var failures: []
     property int phase: 0
     property int resets: 0

@@ -200,8 +200,8 @@ Window {
             const tail = probe.shownTexts(unverified, []).filter(t => t === unverified.programPathTail);
             probe.expect(tail.length === 1 && tail[0].endsWith("/versions/2.1.3"),
                          "fixture: visible tail " + JSON.stringify(tail));
-            probe.expect(unverified.programPathFull.length <= 300 && unverified.programPathFull.indexOf("2.1.3") < 0,
-                         "fixture: full path not capped short of the tail: " + unverified.programPathFull.length);
+            probe.expect(unverified.programPathFull.length > 300 && unverified.programPathFull.endsWith("/versions/2.1.3"),
+                         "the full path is cut: " + unverified.programPathFull.length);
             probe.inOrder(verText, [unverified.programLabel + " ?", tail[0], "v.example:443  tcp"], "unverified");
             probe.expect(verText.split("\n").indexOf(unverified.programPathFull) >= 0, "no fuller path line: " + verText);
         });
@@ -234,6 +234,7 @@ Window {
             const h = probe.headerFor(0, "/usr/bin/python3");
             probe.expect(!h.expanded && h.groupPending === 2, "fixture: " + h.expanded + " " + h.groupPending);
             const text = probe.expectHoldsShown(h, "collapsed header", 5);
+            probe.expect(text.indexOf("/usr/bin/python3") >= 0, "header copy lacks the path: " + text);
             probe.inOrder(text, [h.programLabel, "2 connections", "2 pending", "Last hour", "Today"], "collapsed header");
             const quiet = probe.headerFor(0, "/usr/bin/curl");
             const quietText = probe.expectHoldsShown(quiet, "header, nothing pending", 4);
@@ -272,6 +273,7 @@ Window {
             probe.inOrder(text, [h.programLabel, "2 connections", "2 pending", "Last hour"], "expanded header");
             const domain = probe.headerFor(1, "example.com");
             const domainText = probe.expectHoldsShown(domain, "domain header", 5);
+            probe.expect(domainText.indexOf("/usr/bin/python3") >= 0, "domain copy lacks the path: " + domainText);
             probe.inOrder(domainText, [domain.programLabel, "2 connections", "2 pending"], "domain header");
         });
         probe.step("the rule button's menu does not offer it", null, function () {

@@ -142,14 +142,14 @@ ColumnLayout {
         }
         RowLayout {
             Layout.fillWidth: true
-            RoundedButton {
+            GuardedButton {
                 Layout.fillWidth: true
                 enabled: !!sheet.controller && !sheet.controller.busy
                 text: "Allow"
                 icon.name: "dialog-ok-apply"
                 onClicked: sheet.make("allow")
             }
-            RoundedButton {
+            GuardedButton {
                 Layout.fillWidth: true
                 enabled: !!sheet.controller && !sheet.controller.busy
                 text: "Deny"

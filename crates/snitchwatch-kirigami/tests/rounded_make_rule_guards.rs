@@ -13,12 +13,12 @@ fn count(src: &str, opener: &str) -> usize {
 fn make_rule_sheet_uses_rounded_controls_only() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("qml/MakeRuleSheet.qml");
     let src = std::fs::read_to_string(&path).unwrap();
-    // Open button, Allow, Deny.
-    assert_eq!(count(&src, "RoundedButton {"), 3);
+    // Open button.
+    assert_eq!(count(&src, "RoundedButton {"), 1);
     // Scope and duration.
     assert_eq!(count(&src, "RoundedComboBox {"), 2);
-    // Held-key semantics unchanged: the sheet never used GuardedButton.
-    assert_eq!(count(&src, "GuardedButton {"), 0);
+    // Allow and Deny are rounded too, and drop a held key's repeats.
+    assert_eq!(count(&src, "GuardedButton {"), 2);
     assert_eq!(
         count(&src, "Controls."),
         0,

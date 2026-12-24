@@ -13,7 +13,7 @@ Item {
     property var page
     readonly property var verdictHelper: row.page.inlineVerdicts
     width: ListView.view ? ListView.view.width : implicitWidth
-    implicitHeight: Math.max(Theme.hitMin, content.implicitHeight + verdictCounts.height + Kirigami.Units.smallSpacing * 2)
+    implicitHeight: Math.max(Theme.hitMin, answers.fitted(content.implicitHeight) + verdictCounts.height + Kirigami.Units.smallSpacing * 2)
 
     required property int index
     required property string rowId
@@ -37,6 +37,9 @@ Item {
     required property string groupLabel
     required property int groupTotal
     required property int groupPending
+    required property string groupProgram // these three: domain and host headers
+    required property string groupProgramTail
+    required property string groupProgramPath
     required property int groupAllowed
     required property int groupDenied
     required property int groupBlocklisted
@@ -162,13 +165,12 @@ Item {
             // Part C "Decide later": not a verdict QML builds.
             : choice === "later" ? verdictHelper.decideLater(id)
             : page.submitInlineVerdict(id, choice, true);
-        // The flush may also have given this delegate another row.
-        if (sent && row.rowId === id) row.submitted = true;
+        // The flush may also have pooled this delegate, or given it another row.
+        if (sent && row.enabled && row.rowId === id) row.submitted = true;
     }
 
-    // Deliberately behind `content`: leaf/header row clicks work in
-    // the remaining space, while nested Buttons receive their own
-    // pointer events instead of being swallowed by ItemDelegate.
+    // Deliberately behind the rest: row clicks work in the space left,
+    // while nested Buttons receive their own pointer events.
     MouseArea {
         anchors.fill: parent
         z: 0
@@ -198,14 +200,13 @@ Item {
         id: content
         anchors.fill: parent
         anchors.margins: Kirigami.Units.smallSpacing
-        anchors.bottomMargin: Kirigami.Units.smallSpacing + verdictCounts.height
-        anchors.rightMargin: Kirigami.Units.largeSpacing
+        anchors.bottomMargin: Kirigami.Units.smallSpacing + verdictCounts.height + answers.claimBelow
+        anchors.rightMargin: Kirigami.Units.largeSpacing + answers.claimRight
         z: 1
         spacing: Kirigami.Units.largeSpacing
 
         Item {
-            // Indent nested rows/headers under their ancestors.
-            Layout.preferredWidth: row.depth * Kirigami.Units.gridUnit
+            Layout.preferredWidth: row.depth * (answers.tight ? Kirigami.Units.smallSpacing : Kirigami.Units.gridUnit)
         }
 
         Kirigami.Icon {
@@ -225,7 +226,7 @@ Item {
         }
 
         Kirigami.Icon {
-            visible: !row.isGroupHeader
+            visible: !row.isGroupHeader && !answers.tight
             source: row.appIcon
             fallback: "application-x-executable"
             Layout.preferredWidth: Theme.iconRow
@@ -238,9 +239,11 @@ Item {
             Layout.fillWidth: true
             spacing: 0
             ProgramLabel {
-                Layout.fillWidth: true
+                id: programName; Layout.fillWidth: true
                 src: row
                 bold: row.pending
+                showTail: row.programPathTail !== ""
+                wraps: true
             }
             Controls.Label {
                 textFormat: Text.PlainText
@@ -248,7 +251,7 @@ Item {
                 text: row.actions.hostLine(row)
                 opacity: 0.7
                 font: Kirigami.Theme.smallFont
-                elide: Text.ElideMiddle
+                elide: Text.ElideMiddle; wrapMode: row.pending ? Text.WrapAnywhere : Text.NoWrap
                 Layout.fillWidth: true
             }
             Controls.Label { objectName: "heldBackLabel"; visible: row.pending && row.retriedCount > 0; textFormat: Text.PlainText; opacity: 0.7; font: Kirigami.Theme.smallFont
@@ -256,7 +259,7 @@ Item {
         }
 
         Controls.Label {
-            objectName: "verdictLabel"
+            id: verdictShown; objectName: "verdictLabel"
             visible: !row.isGroupHeader
             textFormat: Text.PlainText
             text: row.actions.verdictText(row)
@@ -264,37 +267,34 @@ Item {
             Layout.alignment: Qt.AlignVCenter
         }
 
-        ProgramLabel {
+        HeaderTitle {
+            id: title
             visible: row.isGroupHeader
             Layout.fillWidth: true
             src: row
-            bold: row.groupLevel < 2
-            labelColor: row.groupPending > 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+            packed: answers.stacked
         }
+    }
 
-        Controls.Label {
-            visible: row.isGroupHeader
-            text: row.actions.totalText(row)
-            color: Kirigami.Theme.disabledTextColor
-            Layout.alignment: Qt.AlignVCenter
-        }
-
-        GroupPendingBadge {
-            visible: row.isGroupHeader && row.groupPending > 0
-            count: row.groupPending
-        }
-
+    RowAnswers {
+        id: answers
+        owner: row
+        // A header's title stays whole beside its buttons, else they go under it.
+        // A pending row's name, marker and path tail likewise, beside its verdict.
+        room: row.isGroupHeader ? title.oneLine + Kirigami.Units.gridUnit * 3 : Math.max(answers.textRoom,
+            row.pending ? programName.implicitWidth + verdictShown.implicitWidth + Kirigami.Units.gridUnit * 6 : 0)
         // Batch pending decisions at every tree level. The subtree includes
         // collapsed and filtered descendants, always within this program.
-        RowLayout {
+        FitGrid {
             visible: row.isGroupHeader && row.groupPending > 0
-            spacing: Kirigami.Units.smallSpacing
+            available: answers.available
 
             VerdictButton {
                 id: batchAllowButton
                 answers: row
                 choice: "allow"
                 batch: true
+                Accessible.name: row.actions.answerName(row, text)
                 Keys.onBacktabPressed: row.ListView.view.focusCurrent()
                 enabled: !row.submitted
                 text: "Allow all (" + row.groupPending + ")"
@@ -306,6 +306,7 @@ Item {
                 answers: row
                 choice: "deny"
                 batch: true
+                Accessible.name: row.actions.answerName(row, text)
                 enabled: !row.submitted
                 text: "Deny all (" + row.groupPending + ")"
                 icon.name: "edit-delete-remove"
@@ -320,9 +321,9 @@ Item {
         // firewall restarts where it can (see InlineVerdicts.qml). Disabled
         // after one click (see `row.submitted`'s doc comment) until the round
         // trip flips `pending` and resets the guard.
-        RowLayout {
+        FitGrid {
             visible: !row.isGroupHeader && row.pending
-            spacing: Kirigami.Units.smallSpacing
+            available: answers.available
 
             VerdictButton {
                 id: rowAllowButton
@@ -331,6 +332,7 @@ Item {
                 Keys.onBacktabPressed: row.ListView.view.focusCurrent()
                 enabled: !row.submitted
                 text: !row.isGroupHeader && row.pending ? (row.liveRevision, verdictHelper.allowLabel(row.rowId)) : "Allow"
+                Accessible.name: row.actions.answerName(row, text)
                 icon.name: "dialog-ok-apply"
                 onClicked: row.decideOnce("allow", false, rowAllowButton)
             }
@@ -340,6 +342,7 @@ Item {
                 choice: "deny"
                 enabled: !row.submitted
                 text: "Deny"
+                Accessible.name: row.actions.answerName(row, text)
                 icon.name: "edit-delete-remove"
                 explanation: row.denyText
                 onClicked: row.decideOnce("deny", false, rowDenyButton)
@@ -347,9 +350,9 @@ Item {
             DecideLaterButton {
                 id: decideLaterButton
                 objectName: "decideLaterButton"
+                Accessible.name: row.actions.answerName(row, text, true)
                 property string drawn: ""
-                visible: row.decideLaterOffered
-                enabled: !row.submitted
+                focusPolicy: Qt.TabFocus; visible: row.decideLaterOffered; enabled: !row.submitted
                 onPressed: drawn = row.drawnAnswer("later", false)
                 onCanceled: drawn = ""
                 onEnabledChanged: if (!enabled) focus = false

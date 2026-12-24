@@ -39,6 +39,7 @@ Window {
     height: 600
     property var failures: []
     property int step: 0
+    property int waited: 0
 
     ConnectionsPage {
         id: page
@@ -127,6 +128,9 @@ Window {
                          "oldest pending row must start without a delegate");
         },
         function () {
+            // Under load the next tick can come before the queued runAuto():
+            // take this step again until it has run.
+            if (page.autoIds.length > 0 && probe.waited++ < 40) { probe.step--; return; }
             probe.expect(page.inspecting && page.inspectId === "pA",
                          "grouped auto-select chose '" + page.inspectId + "', not the oldest pending row");
             const list = page.connectionList;
