@@ -8,11 +8,11 @@
 // sets `returnActivates` (the learning banner's Stop learning and Review) is
 // also clicked by a fresh Return or Enter press; an auto-repeated one never.
 import QtQuick
+import com.snitchwatch.shell
 
 RoundedButton {
     id: button
     property bool returnActivates: false
-    readonly property var clickKeys: [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select]
     Keys.priority: Keys.BeforeItem
     Keys.onPressed: event => {
         if (button.returnActivates && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
@@ -22,12 +22,12 @@ RoundedButton {
             event.accepted = true;
             return;
         }
-        if (event.isAutoRepeat && button.clickKeys.includes(event.key)) {
+        if (event.isAutoRepeat && Theme.clickKeys.includes(event.key)) {
             event.accepted = true;
         }
     }
     Keys.onReleased: event => {
-        if (event.isAutoRepeat && button.clickKeys.includes(event.key)) {
+        if (event.isAutoRepeat && Theme.clickKeys.includes(event.key)) {
             event.accepted = true;
         }
     }

@@ -40,10 +40,9 @@ Window {
         }
     }
     ConnectionsModel { id: model }
-    ConnectionsPage { id: page; anchors.fill: parent; model: model; bridgeFeed: feedStub }
-    Connections {
-        target: page.inlineVerdicts
-        function onExplained(text) { probe.notices = probe.notices.concat([text]); }
+    ConnectionsPage {
+        id: page; anchors.fill: parent; model: model; bridgeFeed: feedStub
+        function showPassiveNotice(text) { probe.notices = probe.notices.concat([text]); }
     }
     TestCase { id: tc; name: "press"; when: false }
 
@@ -191,6 +190,108 @@ Window {
         probe.heldMenu("menu, nothing changes", nothing, nothing, both);
         probe.heldMenu("menu, a row buffered before the press", buffered, nothing, []);
         probe.heldMenu("menu, a row arrives while pressed", nothing, () => { buffered(); probe.flush(); }, []);
+    }
+
+    // Open the header's Actions menu over a1 and a2.
+    function openMenu(name) {
+        probe.group();
+        probe.add(() => probe.mouse(probe.button("process:/usr/bin/app", "Actions"), "mouseClick"));
+        probe.add(() => {}, () => page.connectionActions.menu.opened && probe.menuItem(name).height > 0);
+    }
+    function closeMenu() {
+        probe.add(() => { page.connectionActions.close(); page.levelRules.confirmDialog.close(); });
+        probe.add(() => {}, () => !page.connectionActions.menu.visible && !page.levelRules.confirmDialog.visible);
+    }
+
+    // The menu is open; `change` what is pending, then pick the item.
+    function openedMenu(what, choice, change, expected) {
+        const name = choice + "PendingAction";
+        probe.openMenu(name);
+        probe.add(change);
+        probe.add(() => {
+            probe.mouse(probe.menuItem(name), "mouseClick");
+            probe.expectSent(expected, what);
+            probe.expect(expected.length > 0 || probe.notices.length === 1,
+                         what + ": notices " + JSON.stringify(probe.notices));
+        });
+        probe.closeMenu();
+    }
+
+    // Space is already down when the focus arrives on the item.
+    function repeatOnMenuItem(name) {
+        probe.openMenu(name);
+        probe.add(() => {
+            const item = probe.menuItem(name);
+            item.forceActiveFocus(Qt.TabFocusReason);
+            probe.expect(item.activeFocus, name + " has no focus");
+            tc.keyPress(Qt.Key_Space, Qt.GroupSwitchModifier);
+            tc.keyRelease(Qt.Key_Space, Qt.GroupSwitchModifier);
+            tc.keyRelease(Qt.Key_Space);
+            probe.expectSent([], name + " under a held Space");
+            // A triggered item closes its menu.
+            probe.expect(page.connectionActions.menu.opened, name + " was triggered by a held Space");
+        });
+        probe.closeMenu();
+    }
+
+    // Domain (level 1) and host (level 2) headers: nothing changes, both send.
+    function headerAt(level) {
+        probe.list.forceLayout();
+        for (let i = 0; i < probe.list.count; ++i) {
+            const it = probe.list.itemAtIndex(i);
+            if (it && it.isGroupHeader && it.groupLevel === level) return it;
+        }
+        return null;
+    }
+    function levelMenu(level, choice, expected) {
+        const name = choice + "PendingAction";
+        const what = "menu on a level " + level + " header, nothing changes, " + choice;
+        let token = "";
+        probe.group();
+        probe.add(() => { if (!probe.headerAt(1)) model.toggleProcessGroup("/usr/bin/app"); });
+        if (level === 2) probe.add(() => {
+            if (!probe.headerAt(2)) model.toggleDomainGroup("/usr/bin/app", "example.com");
+        }, () => !!probe.headerAt(1));
+        probe.add(() => {
+            token = Durations.defaultToken;
+            Durations.defaultToken = "this_time";
+            probe.mouse(probe.find(probe.headerAt(level), it => it.clicked !== undefined && it.visible
+                                   && String(it.text).indexOf("Actions") === 0), "mouseClick");
+        }, () => !!probe.headerAt(level));
+        probe.add(() => {}, () => page.connectionActions.menu.opened && probe.menuItem(name).height > 0);
+        probe.add(() => {
+            probe.mouse(probe.menuItem(name), "mouseClick");
+            probe.expectSent(expected, what);
+            Durations.defaultToken = token;
+        });
+        probe.closeMenu();
+    }
+
+    function openedMenuCases() {
+        probe.levelMenu(1, "allow", ["allow a1 this_time", "allow a2 this_time"]);
+        probe.levelMenu(2, "allow", ["allow a1 this_time"]);
+        const denied = ["deny a1 until_restart", "deny a2 until_restart"];
+        const swap = () => {
+            probe.buffer("removeConnectionRows", { ids: ["a1", "a2"] });
+            probe.buffer("insertConnectionRows", { rows: [probe.row("b1")] });
+            probe.flush();
+        };
+        probe.openedMenu("menu left open, nothing changes", "deny", () => {}, denied);
+        let token = "";
+        probe.add(() => { token = Durations.defaultToken; Durations.defaultToken = "this_time"; });
+        probe.openedMenu("menu left open, nothing changes, Allow", "allow", () => {},
+                         ["allow a1 this_time", "allow a2 this_time"]);
+        probe.add(() => Durations.defaultToken = token);
+        probe.openedMenu("menu left open, other requests took their place", "allow", swap, []);
+        probe.openedMenu("menu left open, other requests took their place, Deny", "deny", swap, []);
+        probe.openedMenu("menu left open, a buffered row", "allow",
+                         () => probe.buffer("insertConnectionRows", { rows: [probe.row("a3")] }), []);
+        probe.openedMenu("menu left open, a row's host changed", "deny", () => {
+            probe.apply("updateConnectionRows", { rows: [probe.elsewhere("a1")] });
+            probe.flush();
+        }, []);
+        for (const name of ["allowPendingAction", "denyPendingAction", "allowGroupRuleAction", "denyGroupRuleAction"])
+            probe.repeatOnMenuItem(name);
     }
 
     function flat(count) {
@@ -397,6 +498,7 @@ Window {
             if (probe.steps.length === 0) {
                 probe.headerCases();
                 probe.menuCases();
+                probe.openedMenuCases();
                 probe.leafCases();
                 probe.pressCases();
                 probe.focusCases();

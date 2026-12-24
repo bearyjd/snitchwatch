@@ -45,8 +45,11 @@ Item {
         if (!row.isGroupHeader) {
             try { research = JSON.parse(researchModel.researchTargetFor(row.rowId)); } catch (e) {}
         }
+        // What a header's pending items would answer, as the menu opens.
+        const group = choice => row.isGroupHeader ? actions.page.inlineVerdicts.drawnGroup(row.ruleProgram,
+            row.groupLevel, row.ruleKey, row.groupParentKey, choice, row.sourceSession) : "";
         return { details: details, research: research, destKind: dest.kind, destKey: dest.key, durationToken: duration, decisionDefault: Durations.defaultToken,
-            allowPayload: allowPayload, denyPayload: denyPayload,
+            allowPayload: allowPayload, denyPayload: denyPayload, allowDrawn: group("allow"), denyDrawn: group("deny"),
             scopeText: row.isGroupHeader ? scopePreview.describe(actions.page.levelRules.model, row.groupLevel, row.ruleProgram, row.ruleKey, duration)
                 : actions.page.inlineVerdicts.scopeFor(allowPayload),
             rowId: row.rowId, pending: row.pending, header: row.isGroupHeader,
@@ -94,18 +97,8 @@ Item {
         return lines.filter(line => line !== "").join("\n");
     }
 
-    // What a press on a header's pending item would answer; a leaf is held to
-    // the snapshot the menu opened with.
-    property string drawn: ""
-    function drawnNow(choice) {
-        const n = actions.target;
-        return n && n.header ? actions.page.inlineVerdicts.drawnGroup(n.program, n.level, n.key,
-            n.domain, choice, n.session) : "";
-    }
-
     function show(target, anchor, x, y, rulesOnly) {
         menu.close();
-        actions.drawn = "";
         actions.target = target;
         actions.rulesOnly = rulesOnly;
         actions.submitted = false;
@@ -169,28 +162,26 @@ Item {
             + (payload.duration === "this_time" ? "; this request only, no remembered rule" : "");
     }
 
+    // Whether `choice` would still answer what the menu opened on.
     function decisionUnchanged(n, choice) {
-        if (n.header) return choice === "deny" || n.decisionDefault === Durations.defaultToken;
+        if (n.header) return (choice === "deny" || n.decisionDefault === Durations.defaultToken)
+            && (choice === "deny" ? n.denyDrawn : n.allowDrawn) === actions.page.inlineVerdicts.drawnGroup(
+                n.program, n.level, n.key, n.domain, choice, n.session);
         const captured = choice === "deny" ? n.denyPayload : n.allowPayload;
         return JSON.stringify(captured) === JSON.stringify(actions.page.inlineVerdicts.payloadFor(n.rowId, choice));
     }
 
     function decide(choice) {
         const n = actions.target;
-        const drawn = actions.drawn;
-        actions.drawn = "";
         if (!actions.valid() || actions.submitted) return;
-        if (!n.header) {
-            // Flush grouped updates only on dispatch, never from model callbacks.
-            actions.page.model.pendingRowIdsForProcess("");
-            if (!actions.valid() || !actions.page.model.isPendingRow(n.rowId)) return;
-        }
+        // Flush grouped updates only on dispatch, never from model callbacks.
+        actions.page.model.pendingRowIdsForProcess("");
+        if (!n.header && (!actions.valid() || !actions.page.model.isPendingRow(n.rowId))) return;
         if (!actions.decisionUnchanged(n, choice)) {
             actions.close();
             actions.page.showPassiveNotice("The decision details changed. Open the menu again to review them.");
             return;
         }
-        if (n.header && !actions.page.inlineVerdicts.stillDrawn(drawn, actions.drawnNow(choice))) return;
         actions.submitted = true;
         if (n.header) {
             actions.page.inlineVerdicts.submitGroupBatch(n.program, n.level, n.key,
@@ -288,33 +279,29 @@ Item {
             enabled: actions.valid() && actions.target.rowText !== ""
             onTriggered: if (actions.valid()) clipboard.copy(actions.target.rowText)
         }
-        Controls.MenuItem {
+        GuardedMenuItem {
             objectName: "allowPendingAction"
             visible: !actions.rulesOnly && !!actions.target && (actions.target.header ? actions.target.count > 0 : actions.target.pending)
             height: visible ? implicitHeight : 0
             enabled: actions.connected && !actions.submitted
             text: actions.pendingLabel("allow")
             contentItem: Controls.Label { objectName: "allowPendingPreview"; text: parent.text; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-            onPressed: actions.drawn = actions.drawnNow("allow")
-            onCanceled: actions.drawn = ""
             onTriggered: actions.decide("allow")
         }
-        Controls.MenuItem {
+        GuardedMenuItem {
             objectName: "denyPendingAction"
             visible: !actions.rulesOnly && !!actions.target && (actions.target.header ? actions.target.count > 0 : actions.target.pending)
             height: visible ? implicitHeight : 0
             enabled: actions.connected && !actions.submitted
             text: actions.pendingLabel("deny")
             contentItem: Controls.Label { objectName: "denyPendingPreview"; text: parent.text; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-            onPressed: actions.drawn = actions.drawnNow("deny")
-            onCanceled: actions.drawn = ""
             onTriggered: actions.decide("deny")
         }
         Controls.MenuSeparator {
             visible: !actions.rulesOnly && !!actions.target && actions.target.header && actions.target.count > 0
             height: visible ? implicitHeight : 0
         }
-        Controls.MenuItem {
+        GuardedMenuItem {
             objectName: "allowGroupRuleAction"
             visible: !!actions.target && actions.target.header && actions.target.ruleState === "none"
             height: visible ? implicitHeight : 0
@@ -323,7 +310,7 @@ Item {
                 : "Allow this " + actions.scope + " for this app"
             onTriggered: actions.create("allow")
         }
-        Controls.MenuItem {
+        GuardedMenuItem {
             objectName: "denyGroupRuleAction"
             visible: !!actions.target && actions.target.header && actions.target.ruleState === "none"
             height: visible ? implicitHeight : 0
@@ -332,7 +319,7 @@ Item {
                 : "Deny this " + actions.scope + " for this app"
             onTriggered: actions.create("deny")
         }
-        Controls.MenuItem {
+        GuardedMenuItem {
             objectName: "removeGroupRuleAction"
             visible: !!actions.target && actions.target.header
                 && (actions.target.ruleState === "allow" || actions.target.ruleState === "deny")

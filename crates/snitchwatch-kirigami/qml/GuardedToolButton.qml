@@ -1,7 +1,7 @@
-// A tool button that ignores a Space auto-repeat (see GuardedButton). Qt
-// clicks a button on the release of an auto-repeat, so a key still held
-// while the focus arrives would apply a scope or move the camera. A held
-// key's own final release still clicks it once; Return and Enter never do.
+// A tool button that ignores an auto-repeat of a key that clicks (see
+// GuardedButton). Qt clicks a button on the release of an auto-repeat, so a
+// key still held while the focus arrives would apply a scope or move the
+// camera. A held key's own final release still clicks it once.
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Controls.impl as Impl
@@ -30,12 +30,12 @@ Controls.ToolButton {
     }
     Keys.priority: Keys.BeforeItem
     Keys.onPressed: event => {
-        if (event.key === Qt.Key_Space && event.isAutoRepeat) {
+        if (event.isAutoRepeat && Theme.clickKeys.includes(event.key)) {
             event.accepted = true;
         }
     }
     Keys.onReleased: event => {
-        if (event.key === Qt.Key_Space && event.isAutoRepeat) {
+        if (event.isAutoRepeat && Theme.clickKeys.includes(event.key)) {
             event.accepted = true;
         }
     }

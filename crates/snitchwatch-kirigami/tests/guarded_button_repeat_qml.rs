@@ -1,5 +1,6 @@
-//! A held key must not press a GuardedButton: Qt clicks on Space, and some
-//! platform themes also on Return, Enter or Select.
+//! A held key must not press a GuardedButton, GuardedToolButton or
+//! GuardedMenuItem: Qt clicks on Space, and some platform themes also on
+//! Return, Enter or Select.
 use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 #[allow(unused_imports)]
 use snitchwatch_kirigami::bridge_bindings as _;
@@ -19,6 +20,7 @@ fn a_repeated_click_key_is_dropped() {
     let qml = r#"
 import QtQuick
 import QtQuick.Window
+import QtQuick.Controls as Controls
 import QtTest
 import com.snitchwatch.shell
 
@@ -36,6 +38,12 @@ Window {
         Column {
             GuardedButton { id: plain; text: "Plain"; onClicked: probe.clicks++ }
             GuardedButton { id: returning; text: "Return"; returnActivates: true; onClicked: probe.clicks++ }
+            GuardedToolButton { id: tool; text: "Tool"; onClicked: probe.clicks++ }
+        }
+        Controls.Menu {
+            id: menu
+            popupType: Controls.Popup.Item
+            GuardedMenuItem { id: entry; text: "Item"; onTriggered: probe.clicks++ }
         }
     }
     TestCase { id: tc; name: "repeat"; when: false }
@@ -46,9 +54,11 @@ Window {
         onTriggered: {
             if (!probe.active) { probe.requestActivate(); return; }
             stop();
-            for (const button of [plain, returning]) {
+            for (const button of [plain, returning, tool, entry]) {
                 for (const key of ["Space", "Return", "Enter", "Select"]) {
+                    if (button === entry) menu.open();
                     button.forceActiveFocus();
+                    if (!button.activeFocus) console.warn("REPEAT_FAILURE " + button.text + " has no focus");
                     probe.clicks = 0;
                     probe.passed = 0;
                     for (let i = 0; i < 3; ++i) {
@@ -58,8 +68,21 @@ Window {
                     if (probe.clicks !== 0 || probe.passed !== 0)
                         console.warn("REPEAT_FAILURE " + button.text + " " + key + ": clicks "
                                      + probe.clicks + ", passed on " + probe.passed);
+                    if (button === entry) menu.close();
+                }
+                // A key pressed elsewhere and let go here clicks nothing.
+                if (button === entry) menu.open();
+                button.forceActiveFocus();
+                for (const key of ["Space", "Return", "Enter", "Select"]) {
+                    probe.clicks = 0;
+                    tc.keyRelease(Qt["Key_" + key]);
+                    if (probe.clicks !== 0)
+                        console.warn("REPEAT_FAILURE " + button.text + " " + key + " release only: clicks "
+                                     + probe.clicks);
                 }
                 // A fresh press still clicks, once.
+                if (button === entry) menu.open();
+                button.forceActiveFocus();
                 probe.clicks = 0;
                 tc.keyClick(Qt.Key_Space);
                 if (probe.clicks !== 1) console.warn("REPEAT_FAILURE " + button.text + ": Space clicks " + probe.clicks);
