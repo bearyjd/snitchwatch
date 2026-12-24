@@ -217,7 +217,7 @@ impl ReviewSession {
             .map(|p| {
                 p.top_destinations(n)
                     .into_iter()
-                    .map(|(host, count)| (crate::app_names::sanitize_display(&host), count))
+                    .map(|(host, count)| (crate::app_names::escape_hidden(&host), count))
                     .collect()
             })
             .unwrap_or_default()

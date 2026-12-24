@@ -9,6 +9,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as Controls
 import org.kde.kirigami as Kirigami
+import com.snitchwatch.shell
 
 Controls.Dialog {
     id: dialog
@@ -31,6 +32,11 @@ Controls.Dialog {
         && dialog.summary.confirmed.every(given => given === true)
     property alias applyButton: applyButton
     property alias lineList: lineRepeater
+
+    // An entry's lines: our sentence, the path, the name.
+    function parts(entry) {
+        return entry.split("\n").map(line => Theme.inOrder(line));
+    }
 
     parent: Controls.Overlay.overlay
     anchors.centerIn: parent
@@ -64,12 +70,50 @@ Controls.Dialog {
             spacing: Kirigami.Units.smallSpacing
             model: dialog.summary === null ? [] : dialog.summary.lines
             Controls.ScrollBar.vertical: Controls.ScrollBar {}
-            delegate: Controls.Label {
+            // One frame per rule: a program path can wrap like a new sentence,
+            // so only the frame says where a rule ends. Clipped, so stacked
+            // marks can't paint over the rule above.
+            delegate: Rectangle {
+                id: frame
                 required property string modelData
                 width: ListView.view.width - Kirigami.Units.gridUnit
-                wrapMode: Text.WrapAnywhere
-                textFormat: Text.PlainText
-                text: modelData
+                height: ruleText.implicitHeight + 2 * Kirigami.Units.smallSpacing
+                clip: true
+                color: "transparent"
+                radius: Kirigami.Units.smallSpacing
+                border.width: 1
+                border.color: Kirigami.Theme.disabledTextColor
+                Column {
+                    id: ruleText
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        top: parent.top
+                        margins: Kirigami.Units.smallSpacing
+                    }
+                    Repeater {
+                        model: dialog.parts(frame.modelData)
+                        delegate: Controls.Label {
+                            required property int index
+                            required property string modelData
+                            leftPadding: index > 0 ? Kirigami.Units.gridUnit : 0
+                            width: ruleText.width
+                            clip: true
+                            wrapMode: Text.WrapAnywhere
+                            textFormat: Text.PlainText
+                            text: modelData
+                            // The path and name: indented and shaded, so none
+                            // of their lines can pass for our own.
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.leftMargin: Kirigami.Units.smallSpacing
+                                z: -1
+                                visible: index > 0
+                                color: Qt.alpha(Kirigami.Theme.textColor, Theme.fillOpacity)
+                            }
+                        }
+                    }
+                }
             }
         }
         Controls.Label {
@@ -88,30 +132,57 @@ Controls.Dialog {
             Layout.preferredHeight: Math.min(contentHeight, Kirigami.Units.gridUnit * 8)
             visible: count > 0
             clip: true
+            // Makes them all: Tab only reaches the ones that exist.
+            cacheBuffer: 1000000
             spacing: Kirigami.Units.smallSpacing
             model: dialog.summary === null ? [] : dialog.summary.extras
             Controls.ScrollBar.vertical: Controls.ScrollBar {}
             delegate: RowLayout {
+                id: extra
                 required property int index
                 required property string modelData
                 width: ListView.view.width - Kirigami.Units.gridUnit
                 Controls.CheckBox {
                     id: extraBox
                     objectName: "extra-" + index
+                    // Beside the warning, however long the path is.
+                    Layout.alignment: Qt.AlignTop
                     checked: dialog.summary !== null && dialog.summary.confirmed[index] === true
-                    Accessible.name: "Confirm: " + modelData
+                    Accessible.name: "Confirm: " + modelData.replace(/\n/g, " ")
+                    // Reached by keyboard: scroll its warning into view.
+                    onVisualFocusChanged: if (visualFocus) extraList.positionViewAtIndex(index, ListView.Beginning)
                     onToggled: {
                         dialog.controller.setExtraConfirmed(index, checked);
                         checked = Qt.binding(() => dialog.summary !== null
                             && dialog.summary.confirmed[index] === true);
                     }
                 }
-                Controls.Label {
+                Column {
+                    id: extraText
                     Layout.fillWidth: true
-                    wrapMode: Text.WrapAnywhere
-                    textFormat: Text.PlainText
-                    font.bold: true
-                    text: modelData
+                    Repeater {
+                        model: dialog.parts(extra.modelData)
+                        delegate: Controls.Label {
+                            required property int index
+                            required property string modelData
+                            leftPadding: index > 0 ? Kirigami.Units.gridUnit : 0
+                            width: extraText.width
+                            clip: true
+                            wrapMode: Text.WrapAnywhere
+                            textFormat: Text.PlainText
+                            font.bold: true
+                            text: modelData
+                            // The path and name: indented and shaded, so none
+                            // of their lines can pass for our own.
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.leftMargin: Kirigami.Units.smallSpacing
+                                z: -1
+                                visible: index > 0
+                                color: Qt.alpha(Kirigami.Theme.textColor, Theme.fillOpacity)
+                            }
+                        }
+                    }
                     TapHandler {
                         onTapped: {
                             extraBox.toggle();

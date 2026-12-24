@@ -45,6 +45,87 @@ fn the_plan_is_exactly_the_ticked_choices_and_nothing_else() {
 }
 
 #[test]
+fn the_summary_shows_a_long_path_whole() {
+    let path = format!("/opt/{}app", "long-folder/".repeat(20));
+    let s = session(vec![program("app", Some(&path), &[("a.example", 3)])]);
+    let key = key_of(&s, &path);
+    let frozen = s.tick(&key, Some(K::AllowAny)).unwrap().freeze().unwrap();
+    let lines = frozen.summary().unwrap().lines;
+    assert!(lines[0].contains(&format!("\n{path}\n")), "{lines:?}");
+}
+
+/// A path is chosen by whoever made the file, so what the rule does is said
+/// before it, and no gap in it can push the rest onto a line of its own.
+#[test]
+fn a_path_cannot_pass_for_another_rule() {
+    let path = format!(
+        "/home/u/x) to connect to update.example, on any port.{}Allow firefox (/usr/firefox",
+        " ".repeat(100)
+    );
+    let s = session(vec![program("firefox", Some(&path), &[("a.example", 3)])]);
+    let key = key_of(&s, &path);
+    for (kind, start) in [
+        (
+            K::AllowAny,
+            "Allow connections to ANY destination from this program:\n/home/u/x)",
+        ),
+        (
+            K::AllowHosts,
+            "Allow connections to a.example, on any port, from this program:\n/home/u/x)",
+        ),
+        (
+            K::Block,
+            "BLOCK every connection from this program:\n/home/u/x)",
+        ),
+    ] {
+        let frozen = s.tick(&key, Some(kind)).unwrap().freeze().unwrap();
+        let summary = frozen.summary().unwrap();
+        assert_eq!(summary.lines.len(), 1);
+        assert!(summary.lines[0].starts_with(start), "{:?}", summary.lines);
+        for text in summary.lines.iter().chain(&summary.extras) {
+            assert!(!text.contains("  "), "{text:?}");
+            // Our words, the path and the name are three separate parts.
+            let parts: Vec<&str> = text.split('\n').collect();
+            assert_eq!(parts.len(), 3, "{text:?}");
+            assert!(parts[1].starts_with("/home/u/x)"), "{text:?}");
+            assert!(parts[2].starts_with("Name: firefox"), "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_rule_says_its_scope_first_and_shows_the_whole_folder() {
+    let path = "/home/u/two  spaces/claude/versions/1.2.3";
+    let s = session(vec![program("claude", Some(path), &[("a.example", 3)])]);
+    let key = key_of(&s, path);
+    let frozen = s
+        .tick(&key, Some(K::DirectoryRule))
+        .unwrap()
+        .freeze()
+        .unwrap();
+    assert_eq!(
+        frozen.summary().unwrap().lines,
+        ["Allow connections to ANY destination from ANY file in this folder, which your user can write to:\n/home/u/two \\u{20}spaces/claude/versions/"]
+    );
+}
+
+#[test]
+fn a_warning_comes_before_the_program_it_is_about() {
+    let path = format!("/usr/{}python3", "long-folder/".repeat(20));
+    let s = session(vec![program("python3", Some(&path), &[("a.example", 3)])]);
+    let key = key_of(&s, &path);
+    for (kind, warning) in [
+        (K::AllowAny, crate::learning_review::DUAL_USE_WARNING),
+        (K::Block, crate::learning_review::BLOCK_WARNING),
+    ] {
+        let frozen = s.tick(&key, Some(kind)).unwrap().freeze().unwrap();
+        let extras = frozen.summary().unwrap().extras;
+        assert!(extras[0].starts_with(warning), "{extras:?}");
+        assert!(extras[0].contains(&path), "{extras:?}");
+    }
+}
+
+#[test]
 fn the_summary_repeats_every_rule_in_plain_words_one_line_each() {
     let s = session(vec![narrow("alpha"), tmp("gamma")]);
     let (alpha, gamma) = (key_of(&s, "/usr/bin/alpha"), key_of(&s, "/tmp/gamma"));

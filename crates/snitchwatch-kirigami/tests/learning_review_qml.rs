@@ -166,6 +166,45 @@ fn every_label_in_the_review_files_is_plain_text() {
     }
 }
 
+/// A program path can wrap like a new sentence, or stack marks above its line:
+/// each rule has its own frame, and nothing is painted outside it.
+#[test]
+fn each_rule_in_the_summary_has_its_own_clipped_frame() {
+    let dialog = code_lines(source("LearningSummaryDialog.qml"));
+    let list = &blocks(&dialog, "ListView {")[0];
+    let frame = &blocks(list, "delegate: Rectangle {")[0];
+    let own = frame.split("Column {").next().unwrap();
+    assert!(own.contains("border.width: 1") && own.contains("clip: true"));
+    // The rule, the path and the name are separate labels, so text that
+    // paints outside its own line cannot reach another part.
+    let extras = &blocks(&dialog, "ListView {")[1];
+    for part in [frame, extras] {
+        let label = &blocks(part, "Controls.Label {")[0];
+        assert!(part.contains(r#"model: dialog.parts("#), "{part}");
+        assert!(label.contains("clip: true"), "{label}");
+        // The path and name are indented and shaded: no wrapped line can
+        // start where our own sentence does.
+        assert!(label.contains("leftPadding: index > 0"), "{label}");
+        assert!(label.contains("visible: index > 0"), "{label}");
+    }
+    let row = code_lines(source("LearningReviewRow.qml"));
+    for text in [
+        "programPathFull",
+        "row.noteText(modelData)",
+        "row.onlyText(modelData)",
+        "row.hostLine(modelData)",
+        "text: modelData\n",
+    ] {
+        assert!(
+            blocks(&row, "Controls.Label {")
+                .iter()
+                .any(|l| l.contains(text) && l.contains("clip: true")),
+            "{text}"
+        );
+    }
+    assert!(blocks(&row, "ProgramLabel {")[0].contains("clip: true"));
+}
+
 #[test]
 fn buttons_carry_fixed_text_and_tick_boxes_none() {
     for (name, src) in FILES {
@@ -421,10 +460,14 @@ fn the_limits_are_eight_lines_each_scanned_and_the_button_rows_wrap() {
 fn many_rules_are_listed_in_list_views_not_repeaters() {
     for name in ["LearningSummaryDialog.qml", "LearningProgressList.qml"] {
         let code = code_lines(source(name));
-        assert!(
-            !code.contains("Repeater {"),
-            "{name} instantiates every rule"
-        );
+        // A Repeater makes all its items at once: fine for the few lines of
+        // one entry, not for the rules.
+        for repeater in blocks(&code, "Repeater {") {
+            assert!(
+                repeater.contains("model: dialog.parts("),
+                "{name} instantiates every rule"
+            );
+        }
         assert!(code.contains("ListView {"), "{name}");
     }
 }

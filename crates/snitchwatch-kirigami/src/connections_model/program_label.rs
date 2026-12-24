@@ -7,7 +7,7 @@
 //! tail of the real path (the QML also shows the full path in a tooltip).
 
 use super::*;
-use crate::app_names::{friendly_name, is_stripped, sanitize_display, ProgramName};
+use crate::app_names::{escape_hidden, friendly_name, sanitize_display, ProgramName};
 
 /// Label for a program given its path (if known) and raw process name.
 pub(super) fn program_label_for(process_path: Option<&str>, raw: &str) -> ProgramName {
@@ -54,18 +54,7 @@ const MAX_FULL_CHARS: usize = 300;
 /// (`\n`, `\u{202e}`), never stripped, so an RLO cannot reorder the real
 /// path. Capped at [`MAX_FULL_CHARS`] with a trailing `…`; empty for no path.
 pub fn path_full_display(path: &str) -> String {
-    let escaped: String = path
-        .chars()
-        .map(|c| match c {
-            '\n' => "\\n".to_string(),
-            '\r' => "\\r".to_string(),
-            '\t' => "\\t".to_string(),
-            c if c != ' ' && (c.is_whitespace() || is_stripped(c)) => {
-                format!("\\u{{{:x}}}", c as u32)
-            }
-            c => c.to_string(),
-        })
-        .collect();
+    let escaped = escape_hidden(path);
     if escaped.chars().count() <= MAX_FULL_CHARS {
         return escaped;
     }
@@ -106,7 +95,7 @@ pub(super) fn role_for_program_header(key: &str, label: &str, role: i32) -> QVar
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_names::NameSource;
+    use crate::app_names::{is_stripped, NameSource};
 
     const VERSIONED: &str = "/home/u/.local/share/claude/versions/2.1.308";
     const CRAFTED: &str = "/home/u/x/claude/versions/9.9";

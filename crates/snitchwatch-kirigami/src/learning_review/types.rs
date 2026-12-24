@@ -56,6 +56,7 @@ pub enum NonSelectable {
     NotBindable,
     Deleted,
     Truncated,
+    Hidden,
 }
 
 /// The directory rule for a versioned binary.
@@ -121,7 +122,8 @@ pub struct ProgramProposal {
     /// The 0a label and whether it needs its "unverified" marker.
     pub name: ProgramName,
     pub marker: bool,
-    /// The sanitised path (else name), and its last components.
+    /// The whole path (else name) and its last components, with hidden
+    /// characters as visible escapes.
     pub display: String,
     pub path_tail: String,
     pub flags: Flags,
@@ -193,6 +195,7 @@ impl NonSelectable {
             Self::Truncated => {
                 "cannot make a rule: the program path was too long or odd to keep exactly"
             }
+            Self::Hidden => "cannot make a rule: the program path has hidden characters",
         }
     }
 }
@@ -200,13 +203,15 @@ impl NonSelectable {
 impl DirectoryRule {
     /// The rule in plain words, for the owner.
     pub fn text(&self) -> String {
+        format!("{}: {}", self.scope(), self.folder)
+    }
+
+    /// What the rule covers, without naming the folder.
+    pub fn scope(&self) -> &'static str {
         if self.user_writable {
-            format!(
-                "ANY file in this folder: {} (a folder your user can write to)",
-                self.folder
-            )
+            "ANY file in this folder, which your user can write to"
         } else {
-            format!("ANY file in this folder: {}", self.folder)
+            "ANY file in this folder"
         }
     }
 }

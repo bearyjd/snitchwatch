@@ -17,8 +17,8 @@
 //!   `[^/]+` on purpose: `[^/]+` would also match the deleted file.
 //!
 //! The rule is shown to the owner in full ([`DirectoryRule::text`]), so none
-//! is offered when the folder holds a character that would be hidden or
-//! changed on the way (bidi controls, zero-width characters, tabs).
+//! is offered when the path holds a character that would be hidden or changed
+//! on the way (bidi controls, zero-width characters, tabs): [`selectability`].
 //!
 //! Checked in the tests with the GUI's RE2 simulator and the bridge's rule
 //! policy (`check_wire_rule`, both the editor and import profiles; its first
@@ -32,16 +32,8 @@
 
 use super::paths::selectability;
 use super::types::DirectoryRule;
-use crate::app_names::{is_stripped, versioned_binary};
+use crate::app_names::{escape_hidden, versioned_binary};
 use crate::learned::{path_flag, Program};
-
-/// Whether the folder shows exactly as it is: no character `sanitize_display`
-/// would drop or turn into a space.
-fn shows_in_full(folder: &str) -> bool {
-    !folder
-        .chars()
-        .any(|c| is_stripped(c) || (c.is_whitespace() && c != ' '))
-}
 
 /// The directory rule for `program`, when a rule can be made for it at all
 /// and its path has the versions shape.
@@ -49,9 +41,6 @@ pub fn directory_rule(program: &Program) -> Option<DirectoryRule> {
     let path = selectability(program).ok()?;
     let binary = versioned_binary(path)?;
     let folder = format!("{}/{}/versions/", binary.dir, binary.app);
-    if !shows_in_full(&folder) {
-        return None;
-    }
     let pattern = format!(
         "^{}/{}/versions/[^/]*[^/)]$",
         regex::escape(binary.dir),
@@ -59,7 +48,7 @@ pub fn directory_rule(program: &Program) -> Option<DirectoryRule> {
     );
     Some(DirectoryRule {
         user_writable: path_flag(&folder).is_some(),
-        folder,
+        folder: escape_hidden(&folder),
         pattern,
         sensitive: true,
     })

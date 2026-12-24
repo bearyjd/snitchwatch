@@ -7,12 +7,19 @@
 //! where a label came from and the UI must show the real path beside any
 //! label that [`needs_marker`](ProgramName::needs_marker).
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 /// Longest display name, in characters.
 const MAX_NAME_CHARS: usize = 80;
 /// Label used when sanitizing leaves nothing.
 const UNNAMED: &str = "<unnamed>";
 /// Most consecutive combining marks kept after one base character.
 const MAX_COMBINING: usize = 2;
+/// Most stacking marks in a row [`escape_hidden`] shows as they are. Real words
+/// use up to three.
+const MAX_STACKED: usize = 3;
 
 /// Path components that never name an app in `<app>/versions/<semver>`.
 const NOT_AN_APP: [&str; 8] = [
@@ -63,13 +70,27 @@ pub(crate) fn is_stripped(c: char) -> bool {
             | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
             | '\u{FFA0}' | '\u{2800}' | '\u{17B4}' | '\u{17B5}' | '\u{890}'
             | '\u{891}' | '\u{8E2}' | '\u{FFF0}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+            | '\u{13430}'..='\u{1343F}' | '\u{13441}' | '\u{13442}' | '\u{1D159}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}'
+            // Private use: no agreed look, often blank.
+            | '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}'
+            | '\u{FDD0}'..='\u{FDEF}')
+        // The last two of every plane are never characters.
+        || (c as u32) & 0xFFFE == 0xFFFE
 }
 
+/// The marks [`clean_display`] caps. Not all of them: names in scripts such as
+/// Burmese or Hindi need several marks on one letter.
 fn is_combining(c: char) -> bool {
     matches!(c,
         '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
         | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
+}
+
+/// Any Unicode mark that is drawn over or under its letter and so can stack.
+fn is_stacking(c: char) -> bool {
+    static MARK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[\p{Mn}\p{Me}]").expect("a fixed, valid pattern"));
+    !c.is_ascii() && MARK.is_match(c.encode_utf8(&mut [0; 4]))
 }
 
 /// Turn every whitespace character (controls like `\n` included) into a
@@ -97,6 +118,47 @@ pub(crate) fn clean_display(s: &str) -> String {
     }
     let capped: String = out.trim().chars().take(MAX_NAME_CHARS).collect();
     capped.trim().to_string()
+}
+
+/// Whether `text` has no character that is hidden, or that looks like a plain
+/// space without being one.
+pub(crate) fn shows_in_full(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| is_stripped(c) || (c.is_whitespace() && c != ' '))
+}
+
+/// The whole of `text`, for what the owner approves: nothing is removed or cut.
+/// Shown as visible escapes (`\n`, `\u{202e}`) are the characters
+/// [`shows_in_full`] refuses, spaces at either end or after another space (a
+/// wide gap can pass for a new line), and combining marks on a space or after
+/// the [`MAX_STACKED`]th (a tall stack paints over other text). A backslash
+/// is doubled, so two different texts never show the same.
+pub(crate) fn escape_hidden(text: &str) -> String {
+    let end = text.trim_end_matches(' ').len();
+    let mut out = String::with_capacity(text.len());
+    let mut marks = 0;
+    let mut after_space = true;
+    for (at, c) in text.char_indices() {
+        marks = match is_stacking(c) {
+            true if after_space => MAX_STACKED + 1,
+            true => marks + 1,
+            false => 0,
+        };
+        let odd_space = c.is_whitespace() && (c != ' ' || after_space || at >= end);
+        after_space = c == ' ';
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if odd_space || is_stripped(c) || marks > MAX_STACKED => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// [`clean_display`], or `<unnamed>` when nothing is left.

@@ -10,7 +10,7 @@ use super::types::{
     Choice, ChoiceKind, Destinations, Flags, ProgramProposal, ReviewConfig, BLOCK_WARNING,
     DUAL_USE_WARNING, SUMMARY_TOP,
 };
-use crate::app_names::{friendly_name, sanitize_display};
+use crate::app_names::{escape_hidden, friendly_name};
 use crate::learned::{Aggregate, Program};
 use crate::rules::row_store::Rule;
 
@@ -56,7 +56,7 @@ fn tail_of(shown: &str) -> String {
     } else {
         shown.to_string()
     };
-    sanitize_display(&tail)
+    escape_hidden(&tail)
 }
 
 /// The destinations that get a rule under "only these destinations": seen
@@ -134,7 +134,7 @@ fn proposal(program: &Program, rules: &[Rule], config: &ReviewConfig) -> Program
         key: program.key.clone(),
         marker: name.needs_marker(),
         name,
-        display: program.display.clone(),
+        display: escape_hidden(shown_source),
         path_tail: tail_of(shown_source),
         flags,
         connections: program.connections,

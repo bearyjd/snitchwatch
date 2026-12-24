@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 
 use super::{ReviewSession, Summary};
-use crate::app_names::sanitize_display;
+use crate::app_names::escape_hidden;
 use crate::bulk_rules::{BatchState, Progress};
 use crate::learning_review::{Choice, ChoiceKind, ProgramProposal};
 
@@ -35,7 +35,11 @@ pub fn kind_from_token(token: &str) -> Option<ChoiceKind> {
 
 fn choice_json(row: &ProgramProposal, choice: &Choice) -> Option<Value> {
     let (title, hosts, note) = match choice {
-        Choice::AllowHosts(hosts) => ("Allow only these destinations", hosts.clone(), None),
+        Choice::AllowHosts(hosts) => (
+            "Allow only these destinations",
+            hosts.iter().map(|host| escape_hidden(host)).collect(),
+            None,
+        ),
         Choice::AllowAny => (
             "Allow any destination",
             Vec::new(),
@@ -81,7 +85,7 @@ fn row_json(row: &ProgramProposal) -> Value {
         "distinctExact": row.destinations.exact,
         "destinationsHidden": row.destinations.hidden,
         "top": row.destinations.top.iter()
-            .map(|(host, count)| json!({"host": sanitize_display(host), "count": count}))
+            .map(|(host, count)| json!({"host": escape_hidden(host), "count": count}))
             .collect::<Vec<_>>(),
         "highFanOut": row.high_fan_out,
         "dualUse": row.dual_use,

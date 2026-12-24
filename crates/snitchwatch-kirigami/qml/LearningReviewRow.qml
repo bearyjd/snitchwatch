@@ -103,15 +103,17 @@ Rectangle {
         ProgramLabel {
             src: row.info
             bold: true
+            clip: true
             Layout.fillWidth: true
         }
         Controls.Label {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             wrapMode: Text.WrapAnywhere
+            clip: true
             opacity: 0.7
             font: Kirigami.Theme.smallFont
-            text: row.info.programPathFull === undefined ? "" : row.info.programPathFull
+            text: row.info.programPathFull === undefined ? "" : Theme.inOrder(row.info.programPathFull)
         }
         Controls.Label {
             Layout.fillWidth: true
@@ -127,6 +129,7 @@ Rectangle {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
+                clip: true
                 font.bold: true
                 text: modelData
             }
@@ -153,7 +156,8 @@ Rectangle {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
-                text: row.hostLine(modelData)
+                clip: true
+                text: Theme.inOrder(row.hostLine(modelData))
             }
         }
         RoundedButton {
@@ -223,7 +227,8 @@ Rectangle {
                     visible: row.onlyText(modelData) !== ""
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
-                    text: row.onlyText(modelData)
+                    clip: true
+                    text: Theme.inOrder(row.onlyText(modelData))
                 }
                 Controls.Label {
                     Layout.fillWidth: true
@@ -231,8 +236,9 @@ Rectangle {
                     visible: modelData.note !== null && modelData.note !== undefined
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
+                    clip: true
                     opacity: 0.8
-                    text: row.noteText(modelData)
+                    text: Theme.inOrder(row.noteText(modelData))
                 }
             }
         }

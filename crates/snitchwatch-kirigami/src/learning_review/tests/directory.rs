@@ -58,7 +58,7 @@ fn the_rule_is_an_escaped_anchored_case_sensitive_process_path_pattern() {
     assert!(rule.user_writable);
     assert_eq!(
         rule.text(),
-        "ANY file in this folder: /home/u/.local/share/claude/versions/ (a folder your user can write to)"
+        "ANY file in this folder, which your user can write to: /home/u/.local/share/claude/versions/"
     );
 }
 
@@ -147,7 +147,9 @@ fn every_regex_metacharacter_in_the_folder_is_matched_literally() {
     for dir in hostile {
         let path = format!("{dir}/app/versions/1.2.3");
         let rule = rule_of(&path).unwrap_or_else(|| panic!("no rule for {dir}"));
-        assert_eq!(rule.folder, format!("{dir}/app/versions/"));
+        // Shown with each backslash doubled; the pattern below is the real one.
+        let shown = dir.replace('\\', r"\\");
+        assert_eq!(rule.folder, format!("{shown}/app/versions/"));
         assert!(matches(&path, &path), "{dir}: its own file");
         assert!(matches(&path, &format!("{dir}/app/versions/9.9")), "{dir}");
         assert!(
