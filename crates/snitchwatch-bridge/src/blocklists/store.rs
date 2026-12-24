@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, types::ValueRef, Connection, OptionalExtension};
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,7 +186,9 @@ impl BlocklistStore {
     }
 
     /// Replace a subscription's entries and update its row in one
-    /// transaction. Returns false (and writes nothing) if it was removed.
+    /// transaction. Entries that already are exactly `hosts` are left alone:
+    /// only the row is written. Returns false (and writes nothing) if it was
+    /// removed.
     pub fn replace_entries_and_update(
         &self,
         sub: &Subscription,
@@ -196,6 +198,10 @@ impl BlocklistStore {
         let tx = conn.transaction()?;
         if update_row(&tx, sub)? == 0 {
             return Ok(false);
+        }
+        if entries_match(&tx, &sub.id, hosts)? {
+            tx.commit()?;
+            return Ok(true);
         }
         tx.execute(
             "DELETE FROM entries WHERE subscription_id = ?1",
@@ -372,6 +378,25 @@ fn update_row(conn: &Connection, sub: &Subscription) -> rusqlite::Result<usize> 
             sub.entry_count,
         ],
     )
+}
+
+/// Whether the saved rows of `id` are exactly `hosts`. Reads every row rather
+/// than trusting a count: missing, extra or unreadable rows are a difference.
+fn entries_match(conn: &Connection, id: &str, hosts: &[String]) -> rusqlite::Result<bool> {
+    let mut sorted: Vec<&str> = hosts.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    let mut wanted = sorted.into_iter();
+    // Both orders are by bytes: SQLite's default collation and `str`'s.
+    let mut stmt =
+        conn.prepare("SELECT host FROM entries WHERE subscription_id = ?1 ORDER BY host")?;
+    let mut rows = stmt.query(params![id])?;
+    while let Some(row) = rows.next()? {
+        match (row.get_ref(0)?, wanted.next()) {
+            (ValueRef::Text(saved), Some(host)) if saved == host.as_bytes() => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(wanted.next().is_none())
 }
 
 fn parse_time(value: Option<String>) -> Option<DateTime<Utc>> {
@@ -666,5 +691,82 @@ mod tests {
         let page = store.entries_page("p", 0, 10).unwrap().unwrap();
         assert!(page.hosts.is_empty() && page.total == 0);
         assert_eq!(page.last_fetched_at, None);
+    }
+
+    /// `total_changes()`: every row the store's connection has written.
+    fn rows_written(store: &BlocklistStore) -> i64 {
+        let conn = store.lock().unwrap();
+        conn.query_row("SELECT total_changes()", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn strings(hosts: &[&str]) -> Vec<String> {
+        hosts.iter().map(|h| h.to_string()).collect()
+    }
+
+    /// A list saved with `hosts`.
+    fn saved(hosts: &[&str]) -> (BlocklistStore, Subscription) {
+        let store = open_in_memory();
+        store.upsert_subscription(&sub("p")).unwrap();
+        let mut row = sub("p");
+        row.entry_count = hosts.len() as i64;
+        row.last_fetched_at = Some(Utc::now());
+        row.last_fetch_status = FetchStatus::Ok;
+        assert!(store
+            .replace_entries_and_update(&row, &strings(hosts))
+            .unwrap());
+        (store, row)
+    }
+
+    /// A refresh that downloads what is already saved writes the list's row
+    /// (its download time and status) and none of its hosts.
+    #[test]
+    fn an_unchanged_list_writes_only_its_row() {
+        let (store, mut row) = saved(&["a.example", "b.example", "c.example"]);
+        row.last_fetched_at = row.last_fetched_at.map(|t| t + chrono::Duration::days(1));
+        row.last_attempt_at = row.last_fetched_at;
+        let before = rows_written(&store);
+        // The same hosts, in the order another download may give them.
+        let again = strings(&["c.example", "a.example", "b.example"]);
+        assert!(store.replace_entries_and_update(&row, &again).unwrap());
+        assert_eq!(rows_written(&store) - before, 1);
+        assert_eq!(store.get_subscription("p").unwrap().unwrap(), row);
+        assert_eq!(
+            store.list_entries("p").unwrap(),
+            vec!["a.example", "b.example", "c.example"]
+        );
+    }
+
+    #[test]
+    fn a_changed_list_of_the_same_size_is_rewritten() {
+        let (store, row) = saved(&["a.example", "b.example", "c.example"]);
+        let new = ["a.example", "b.example", "d.example"];
+        assert!(store
+            .replace_entries_and_update(&row, &strings(&new))
+            .unwrap());
+        assert_eq!(store.list_entries("p").unwrap(), new);
+    }
+
+    /// Whatever the saved rows are, if they are not the downloaded hosts
+    /// they are replaced: the row's `entry_count` is not trusted.
+    #[test]
+    fn saved_rows_that_differ_in_any_way_are_rewritten() {
+        let hosts = ["a.example", "b.example"];
+        for damage in [
+            "DELETE FROM entries WHERE host = 'b.example'",
+            "DELETE FROM entries WHERE host = 'a.example'",
+            "DELETE FROM entries",
+            "INSERT INTO entries VALUES ('p', 'z.example')",
+            "UPDATE entries SET host = 'A.EXAMPLE.' WHERE host = 'a.example'",
+            "UPDATE entries SET host = CAST(host AS BLOB) WHERE host = 'a.example'",
+            "UPDATE entries SET host = X'FF' WHERE host = 'b.example'",
+        ] {
+            let (store, row) = saved(&hosts);
+            store.lock().unwrap().execute(damage, []).unwrap();
+            assert!(store
+                .replace_entries_and_update(&row, &strings(&hosts))
+                .unwrap());
+            assert_eq!(store.list_entries("p").unwrap(), hosts, "{damage}");
+        }
     }
 }
