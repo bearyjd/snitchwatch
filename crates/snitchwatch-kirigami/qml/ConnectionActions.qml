@@ -173,7 +173,7 @@ Item {
 
     function decide(choice) {
         const n = actions.target;
-        if (!actions.valid() || actions.submitted) return;
+        if (!actions.valid() || actions.submitted || actions.rulesOnly) return;
         // Flush grouped updates only on dispatch, never from model callbacks.
         actions.page.model.pendingRowIdsForProcess("");
         if (!n.header && (!actions.valid() || !actions.page.model.isPendingRow(n.rowId))) return;
@@ -228,7 +228,7 @@ Item {
                 : (actions.target.ruleState === "none" ? "New rule: " + actions.target.scopeText
                    : actions.target.ruleName ? "Existing rule: " + actions.target.ruleName + ". Removal deletes this captured rule."
                    : "Captured " + actions.scope + " group.")
-                  + " " + actions.pendingGroupScope() + "Pending actions select currently matching requests at dispatch. Each request uses its own recorded host/IP, any port and any protocol; remembered rules bind to that request's executable."
+                  + " " + actions.pendingGroupScope() + "Pending actions answer the requests shown when this menu opened. Each request uses its own recorded host/IP, any port and any protocol; remembered rules bind to that request's executable."
             contentItem: Controls.Label { text: parent.text; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
         }
         Repeater {
@@ -245,7 +245,7 @@ Item {
                 text: modelData.label
                 visible: !actions.rulesOnly && !!actions.target && !actions.target.header
                 height: visible ? implicitHeight : 0
-                enabled: actions.valid() && value !== undefined && value !== null && String(value) !== "" && (modelData.key !== "dstPort" || String(value) !== "0")
+                enabled: visible && actions.valid() && value !== undefined && value !== null && String(value) !== "" && (modelData.key !== "dstPort" || String(value) !== "0")
                 onTriggered: if (actions.valid()) clipboard.copy(String(value))
             }
         }
@@ -256,7 +256,7 @@ Item {
             visible: !actions.rulesOnly && !!actions.target && !actions.target.header
                 && !!actions.target.research && actions.target.research.eligible
             height: visible ? implicitHeight : 0
-            enabled: actions.valid()
+            enabled: visible && actions.valid()
             onTriggered: actions.research()
         }
         Controls.MenuItem {
@@ -276,14 +276,14 @@ Item {
             icon.name: "edit-copy"
             visible: !actions.rulesOnly && !!actions.target
             height: visible ? implicitHeight : 0
-            enabled: actions.valid() && actions.target.rowText !== ""
+            enabled: visible && actions.valid() && actions.target.rowText !== ""
             onTriggered: if (actions.valid()) clipboard.copy(actions.target.rowText)
         }
         GuardedMenuItem {
             objectName: "allowPendingAction"
             visible: !actions.rulesOnly && !!actions.target && (actions.target.header ? actions.target.count > 0 : actions.target.pending)
             height: visible ? implicitHeight : 0
-            enabled: actions.connected && !actions.submitted
+            enabled: visible && actions.connected && !actions.submitted
             text: actions.pendingLabel("allow")
             contentItem: Controls.Label { objectName: "allowPendingPreview"; text: parent.text; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
             onTriggered: actions.decide("allow")
@@ -292,7 +292,7 @@ Item {
             objectName: "denyPendingAction"
             visible: !actions.rulesOnly && !!actions.target && (actions.target.header ? actions.target.count > 0 : actions.target.pending)
             height: visible ? implicitHeight : 0
-            enabled: actions.connected && !actions.submitted
+            enabled: visible && actions.connected && !actions.submitted
             text: actions.pendingLabel("deny")
             contentItem: Controls.Label { objectName: "denyPendingPreview"; text: parent.text; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
             onTriggered: actions.decide("deny")
@@ -305,7 +305,7 @@ Item {
             objectName: "allowGroupRuleAction"
             visible: !!actions.target && actions.target.header && actions.target.ruleState === "none"
             height: visible ? implicitHeight : 0
-            enabled: actions.connected
+            enabled: visible && actions.connected
             text: actions.scope === "app" ? "Allow this app to all hosts…"
                 : "Allow this " + actions.scope + " for this app"
             onTriggered: actions.create("allow")
@@ -314,7 +314,7 @@ Item {
             objectName: "denyGroupRuleAction"
             visible: !!actions.target && actions.target.header && actions.target.ruleState === "none"
             height: visible ? implicitHeight : 0
-            enabled: actions.connected
+            enabled: visible && actions.connected
             text: actions.scope === "app" ? "Deny this app to all hosts…"
                 : "Deny this " + actions.scope + " for this app"
             onTriggered: actions.create("deny")
@@ -324,7 +324,7 @@ Item {
             visible: !!actions.target && actions.target.header
                 && (actions.target.ruleState === "allow" || actions.target.ruleState === "deny")
             height: visible ? implicitHeight : 0
-            enabled: actions.connected
+            enabled: visible && actions.connected
             text: "Remove rule for this " + actions.scope
             onTriggered: {
                 const n = actions.target;
@@ -353,7 +353,7 @@ Item {
             objectName: "pivotDestinationAction"
             visible: !actions.rulesOnly && !!actions.target && actions.target.destKind !== ""
             height: visible ? implicitHeight : 0
-            enabled: actions.valid()
+            enabled: visible && actions.valid()
             text: !actions.target ? "" : "Show apps that connected to " + actions.target.destKey
             contentItem: Controls.Label { text: parent.text; textFormat: Text.PlainText; elide: Text.ElideMiddle }
             onTriggered: {
@@ -365,6 +365,7 @@ Item {
             objectName: "groupConnectionsAction"
             visible: !actions.rulesOnly
             height: visible ? implicitHeight : 0
+            enabled: visible
             text: actions.target && actions.target.header ? "Expand / collapse group" : "Group connections by app"
             onTriggered: {
                 const n = actions.target;

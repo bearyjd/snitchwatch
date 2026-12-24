@@ -100,7 +100,9 @@ QtObject {
         return { rowId: rowId, choice: choice, scope: "this_host",
             duration: verdicts.model ? verdicts.model.inlineDurationFor(rowId, choice, appBound, Durations.defaultToken) : "this_time",
             bindableProcessPath: verdicts.rowBindableProcessPath(rowId), appBoundRules: appBound,
-            processPath: details.processPath || "", host: details.dstHost || "", ip: details.dstIp || "" };
+            processPath: details.processPath || "", host: details.dstHost || "", ip: details.dstIp || "",
+            // Drawn but not sent: what a click or menu pick is compared by.
+            port: details.dstPort || 0, protocol: details.protocol || "" };
     }
 
     function scopeFor(payload) {

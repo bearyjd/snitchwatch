@@ -96,6 +96,7 @@ Window {
     function group() {
         probe.add(() => {
             model.setGroupedMode(true);
+            probe.flush();
             probe.apply("clearConnectionRows", {});
             probe.apply("insertConnectionRows", { rows: [probe.row("a1"), probe.row("a2")] });
             probe.flush();
@@ -294,10 +295,168 @@ Window {
             probe.repeatOnMenuItem(name);
     }
 
+    // Menu items that are hidden but could still be picked with the keyboard.
+    function hiddenButEnabled() {
+        const menu = page.connectionActions.menu;
+        const bad = [];
+        for (let i = 0; i < menu.count; ++i) {
+            const it = menu.itemAt(i);
+            if (it && it.triggered !== undefined && !it.visible && it.enabled) bad.push(it.objectName || it.text);
+        }
+        return bad;
+    }
+    function expectHiddenDisabled(what) {
+        const bad = probe.hiddenButEnabled();
+        probe.expect(bad.length === 0, what + ": hidden but enabled " + bad.join(", "));
+    }
+
+    // The header's rule button: the same menu with only its rule items.
+    function openRuleMenu() {
+        probe.group();
+        probe.add(() => probe.mouse(probe.header().ruleButton.button, "mouseClick"));
+        probe.add(() => {}, () => page.connectionActions.menu.opened);
+    }
+
+    // The rule items the walk picked: it must not pass because nothing could
+    // be. (These rows carry no session, so a pick makes no rule.)
+    property var reached: ({})
+    property string walkKey: ""
+    property bool watching: false
+    function watchRuleItems() {
+        if (probe.watching) return;
+        probe.watching = true;
+        for (const name of ["allowGroupRuleAction", "denyGroupRuleAction"])
+            probe.menuItem(name).triggered.connect(() => probe.reached[name.split("G")[0] + probe.walkKey] = true);
+    }
+
+    function ruleMenuCases() {
+        for (const key of [[Qt.Key_Space, "Space"], [Qt.Key_Return, "Return"]]) {
+            for (let downs = 1; downs <= 8; ++downs) {
+                probe.openRuleMenu();
+                probe.add(() => {
+                    probe.watchRuleItems();
+                    probe.walkKey = key[1];
+                    for (let i = 0; i < downs; ++i) tc.keyClick(Qt.Key_Down);
+                    tc.keyClick(key[0]);
+                    probe.expectSent([], "rule menu, " + downs + " Down then " + key[1]);
+                });
+                probe.closeMenu();
+            }
+        }
+        probe.add(() => {
+            const got = Object.keys(probe.reached).sort().join();
+            probe.expect(got === "allowReturn,allowSpace,denyReturn,denySpace", "rule items reached: " + got);
+        });
+        probe.openRuleMenu();
+        probe.add(() => {
+            probe.expectHiddenDisabled("rule menu");
+            page.connectionActions.decide("allow");
+            page.connectionActions.decide("deny");
+            probe.expectSent([], "decide() on the rule menu");
+        });
+        probe.closeMenu();
+        probe.openMenu("allowPendingAction");
+        probe.add(() => {
+            probe.expectHiddenDisabled("header menu");
+            const preview = probe.menuItem("connectionScopePreview").text;
+            probe.expect(preview.indexOf("requests shown when this menu opened") >= 0, "preview: " + preview);
+        });
+        probe.closeMenu();
+    }
+
+    // The connection `id` under its program, domain and host.
+    function groupLeaf(id) {
+        probe.group();
+        probe.add(() => { if (!probe.headerAt(1)) model.toggleProcessGroup("/usr/bin/app"); });
+        probe.add(() => { if (!probe.headerAt(2)) model.toggleDomainGroup("/usr/bin/app", "example.com"); },
+                  () => !!probe.headerAt(1));
+        probe.add(() => {
+            if (!probe.item(id)) model.toggleHostGroup("/usr/bin/app", "example.com", id + ".example.com");
+        }, () => !!probe.headerAt(2));
+        probe.add(() => {}, () => !!probe.button(id, "Deny"));
+    }
+
+    // Press a connection's button, buffer `change`, release before the flush.
+    function bufferedLeaf(what, grouped, id, text, change, expected, programmatic) {
+        if (grouped) probe.groupLeaf(id); else probe.flat(3);
+        probe.add(() => {
+            const button = probe.button(id, text);
+            if (!programmatic) probe.mouse(button, "mousePress");
+            change(id);
+            if (programmatic) button.clicked(); else probe.mouse(button, "mouseRelease");
+            probe.expectSent(expected, what);
+            probe.expect(expected.length > 0 || probe.notices.length === 1,
+                         what + ": notices " + JSON.stringify(probe.notices));
+        });
+    }
+
+    function update(id, fields) {
+        probe.buffer("updateConnectionRows", { rows: [Object.assign(probe.row(id), fields)] });
+    }
+
+    function leafFlushCases() {
+        const changes = {
+            "another host": id => probe.buffer("updateConnectionRows", { rows: [probe.elsewhere(id)] }),
+            "another port": id => probe.update(id, { dstPort: 8443 }),
+            "another protocol": id => probe.update(id, { protocol: "udp" }),
+            "already answered": id => probe.update(id, { action: "deny" }),
+            "row removed": id => probe.buffer("removeConnectionRows", { ids: [id] }),
+        };
+        for (const how in changes)
+            for (const text of ["Allow", "Deny", "Decide later"]) {
+                probe.bufferedLeaf("grouped " + text + ", " + how, true, "a1", text, changes[how], []);
+                probe.bufferedLeaf("flat " + text + ", " + how, false, "r1", text, changes[how], []);
+            }
+        probe.bufferedLeaf("a click with no press, another host", true, "a1", "Allow",
+                           changes["another host"], [], true);
+        probe.bufferedLeaf("grouped Allow, an unrelated row arrives", true, "a1", "Allow",
+                           () => probe.buffer("insertConnectionRows", { rows: [probe.row("z9")] }),
+                           ["allow a1 forever"]);
+
+        // With nothing buffered, a click's flush leaves the list where it is.
+        let y = 0, resets = 0;
+        const count = () => resets++;
+        probe.flat(60);
+        probe.add(() => { probe.list.positionViewAtIndex(30, ListView.Beginning); probe.list.forceLayout(); },
+                  () => probe.list.count === 60);
+        probe.add(() => {
+            y = probe.list.contentY;
+            model.modelReset.connect(count);
+            probe.mouse(probe.button("r31", "Allow"), "mouseClick");
+            model.modelReset.disconnect(count);
+            probe.expectSent(["allow r31 forever"], "a click in a scrolled flat list");
+            probe.expect(resets === 0 && probe.list.contentY === y && y > 0,
+                         "a click moved the flat list: resets " + resets + ", " + y + " to " + probe.list.contentY);
+        });
+
+        // The port and protocol drawn, on a header and in both menus.
+        for (const fields of [{ dstPort: 8443 }, { protocol: "udp" }]) {
+            const name = Object.keys(fields)[0];
+            const change = () => { probe.update("a1", fields); probe.flush(); };
+            probe.heldHeader("a row's " + name + " changes under Deny all", "Deny all", change, []);
+            probe.openedMenu("menu left open, a row's " + name + " changed", "deny", change, []);
+            probe.flat(3);
+            probe.add(() => probe.mouse(probe.button("r1", "Actions"), "mouseClick"));
+            probe.add(() => {}, () => page.connectionActions.menu.opened
+                      && probe.menuItem("allowPendingAction").height > 0);
+            probe.add(() => {
+                probe.expectHiddenDisabled("connection menu");
+                probe.update("r1", fields);
+                probe.flush();
+            });
+            probe.add(() => {
+                probe.mouse(probe.menuItem("allowPendingAction"), "mouseClick");
+                probe.expectSent([], "connection menu left open, " + name + " changed");
+            });
+            probe.closeMenu();
+        }
+    }
+
     function flat(count) {
         probe.add(() => {
             page.dismissInspector();
             model.setGroupedMode(false);
+            probe.flush();
             probe.apply("clearConnectionRows", {});
             const rows = [];
             for (let i = 0; i < count; ++i) rows.push(probe.row("r" + i));
@@ -499,6 +658,8 @@ Window {
                 probe.headerCases();
                 probe.menuCases();
                 probe.openedMenuCases();
+                probe.ruleMenuCases();
+                probe.leafFlushCases();
                 probe.leafCases();
                 probe.pressCases();
                 probe.focusCases();

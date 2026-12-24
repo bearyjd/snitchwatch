@@ -400,7 +400,7 @@ fn batch_8_actions_menu_copies_the_row_text() {
     let item = &items[0];
     for needed in [
         "visible: !actions.rulesOnly && !!actions.target",
-        "enabled: actions.valid() && actions.target.rowText !== \"\"",
+        "enabled: visible && actions.valid() && actions.target.rowText !== \"\"",
         "onTriggered: if (actions.valid()) clipboard.copy(actions.target.rowText)",
     ] {
         assert!(

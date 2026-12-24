@@ -153,10 +153,12 @@ Window {
             rows.applyServerMessageJson(JSON.stringify({ action: "insertConnectionRows", rows: [row("b", "/different", "different", "192.0.2.1", 80)] }));
         },
         function () {
-            checkCopy("copyExecutable", path, page.connectionActions.menu.contentItem);
-            checkCopy("copyHost", host, page.connectionActions.menu.contentItem);
-            checkCopy("copyIp", ip, page.connectionActions.menu.contentItem);
-            checkCopy("copyPort", "443", page.connectionActions.menu.contentItem);
+            // Picking an item closes the menu, and a hidden item is disabled:
+            // open it again for each pick.
+            for (const pick of [["copyExecutable", path], ["copyHost", host], ["copyIp", ip], ["copyPort", "443"]]) {
+                page.connectionActions.show(snapshot,page,0,0,false);
+                checkCopy(pick[0], pick[1], page.connectionActions.menu.contentItem);
+            }
             page.connectionActions.close();
             tc.mouseClick(delegate("b"),2,2);
             feed.ok=false;

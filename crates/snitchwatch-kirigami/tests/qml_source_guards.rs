@@ -154,7 +154,9 @@ fn verdict_buttons_all_dispatch_through_the_single_guard() {
     // Delegate lifetime no longer owns context menus. The real-click probe
     // verifies both entry points share InlineVerdicts' per-pending-id guard
     // through model resets and delegate replacement.
-    assert!(code.contains("page.submitInlineVerdict(row.rowId, choice, true)"));
+    // The id is taken before the flush, which may give the delegate another row.
+    assert!(code.contains("const id = row.rowId;"));
+    assert!(code.contains("page.submitInlineVerdict(id, choice, true)"));
     assert!(code.contains("actions.page.inlineVerdicts.submit(n.rowId, choice, true)"));
 }
 

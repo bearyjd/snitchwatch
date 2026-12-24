@@ -147,16 +147,21 @@ Item {
     }
     function decideOnce(choice, batch, button) {
         if (row.submitted) return;
-        const drawn = button ? button.drawn : "";
+        // What was drawn: at the press, or now for a click without one.
+        const drawn = button && button.drawn ? button.drawn : row.drawnAnswer(choice, batch);
         if (button) button.drawn = "";
-        if (drawn && !verdictHelper.stillDrawn(drawn, row.drawnAnswer(choice, batch))) return;
         const id = row.rowId;
+        // A connection's buffered updates land before it is compared. A header
+        // compares here as drawn, and again after its own flush.
+        if (!batch) page.model.pendingRowIdsForProcess("");
+        if (!verdictHelper.stillDrawn(drawn, batch ? row.drawnAnswer(choice, true)
+                : verdictHelper.drawnRow(id, choice))) return;
         // Latched only once sent: sending may flush, which unlatches.
         const sent = batch ? page.submitGroupVerdict(row.ruleProgram, row.groupLevel, row.ruleKey,
                 row.groupParentKey, choice, row.sourceSession, true)
             // Part C "Decide later": not a verdict QML builds.
-            : choice === "later" ? verdictHelper.decideLater(row.rowId)
-            : page.submitInlineVerdict(row.rowId, choice, true);
+            : choice === "later" ? verdictHelper.decideLater(id)
+            : page.submitInlineVerdict(id, choice, true);
         // The flush may also have given this delegate another row.
         if (sent && row.rowId === id) row.submitted = true;
     }
