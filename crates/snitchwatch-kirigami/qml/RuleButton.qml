@@ -152,12 +152,12 @@ Item {
     Controls.Menu {
         id: chooseMenu
         popupType: Controls.Popup.Item
-        Controls.MenuItem {
+        GuardedMenuItem {
             text: "Allow"
             icon.name: "dialog-ok-apply"
             onTriggered: root.pick("allow")
         }
-        Controls.MenuItem {
+        GuardedMenuItem {
             text: "Deny"
             icon.name: "edit-delete-remove"
             onTriggered: root.pick("deny")
@@ -166,7 +166,7 @@ Item {
     Controls.Menu {
         id: removeMenu
         popupType: Controls.Popup.Item
-        Controls.MenuItem {
+        GuardedMenuItem {
             text: "Remove rule"
             icon.name: "edit-delete"
             onTriggered: {
