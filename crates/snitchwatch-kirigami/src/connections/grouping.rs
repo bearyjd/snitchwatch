@@ -181,6 +181,13 @@ impl GroupTree {
         Self::default()
     }
 
+    /// A program group's raw process name; "" for no such group.
+    pub fn process_label(&self, process_key: &str) -> &str {
+        self.processes
+            .get(process_key)
+            .map_or("", |p| p.label.as_str())
+    }
+
     /// The host keys currently under a program's domain group.
     pub fn domain_hosts<'a>(
         &'a self,

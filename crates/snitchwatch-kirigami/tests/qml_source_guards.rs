@@ -471,10 +471,20 @@ fn connection_row_shows_the_friendly_label_with_its_real_path() {
     ] {
         assert!(row.contains(needed), "ConnectionRow.qml lost: {needed}");
     }
-    assert_eq!(
-        row.matches("ProgramLabel {").count(),
-        2,
-        "leaf and program header"
+    let title = code_lines(include_str!("../qml/HeaderTitle.qml"));
+    assert_eq!(row.matches("ProgramLabel {").count(), 1, "leaf");
+    // The header's own name, and the program a domain or host header names.
+    assert_eq!(title.matches("ProgramLabel {").count(), 2, "headers");
+    for shown in [
+        "readonly property string programLabel: title.src.groupProgram\n",
+        "readonly property string programPathTail: title.src.groupProgramTail",
+        "readonly property string programPathFull: title.src.groupProgramPath",
+    ] {
+        assert!(title.contains(shown), "HeaderTitle.qml lost: {shown}");
+    }
+    assert!(
+        title.contains("src: title.src"),
+        "HeaderTitle.qml lost its row"
     );
     assert!(
         !row.contains("text: row.process\n") && !row.contains("text: row.groupLabel\n"),
@@ -489,11 +499,16 @@ fn connection_row_shows_the_friendly_label_with_its_real_path() {
     ] {
         assert!(part.contains(needed), "ProgramLabel.qml lost: {needed}");
     }
+    // The tail and the real-path tooltip go with an unverified label, and,
+    // where the list asks, with a program outside the system's directories.
+    assert!(part.contains("property bool showTail: part.programUnverified"));
     assert_eq!(
-        part.matches("onlyWhen: part.programUnverified").count(),
+        part.matches("onlyWhen: part.showTail").count(),
         2,
-        "the name and the tail each need the unverified-only real-path HoverTip"
+        "the name and the tail each need the real-path HoverTip"
     );
+    assert!(row.contains("showTail: row.programPathTail !== \"\""));
+    assert!(title.contains("showTail: title.src.programPathTail !== \"\""));
 }
 
 /// Learning mode phase L1: the fail-closed end reaches the silent-answer state

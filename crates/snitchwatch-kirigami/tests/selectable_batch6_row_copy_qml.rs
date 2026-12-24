@@ -39,7 +39,9 @@ Window {
     readonly property real day: 86400000
     readonly property real now: Date.now()
     property int ran: 0
-    readonly property int expectedSteps: 4
+    property var locked: null
+    property int cloned: 0
+    readonly property int expectedSteps: 6
 
     function rule(name, action, host, extra) {
         const r = { name: name, displayName: name, enabled: true, action: action,
@@ -149,6 +151,29 @@ Window {
             probe.expect(after[0] === "○", "copy did not follow the rule turning off: " + JSON.stringify(after));
             probe.expect(JSON.stringify(after) === JSON.stringify(probe.shown("100-deny")),
                          "changed row: copy " + JSON.stringify(after) + " != shown " + JSON.stringify(probe.shown("100-deny")));
+        });
+        // A read-only row hides Clone: the keyboard must not reach it.
+        probe.step("open the menu of a read-only row", null, function () {
+            probe.ran++;
+            const row = probe.rowNamed("300-locked");
+            const handler = probe.handlerOf(row);
+            handler.extraTriggered.connect(function () { probe.cloned++; });
+            handler.menu = handler.menuComponent.createObject(handler.parent);
+            probe.locked = handler.menu;
+            handler.menu.popup(handler.parent, 5, 5);
+        });
+        probe.step("the hidden Clone item cannot be picked", function () {
+            return probe.locked.opened ? "" : "menu";
+        }, function () {
+            probe.ran++;
+            const item = probe.locked.itemAt(1);
+            probe.expect(item.objectName === "rowExtraItem" && !item.visible, "not the hidden item: " + item.objectName);
+            probe.expect(!item.enabled, "hidden Clone item is enabled");
+            probe.key(Qt.Key_Down);
+            probe.key(Qt.Key_Down);
+            probe.key(Qt.Key_Down);
+            probe.key(Qt.Key_Return);
+            probe.expect(probe.cloned === 0, "a hidden Clone item was picked by keyboard");
         });
         // Last: every step above really ran (a skipped step must not pass).
         probe.step("steps executed == " + probe.expectedSteps, null, function () {

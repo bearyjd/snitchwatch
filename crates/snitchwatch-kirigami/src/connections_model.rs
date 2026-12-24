@@ -350,6 +350,11 @@ pub mod qobject {
         #[cxx_name = "bufferServerMessageJsonForTests"]
         fn buffer_server_message_json_for_tests(self: Pin<&mut ConnectionsModel>, json: &QString);
 
+        /// Test seam: mark `id` as silently answered, then `others` more.
+        #[qinvokable]
+        #[cxx_name = "markNeedsRuleForTests"]
+        fn mark_needs_rule_for_tests(self: Pin<&mut ConnectionsModel>, id: &QString, others: i32);
+
         // --- Selection tracking (Task 8 auto-select) ------------------------
         /// Tell the model which row the user currently has selected (empty =
         /// none), so the auto-select policy can avoid stealing focus from a
@@ -816,6 +821,8 @@ pub struct ConnectionsModelRust {
     /// Behind the `retriedCount` role (`retries`), and its test seam.
     held_back_rows: HashMap<String, u32>,
     held_back_shown: bool,
+    /// `silent_mode::evictions()` when the needs-rule marks were last drawn.
+    evictions_drawn: u64,
     held_back_for_tests: Option<crate::bridge_runtime::HeldBackNotices>,
 }
 
@@ -866,6 +873,7 @@ impl Default for ConnectionsModelRust {
             duration: level_rule_actions::DurationCache::default(),
             held_back_rows: HashMap::new(),
             held_back_shown: false,
+            evictions_drawn: 0,
             held_back_for_tests: None,
         }
     }

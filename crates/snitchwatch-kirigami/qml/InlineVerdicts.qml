@@ -47,6 +47,12 @@ QtObject {
         verdicts.submittedIds = keep;
     }
 
+    function latch(rowId) {
+        const submitted = Object.assign({}, verdicts.submittedIds);
+        submitted[rowId] = true;
+        verdicts.submittedIds = submitted;
+    }
+
     // A once-only Deny's explanation, for the page to show.
     signal explained(string text)
 
@@ -141,11 +147,7 @@ QtObject {
         if (queued === false) {
             return "not_sent";
         }
-        if (once) {
-            const submitted = Object.assign({}, verdicts.submittedIds);
-            submitted[rowId] = true;
-            verdicts.submittedIds = submitted;
-        }
+        if (once) verdicts.latch(rowId);
         // Once-only although the Settings default remembers: say why. A Deny
         // that is remembered, or an Allow that asked for nothing more, needs
         // no words.
@@ -186,8 +188,9 @@ QtObject {
             && verdicts.bridgeFeed.decideLaterFor(rowId) === true;
     }
 
-    // Whether it was queued.
+    // Whether it was queued. Latched like a verdict, so one row gets one.
     function decideLater(rowId) {
+        if (verdicts.submittedIds[rowId]) return false;
         if (verdicts.bridgeFeed === null) {
             console.warn("InlineVerdicts.decideLater: no bridgeFeed; dropped for", rowId);
             return false;
@@ -196,6 +199,7 @@ QtObject {
             verdicts.explained(verdicts.decideLaterNotSentSentence);
             return false;
         }
+        verdicts.latch(rowId);
         return true;
     }
 

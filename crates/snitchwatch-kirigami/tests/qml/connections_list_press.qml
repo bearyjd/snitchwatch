@@ -10,7 +10,7 @@ Window {
     id: probe
     visible: true
     width: 1400
-    height: 600
+    height: 1000
 
     property var sent: []
     property var notices: []
@@ -22,6 +22,7 @@ Window {
     property bool stepping: false
     property var held
     property string shownId: ""
+    property int programs: 0
     readonly property var list: page.connectionList
     Component.onCompleted: MapBandState.collapsed = true
 
@@ -472,6 +473,186 @@ Window {
         });
     }
 
+    // The selected row shifts while an answer is held. The list must not take
+    // the press away: what it answers has not changed. Flat rows arrive at the
+    // end, so there a row above leaves. Grouped, the program above grows.
+    // A button that has the keyboard's focus still loses it, and with it its
+    // press: the list focuses the selected row as it shifts, and Qt cancels a
+    // press on focus loss. Nothing is sent then.
+    function shifted(what, grouped, selected, input, name, sends) {
+        const above = probe.twoPrograms(grouped);
+        let before = -1;
+        probe.add(() => {
+            probe.sent = [];
+            probe.notices = [];
+            tc.mouseClick(probe.item(selected), 120, probe.item(selected).height / 2);
+        }, () => probe.button("a2", "Deny") && probe.button("a2", "Deny").enabled);
+        probe.add(() => {
+            before = probe.list.currentIndex;
+            probe.expect(before === probe.at_(selected), what + ": " + selected + " not selected, " + before);
+            probe.held = probe.button("a2", name || "Deny");
+            if (input !== "mouse") probe.held.forceActiveFocus(Qt.TabFocusReason);
+            if (input === "space") tc.keyPress(Qt.Key_Space);
+            else probe.mouse(probe.held, "mousePress");
+        });
+        probe.add(() => {
+            if (grouped) probe.buffer("insertConnectionRows", { rows: [above("a4")] });
+            else probe.apply("removeConnectionRows", { ids: ["a1"] });
+            probe.flush();
+            probe.expect(grouped ? probe.list.currentIndex > before : probe.list.currentIndex < before,
+                         what + ": the selected row did not shift, " + before + " then " + probe.list.currentIndex);
+        });
+        probe.add(() => {
+            if (input === "space") tc.keyRelease(Qt.Key_Space);
+            else probe.mouse(probe.held, "mouseRelease");
+            probe.expectSent(input === "mouse" ? [sends || "deny a2 until_restart"] : [], what);
+            page.closeDetailPage();
+        });
+    }
+
+    function shiftedCases() {
+        for (const input of ["mouse", "focused", "space"])
+            for (const grouped of [false, true])
+                for (const selected of ["a3", "a2"])
+                    probe.shifted((grouped ? "grouped, " : "flat, ") + input + " on a2, " + selected + " selected",
+                                  grouped, selected, input);
+        for (const grouped of [false, true])
+            for (const selected of ["a3", "a2"])
+                probe.shifted((grouped ? "grouped, " : "flat, ") + "Decide later on a2, " + selected + " selected",
+                              grouped, selected, "mouse", "Decide later", "later a2");
+    }
+
+    function flatRows(count, decided) {
+        probe.add(() => {
+            model.setGroupedMode(false);
+            probe.flush();
+            probe.apply("clearConnectionRows", {});
+            const rows = [];
+            for (let i = 1; i <= count; ++i) rows.push(probe.row("a" + i, i === 1 ? decided : null));
+            probe.apply("insertConnectionRows", { rows: rows });
+            probe.list.positionViewAtBeginning();
+        });
+        probe.add(() => { probe.sent = []; probe.notices = []; probe.laterFails = false; });
+    }
+    function click(id, text) {
+        probe.add(() => probe.mouse(probe.button(id, text), "mouseClick"),
+                  () => { const b = probe.button(id, text); return b && b.enabled; });
+    }
+    function awayAndBack() {
+        probe.add(() => probe.list.positionViewAtEnd());
+        probe.add(() => probe.list.positionViewAtBeginning());
+    }
+
+    // Two programs, expanded: `above` with a1, `below` with a2 and a3.
+    function twoPrograms(grouped) {
+        // Programs of its own: what is expanded outlives a Clear.
+        const above = "/usr/bin/above" + ++probe.programs, below = "/usr/bin/below" + probe.programs;
+        const at = (path, id) => Object.assign(probe.row(id), { processPath: path });
+        probe.add(() => {
+            model.setGroupedMode(grouped);
+            probe.flush();
+            probe.apply("clearConnectionRows", {});
+            probe.apply("insertConnectionRows", { rows: grouped ? [at(above, "a1"), at(below, "a2"), at(below, "a3")]
+                        : [probe.row("a1"), probe.row("a2"), probe.row("a3")] });
+            probe.flush();
+        });
+        if (grouped) for (const [program, ids] of [[above, ["a1"]], [below, ["a2", "a3"]]]) {
+            probe.add(() => model.toggleProcessGroup(program), () => model.rowCount(model.index(-1, 0)) > 1);
+            probe.add(() => model.toggleDomainGroup(program, "example.com"));
+            for (const id of ids) probe.add(() => model.toggleHostGroup(program, "example.com", id + ".example.com"));
+        }
+        return at.bind(null, above);
+    }
+
+    // The click's own flush resets the model, or pushes the clicked row out of
+    // view: it sends once, and a row sent to the pool is not latched.
+    function ownFlushCases() {
+        probe.flatRows(10);
+        probe.add(() => {
+            const others = [];
+            for (let i = 1; i <= 10; ++i) if (i !== 5) others.push("a" + i);
+            probe.buffer("removeConnectionRows", { ids: others });
+            probe.mouse(probe.button("a5", "Deny"), "mouseClick");
+            probe.expectSent(["deny a5 until_restart"], "a click whose own flush resets the model");
+        }, () => { const b = probe.button("a5", "Deny"); return b && b.enabled; });
+
+        const above = probe.twoPrograms(true);
+        probe.add(() => { probe.sent = []; probe.list.positionViewAtBeginning(); },
+                  () => probe.button("a2", "Deny") && probe.button("a2", "Deny").enabled);
+        probe.add(() => {
+            const owner = probe.item("a2");
+            const rows = [];
+            for (let i = 0; i < 40; ++i) rows.push(above("n" + i));
+            probe.buffer("insertConnectionRows", { rows: rows });
+            probe.mouse(probe.button("a2", "Deny"), "mouseClick");
+            probe.expectSent(["deny a2 until_restart"], "a click whose own flush pools the row");
+            probe.expect(!owner.enabled, "the click did not pool its own row");
+            probe.expect(owner.enabled || !owner.submitted, "a pooled row was latched");
+        });
+    }
+
+    // "Decide later" goes once, though the row leaves the view and returns
+    // before the bridge's update, unless the bridge did not take it.
+    function decideLaterCases() {
+        for (const second of ["Decide later", "Deny", "Allow"]) {
+            probe.flatRows(40);
+            probe.click("a1", "Decide later");
+            probe.awayAndBack();
+            probe.click("a1", second);
+            probe.add(() => probe.expectSent(["later a1"], "Decide later then " + second));
+            probe.add(() => probe.apply("updateConnectionRows", { rows: [probe.row("a1", "deny")] }));
+        }
+        probe.flatRows(40);
+        probe.add(() => probe.laterFails = true);
+        probe.click("a1", "Decide later");
+        probe.awayAndBack();
+        probe.click("a1", "Decide later");
+        probe.add(() => probe.laterFails = false);
+        probe.click("a1", "Deny");
+        probe.add(() => probe.expectSent(["later a1", "later a1", "deny a1 until_restart"],
+                                         "a refused Decide later holds nothing back"));
+    }
+
+    // A row whose silent answer is forgotten stops saying it needs a rule.
+    function needsRuleCases() {
+        const says = (text) => probe.add(() => {
+            const label = probe.find(probe.item("a1"), it => it.objectName === "verdictLabel");
+            probe.expect(label.text === text, "verdict label: " + label.text + ", expected " + text);
+        });
+        probe.flatRows(2, "allow");
+        probe.add(() => {
+            model.markNeedsRuleForTests("a1", 0);
+            probe.apply("updateConnectionRows", { rows: [probe.row("a1", "allow")] });
+        });
+        says("allowed once, needs a rule");
+        probe.add(() => {
+            model.markNeedsRuleForTests("newest", 4096);
+            probe.apply("updateConnectionRows", { rows: [probe.row("a2")] });
+        });
+        says("allowed");
+
+        // Grouped, a flush for another row repaints it too.
+        const leaf = (says) => probe.add(() => {
+            const label = probe.find(probe.item("a1"), it => it.objectName === "verdictLabel");
+            probe.expect(label.text === says, "grouped verdict label: " + label.text + ", expected " + says);
+        });
+        const above = probe.twoPrograms(true);
+        probe.add(() => {
+            model.markNeedsRuleForTests("a1", 0);
+            probe.buffer("updateConnectionRows", { rows: [above("a1")] });
+            probe.buffer("updateConnectionRows", { rows: [Object.assign(above("a1"), { action: "allow" })] });
+            probe.flush();
+        });
+        probe.add(() => probe.list.positionViewAtBeginning());
+        leaf("allowed once, needs a rule");
+        probe.add(() => {
+            model.markNeedsRuleForTests("newest-grouped", 4096);
+            probe.buffer("insertConnectionRows", { rows: [probe.row("a9")] });
+            probe.flush();
+        });
+        leaf("allowed");
+    }
+
     function leafCases() {
         probe.flat(3);
         probe.add(() => { probe.held = probe.button("r1", "Allow"); probe.mouse(probe.held, "mousePress"); });
@@ -660,6 +841,10 @@ Window {
                 probe.openedMenuCases();
                 probe.ruleMenuCases();
                 probe.leafFlushCases();
+                probe.shiftedCases();
+                probe.ownFlushCases();
+                probe.decideLaterCases();
+                probe.needsRuleCases();
                 probe.leafCases();
                 probe.pressCases();
                 probe.focusCases();

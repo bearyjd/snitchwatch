@@ -18,6 +18,7 @@ mod qml_guard_support;
 use qml_guard_support::{blocks, code_lines};
 
 const ROW: &str = include_str!("../qml/ConnectionRow.qml");
+const HEADER_TITLE: &str = include_str!("../qml/HeaderTitle.qml");
 const LIST: &str = include_str!("../qml/ConnectionList.qml");
 const ACTIONS: &str = include_str!("../qml/ConnectionActions.qml");
 
@@ -37,8 +38,14 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
             "objectName: \"hostLabel\"",
             "objectName: \"heldBackLabel\"",
             "objectName: \"verdictLabel\"",
-            "text: row.actions.totalText(row)",
         ],
+    ),
+    // A header's title: on the header's click target, like the row's texts.
+    (
+        "HeaderTitle.qml",
+        HEADER_TITLE,
+        0,
+        &["text: title.src.actions.totalText(title.src)"],
     ),
     // A Deny button's tooltip (D).
     (
@@ -119,6 +126,7 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
 /// One entry per converted block, so the table also pins the block count.
 const WRAPS: &[(&str, &[(&str, &str)])] = &[
     ("ConnectionRow.qml", &[]),
+    ("HeaderTitle.qml", &[]),
     ("VerdictButton.qml", &[]),
     ("ConnectionList.qml", &[]),
     ("ConnectionsHeader.qml", &[("header.title", "Text.NoWrap")]),
@@ -156,6 +164,7 @@ const COPY_TOKENS: &[&str] = &[
     "actions.hostLine(row)",
     "row.pending && row.retriedCount > 0 ? [actions.heldBackText(row)]",
     "actions.verdictText(row)",
+    "row.groupLevel > 0 && row.groupPending > 0 ? [actions.groupProgramText(row), row.groupProgramPath]",
     "actions.totalText(row)",
     "row.groupPending > 0 ? [row.groupPending + \" pending\"]",
     "row.verdictCountsItem.summary",
@@ -342,6 +351,7 @@ fn batch_8_row_copy_costs_nothing_per_delegate() {
         include_str!("../qml/ProgramLabel.qml"),
         include_str!("../qml/GroupPendingBadge.qml"),
         include_str!("../qml/GroupVerdictCounts.qml"),
+        HEADER_TITLE,
     ] {
         let code = code_lines(file);
         assert!(!code.contains("RowCopyMenu {") && !code.contains("SelectableText {"));
@@ -367,12 +377,22 @@ fn batch_8_row_copy_text_has_every_shown_text() {
         "text: row.actions.hostLine(row)",
         "text: row.actions.heldBackText(row)",
         "text: row.actions.verdictText(row)",
-        "text: row.actions.totalText(row)",
     ] {
         assert_eq!(
             row.matches(shown).count(),
             1,
             "ConnectionRow.qml: a Label no longer shows `{shown}`"
+        );
+    }
+    let title = code_lines(HEADER_TITLE);
+    for shown in [
+        "readonly property string text: title.src.actions.groupProgramText(title.src)",
+        "text: title.src.actions.totalText(title.src)",
+    ] {
+        assert_eq!(
+            title.matches(shown).count(),
+            1,
+            "HeaderTitle.qml: a Label no longer shows `{shown}`"
         );
     }
     assert!(row.contains("property alias verdictCountsItem: verdictCounts"));

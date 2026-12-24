@@ -28,7 +28,7 @@ Window {
     id: probe
     visible: true
     width: 400
-    height: 200
+    height: 700
     property int clicks: 0
     property int passed: 0
     Item {
@@ -39,6 +39,19 @@ Window {
             GuardedButton { id: plain; text: "Plain"; onClicked: probe.clicks++ }
             GuardedButton { id: returning; text: "Return"; returnActivates: true; onClicked: probe.clicks++ }
             GuardedToolButton { id: tool; text: "Tool"; onClicked: probe.clicks++ }
+            // The inspector's "Make a rule" answers.
+            MakeRuleSheet {
+                id: sheet
+                width: parent.width
+                rowId: "a"
+                bindableProcessPath: true
+                controller: QtObject {
+                    property bool busy: false
+                    property string rowId: ""
+                    property string statusText: ""
+                    function begin(id) { probe.clicks++; return ""; }
+                }
+            }
         }
         Controls.Menu {
             id: menu
@@ -46,7 +59,28 @@ Window {
             GuardedMenuItem { id: entry; text: "Item"; onTriggered: probe.clicks++ }
         }
     }
+    // The header rule button's own menus.
+    RuleButton { id: rule; y: 500 }
+    function prepare(button) {
+        if (button === entry) menu.open();
+        for (const m of [rule.chooseMenu, rule.removeMenu])
+            for (let i = 0; i < m.count; ++i)
+                if (m.itemAt(i) === button) m.popup();
+        button.forceActiveFocus();
+    }
+    function done(button) {
+        if (button === entry) menu.close();
+        rule.closeMenus();
+    }
     TestCase { id: tc; name: "repeat"; when: false }
+    function find(item, text) {
+        if (item.text === text && item.clicked !== undefined) return item;
+        for (const child of item.children) {
+            const found = probe.find(child, text);
+            if (found) return found;
+        }
+        return null;
+    }
     Timer {
         interval: 10
         running: true
@@ -54,10 +88,23 @@ Window {
         onTriggered: {
             if (!probe.active) { probe.requestActivate(); return; }
             stop();
-            for (const button of [plain, returning, tool, entry]) {
+            sheet.form.visible = true;
+            const allow = probe.find(sheet.form, "Allow"), deny = probe.find(sheet.form, "Deny");
+            // A press on a rule answer held while the inspector moves to
+            // another connection answers neither.
+            probe.clicks = 0;
+            tc.mousePress(allow);
+            if (!allow.down) console.warn("REPEAT_FAILURE the press did not reach Allow");
+            sheet.rowId = "b";
+            tc.mouseRelease(allow);
+            if (probe.clicks !== 0) console.warn("REPEAT_FAILURE a held press answered another connection");
+            sheet.rowId = "a";
+            sheet.form.visible = true;
+            const ruleItems = [rule.chooseMenu.itemAt(0), rule.chooseMenu.itemAt(1), rule.removeMenu.itemAt(0)];
+            for (const item of ruleItems) item.triggered.connect(() => probe.clicks++);
+            for (const button of [plain, returning, tool, entry, allow, deny, ...ruleItems]) {
                 for (const key of ["Space", "Return", "Enter", "Select"]) {
-                    if (button === entry) menu.open();
-                    button.forceActiveFocus();
+                    probe.prepare(button);
                     if (!button.activeFocus) console.warn("REPEAT_FAILURE " + button.text + " has no focus");
                     probe.clicks = 0;
                     probe.passed = 0;
@@ -68,11 +115,10 @@ Window {
                     if (probe.clicks !== 0 || probe.passed !== 0)
                         console.warn("REPEAT_FAILURE " + button.text + " " + key + ": clicks "
                                      + probe.clicks + ", passed on " + probe.passed);
-                    if (button === entry) menu.close();
+                    probe.done(button);
                 }
                 // A key pressed elsewhere and let go here clicks nothing.
-                if (button === entry) menu.open();
-                button.forceActiveFocus();
+                probe.prepare(button);
                 for (const key of ["Space", "Return", "Enter", "Select"]) {
                     probe.clicks = 0;
                     tc.keyRelease(Qt["Key_" + key]);
@@ -81,11 +127,11 @@ Window {
                                      + probe.clicks);
                 }
                 // A fresh press still clicks, once.
-                if (button === entry) menu.open();
-                button.forceActiveFocus();
+                probe.prepare(button);
                 probe.clicks = 0;
                 tc.keyClick(Qt.Key_Space);
                 if (probe.clicks !== 1) console.warn("REPEAT_FAILURE " + button.text + ": Space clicks " + probe.clicks);
+                probe.done(button);
             }
             console.warn("REPEAT_DONE");
             Qt.quit();
