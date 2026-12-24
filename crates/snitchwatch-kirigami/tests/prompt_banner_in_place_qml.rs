@@ -122,6 +122,8 @@ QtObject {
     readonly property var counts: ({ reads: 0 })
     property bool later: true
     property bool freeOnAnswer: false
+    // Whether an answer can be queued at all.
+    property bool queue: true
 
     // What the daemon-health banner says of a problem (daemon_health_model.rs).
     readonly property string healthProblem: "Daemon or firewall issue reported — see Daemon Health for details"
@@ -145,13 +147,14 @@ QtObject {
         property bool ok: true
         function appBoundRulesFor(rowId) { probe.counts.reads += 1; return true; }
         function submitVerdict(rowId, choice, scope, duration, bindable) {
+            if (!probe.queue) return false;
             probe.sent = probe.sent.concat([rowId + ":" + choice]);
             // The last prompt: the slot is free at once.
             if (probe.freeOnAnswer) probe.statusStub.held = false;
             return true;
         }
         function decideLaterFor(rowId) { return probe.later; }
-        function decideLater(rowId) { probe.sent = probe.sent.concat([rowId + ":later"]); return true; }
+        function decideLater(rowId) { if (!probe.queue) return false; probe.sent = probe.sent.concat([rowId + ":later"]); return true; }
     }
     property TestCase tc: TestCase { name: "inPlace"; when: false }
 
@@ -435,24 +438,63 @@ QtObject {
         probe.add(() => { probe.main.height = 640; probe.setAbove(""); });
         for (const width of [500, 900, 1400])
             probe.steady(width);
-        // Neither the health banner arriving nor the waiting time moving on
-        // turns an answer off.
-        probe.add(() => { probe.main.height = 400; });
+        // The health banner moving the answers turns them off once, and on
+        // once the arming delay has passed; the waiting time moving on doesn't.
+        let deny = null;
+        probe.add(() => { probe.main.height = 400; probe.banner.armDelayMs = 1500; probe.nextHolder(); });
         probe.add(() => {
             for (const name of ["Allow (Until firewall restarts)", "Deny"])
                 probe.button(name).enabledChanged.connect(() => probe.enabledChanges += 1);
+            // A press on Deny that the banner moves under.
+            deny = probe.centre(probe.button("Deny"));
+            probe.sent = [];
+            probe.tc.mousePress(probe.main.contentItem, deny.x, deny.y);
             probe.health().text = probe.healthProblem;
             probe.health().visible = true;
+        }, () => probe.armed() && probe.ticks > 3);
+        probe.add(() => {
+            probe.tc.mouseRelease(probe.main.contentItem, deny.x, deny.y);
+            probe.check(probe.sent.length === 0, "released after the answers moved, sent " + JSON.stringify(probe.sent));
+            probe.click(deny);
+            probe.check(probe.sent.length === 0, "Deny's old spot, just after the move, sent "
+                        + JSON.stringify(probe.sent));
+        }, () => probe.ticks > 6);
+        probe.add(() => {
+            probe.check(probe.enabledChanges === 4, "the health banner arriving toggled two answers "
+                        + probe.enabledChanges + " times, not 4");
+            probe.enabledChanges = 0;
+            deny = probe.centre(probe.button("Deny"));
+            probe.health().visible = false;
         }, () => probe.armed() && probe.ticks > 6);
         probe.add(() => {
-            probe.check(probe.enabledChanges === 0, "the health banner arriving toggled an answer "
-                        + probe.enabledChanges + " times");
+            probe.sent = [];
+            probe.click(deny);
+            probe.check(probe.sent.length === 0, "just after the health banner left, sent "
+                        + JSON.stringify(probe.sent));
+        }, () => probe.ticks > 6);
+        probe.add(() => {
+            probe.check(probe.enabledChanges === 4, "the health banner leaving toggled two answers "
+                        + probe.enabledChanges + " times, not 4");
+            probe.enabledChanges = 0;
+            // Wider, the answers reflow where they are.
+            probe.main.width = 900;
+        }, () => probe.armed() && probe.ticks > 6);
+        probe.add(() => {
+            probe.sent = [];
+            probe.click(probe.centre(probe.button("Deny")));
+            probe.check(probe.sent.length === 0, "just after the answers reflowed, sent "
+                        + JSON.stringify(probe.sent));
+        }, () => probe.ticks > 3);
+        probe.add(() => { probe.main.width = 500; }, () => probe.armed());
+        probe.add(() => {
+            probe.enabledChanges = 0;
             probe.statusStub.text = "app → example.com has been waiting for your answer for 59 s.";
-        }, () => probe.ticks > 10);
+        }, () => probe.armed() && probe.ticks > 6);
         probe.add(() => { probe.statusStub.text = probe.firstProse; }, () => probe.ticks > 10);
         probe.add(() => {
             probe.check(probe.enabledChanges === 0, "the prose changing toggled an answer "
                         + probe.enabledChanges + " times");
+            probe.health().visible = true;
         }, () => probe.ticks > 10);
         // Pushed off the window: nothing answers, Review still works, and back
         // on it the arming delay runs again.
@@ -758,6 +800,19 @@ QtObject {
             for (const kind of pointerKinds)
                 probe.check(got(kind, p), "hidden without an answer, " + kind + " was swallowed");
         }, () => probe.armed() && probe.ticks > 3);
+        // Nor when the answer could not be sent.
+        for (const name of ["Deny", "Decide later"]) {
+            probe.add(prompt);
+            probe.add(() => {
+                const p = probe.centre(probe.button(name));
+                probe.queue = false;
+                probe.click(p);
+                probe.queue = true;
+                probe.statusStub.held = false;
+                for (const kind of pointerKinds)
+                    probe.check(got(kind, p), "after an unsent " + name + ", " + kind + " was swallowed");
+            }, () => probe.armed() && probe.ticks > 3);
+        }
         // Hidden, the model changing is not read.
         probe.add(() => {
             probe.counts.reads = 0;

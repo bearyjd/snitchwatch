@@ -11,7 +11,8 @@
 // shortened in the middle: side by side when the window is short, where the
 // heading goes too. Then the answers, then the waiting text, which scrolls in
 // what is left. No answer works unless the program and destination are wholly
-// inside the window.
+// inside the window. When the answers move or change size, as when a banner
+// above arrives, they are armed afresh.
 //
 // "Allow" and "Deny" answer the holder with the Connections page's inline
 // semantics (InlineVerdicts.qml). As on a list row, Allow names the duration it
@@ -97,6 +98,10 @@ ColumnLayout {
         && banner.windowTop + identityBlock.y + identityBlock.height <= banner.Window.height + 0.5
 
     visible: banner.shown
+
+    // Where the answers are: a press aimed at one must not land on another.
+    readonly property real answersTop: banner.windowTop + answerBlock.y
+    onAnswersTopChanged: banner.rearm()
 
     // The next holder is read from its first line.
     onRowIdChanged: {
@@ -217,7 +222,12 @@ ColumnLayout {
         id: verdicts
         model: banner.model
         bridgeFeed: banner.bridgeFeed
-        onExplained: text => banner.explained(text)
+        onExplained: text => {
+            // Nothing was sent, so no answer hides the banner.
+            if (text === verdicts.decideLaterNotSentSentence)
+                banner.answered = false;
+            banner.explained(text);
+        }
     }
 
     // Disabled (answered, next holder, free slot) cancels a press and hands the
@@ -290,8 +300,10 @@ ColumnLayout {
             return;
         }
         banner.answeredRowId = banner.rowId;
+        // Set first: the banner can hide during the call.
         banner.answered = true;
-        verdicts.submit(banner.rowId, choice);
+        if (!verdicts.submit(banner.rowId, choice))
+            banner.answered = false;
     }
 
     function putOff() {
@@ -381,6 +393,8 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitHeight: answers.implicitHeight + Kirigami.Units.smallSpacing * 2
         color: Kirigami.Theme.backgroundColor
+        onWidthChanged: banner.rearm()
+        onHeightChanged: banner.rearm()
 
         Flow {
             id: answers

@@ -247,6 +247,23 @@ Controls.ApplicationWindow {
             probe.apply("insertConnectionRows", [probe.row(id, "/usr/bin/app")]);
         });
         probe.clickSends("a hidden grouped holder", "Allow (Forever)", "forever");
+        // Flat, the same filter: named before its row, then changing under a press.
+        probe.steps.push(() => {
+            connModel.setGroupedMode(false);
+            const id = "1:" + (++probe.holders);
+            statusStub.rowId = id;
+            probe.apply("insertConnectionRows", [probe.row(id, "/usr/bin/app")]);
+        });
+        probe.answering(() => { probe.identity("a hidden flat holder", "/usr/bin/app", "example.com:443"); });
+        probe.clickSends("a hidden flat holder", "Allow (Forever)", "forever");
+        probe.pressAcross("a hidden row's new destination", probe.allow, () => {
+            const changed = probe.row(statusStub.rowId, "/usr/bin/app");
+            changed.dstHost = "elsewhere.example";
+            probe.apply("updateConnectionRows", [changed]);
+        });
+        probe.answering(() => {
+            probe.identity("a hidden row after the change", "/usr/bin/app", "elsewhere.example:443");
+        });
     }
 
     Timer {
