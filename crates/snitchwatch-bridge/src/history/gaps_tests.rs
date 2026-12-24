@@ -1211,6 +1211,8 @@ fn a_failed_session_start_is_retried_before_the_crash_is_forgotten() {
     engine.fault_before_commit_for_test(fail_once());
     let mut config = crate::history::capture::CaptureConfig::for_budget(engine.budget());
     config.heartbeat_every = Duration::from_millis(50);
+    // A beat on every tick, so that one before the retry would show.
+    config.idle_beat_every = config.heartbeat_every;
     let capture = Capture::spawn(engine, Arc::new(PinRegistry::with_clock(clock)), config).unwrap();
     std::thread::sleep(Duration::from_millis(700));
     capture.shutdown();

@@ -703,9 +703,9 @@ fn record_jump(
     committed.map(|_| clock.recorded())
 }
 
-/// One heartbeat: the clock check, every due counter, then the commit that
-/// advances the watermark. Each is tried; the first error returns. A jump
-/// that could not be written holds the watermark (its pin) until it can.
+/// One heartbeat with its own clock check, for a test: [`Pulse::beat`] checks
+/// the clock itself.
+#[cfg(test)]
 pub(super) fn beat(
     engine: &mut Engine,
     registry: &PinRegistry,
@@ -715,6 +715,20 @@ pub(super) fn beat(
     mono_ms: i64,
 ) -> Result<(), DurableError> {
     clock.observe(registry.now(), mono_ms);
+    commit_beat(engine, registry, limits, losses, clock)
+}
+
+/// The writes of a heartbeat: the jump the clock watch saw, every due counter,
+/// then the commit that advances the watermark. Each is tried; the first error
+/// returns. A jump that could not be written holds the watermark (its pin)
+/// until it can.
+fn commit_beat(
+    engine: &mut Engine,
+    registry: &PinRegistry,
+    limits: &LedgerLimits,
+    losses: &Mutex<Losses>,
+    clock: &mut ClockWatch,
+) -> Result<(), DurableError> {
     let jump = record_jump(engine, registry, limits, clock);
     let flushed = flush_due(engine, registry, limits, losses, false);
     let beat = engine.heartbeat(registry).map(|_| ());
@@ -751,7 +765,8 @@ pub(super) struct Pulse {
     every: Duration,
     /// The longest without a commit when nothing is waiting.
     idle_every: Duration,
-    /// When a heartbeat last committed (or the pulse began).
+    /// The tick that last committed (or when the pulse began). The tick, not
+    /// the end of its commit: the idle beat is then due on it, not one later.
     committed: Instant,
     last: Instant,
     started: Instant,
@@ -798,15 +813,17 @@ impl Pulse {
         limits: &LedgerLimits,
         losses: &Mutex<Losses>,
     ) -> Result<bool, DurableError> {
-        let mono_ms = self.mono_ms();
-        self.clock.observe(registry.now(), mono_ms);
+        // The tick's one clock sample. A second would pair a wall time read
+        // after a stall with a monotonic one from before it, or the reverse,
+        // and a later tick would read that as a step.
+        self.clock.observe(registry.now(), self.mono_ms());
         if self.committed.elapsed() < self.idle_every
             && !work_waiting(engine, registry, losses, &self.clock)
         {
             return Ok(false);
         }
-        beat(engine, registry, limits, losses, &mut self.clock, mono_ms)?;
-        self.committed = Instant::now();
+        commit_beat(engine, registry, limits, losses, &mut self.clock)?;
+        self.committed = self.last;
         Ok(true)
     }
 

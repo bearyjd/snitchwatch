@@ -97,12 +97,19 @@ impl Shared {
     }
 
     /// How long the writer may sleep for want of a message: until its next
-    /// tick or expiry pass.
+    /// tick or expiry pass. It polls instead before the session began, while
+    /// draining, when a wake could be lost, and when a deadline is already
+    /// due (a zero interval would spin).
     fn sleep_for(&self, st: &Loop, began: bool) -> Duration {
-        if !began || self.queue.is_closed() {
+        if !began || self.queue.is_closed() || !self.queue.keeps_wakes() {
             return POLL;
         }
-        st.pulse.remaining().min(st.expiry.remaining())
+        let next = st.pulse.remaining().min(st.expiry.remaining());
+        if next.is_zero() {
+            POLL
+        } else {
+            next
+        }
     }
 
     /// When an expiry pass gives way: the queue is closed (shutdown is

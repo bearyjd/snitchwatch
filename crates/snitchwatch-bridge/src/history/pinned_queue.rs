@@ -32,6 +32,8 @@ pub(super) struct PinnedQueue {
     bytes: AtomicUsize,
     queued: AtomicUsize,
     max_bytes: usize,
+    /// Whether the channel has a slot a wake can wait in.
+    keeps_wakes: bool,
     closed: AtomicBool,
 }
 
@@ -45,6 +47,7 @@ impl PinnedQueue {
             bytes: AtomicUsize::new(0),
             queued: AtomicUsize::new(0),
             max_bytes,
+            keeps_wakes: max_count > 0,
             closed: AtomicBool::new(false),
         }
     }
@@ -80,6 +83,12 @@ impl PinnedQueue {
     /// writer is not waiting on it.
     pub(super) fn wake(&self) {
         let _ = self.tx.try_send(None);
+    }
+
+    /// A queue with no capacity drops a wake sent before the writer waits:
+    /// its writer must poll.
+    pub(super) fn keeps_wakes(&self) -> bool {
+        self.keeps_wakes
     }
 
     pub(super) fn len(&self) -> usize {
