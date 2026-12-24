@@ -37,15 +37,18 @@ fn event(n: u32) -> Event {
 }
 
 /// Everything sent up to the connection rows and for [`AFTER_ROWS`] after
-/// them: how many rows, and how many traffic events.
+/// them: how many rows, and how many `trafficEvents` frames, empty ones
+/// included. Only the time running out ends the watch.
 async fn rows_and_traffic<S>(gui: &mut S) -> (usize, usize)
 where
     S: Stream<Item = Result<Message, Error>> + Unpin,
 {
     let (mut rows, mut traffic) = (0, 0);
     let mut deadline = Instant::now() + WAIT;
-    while let Ok(Some(frame)) = timeout_at(deadline, gui.next()).await {
-        let Message::Text(text) = frame.unwrap() else {
+    while let Ok(next) = timeout_at(deadline, gui.next()).await {
+        let frame = next.expect("the socket ended early").unwrap();
+        assert!(!frame.is_close(), "the socket closed early");
+        let Message::Text(text) = frame else {
             continue;
         };
         match serde_json::from_str::<ServerMessage>(&text) {
@@ -53,7 +56,7 @@ where
                 rows += new.len();
                 deadline = Instant::now() + AFTER_ROWS;
             }
-            Ok(ServerMessage::TrafficEvents { events }) => traffic += events.len(),
+            Ok(ServerMessage::TrafficEvents { .. }) => traffic += 1,
             _ => {}
         }
     }
