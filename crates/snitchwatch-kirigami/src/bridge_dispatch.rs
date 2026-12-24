@@ -197,12 +197,29 @@ pub fn decode_client(json: &str) -> Result<ClientMessage, serde_json::Error> {
 /// snapshot until accepted. Exits when the broadcast closes or the client
 /// runtime has stopped.
 pub async fn run_feed<F, R>(
+    rx: tokio::sync::broadcast::Receiver<ReceivedServerMessage>,
+    request_snapshot: R,
+    label: &'static str,
+    interest: fn(&ServerMessage) -> bool,
+    deliver: F,
+) where
+    F: Fn(u64, &ServerMessage, String) + Send + 'static,
+    R: Fn() -> Result<(), SendClientMessageError> + Send + 'static,
+{
+    run_feed_until(|| false, rx, request_snapshot, label, interest, deliver).await;
+}
+
+/// [`run_feed`] for a feed whose object can be destroyed before the window:
+/// it also ends once `gone` says so.
+pub async fn run_feed_until<G, F, R>(
+    gone: G,
     mut rx: tokio::sync::broadcast::Receiver<ReceivedServerMessage>,
     request_snapshot: R,
     label: &'static str,
     interest: fn(&ServerMessage) -> bool,
     deliver: F,
 ) where
+    G: Fn() -> bool + Send + 'static,
     F: Fn(u64, &ServerMessage, String) + Send + 'static,
     R: Fn() -> Result<(), SendClientMessageError> + Send + 'static,
 {
@@ -223,7 +240,13 @@ pub async fn run_feed<F, R>(
                     Err(SendClientMessageError::Stopped) => break,
                 }
             }
-            received = rx.recv() => match received {
+            received = rx.recv() => {
+            // Before the interest filter: a closed page's feed may never see
+            // another message it wants.
+            if gone() {
+                break;
+            }
+            match received {
             Ok(received) => {
                 if !interest(&received.message) {
                     continue;
@@ -245,6 +268,7 @@ pub async fn run_feed<F, R>(
             Err(RecvError::Closed) => break,
         }
         }
+        }
     }
 }
 
@@ -259,17 +283,33 @@ pub fn spawn_feed<F>(
 ) where
     F: Fn(u64, &ServerMessage, String) + Send + 'static,
 {
+    spawn_feed_until(handles, || false, label, interest, deliver);
+}
+
+/// [`spawn_feed`] that also ends once `gone` says its object is destroyed.
+pub fn spawn_feed_until<G, F>(
+    handles: &crate::bridge_runtime::BridgeHandles,
+    gone: G,
+    label: &'static str,
+    interest: fn(&ServerMessage) -> bool,
+    deliver: F,
+) where
+    G: Fn() -> bool + Send + 'static,
+    F: Fn(u64, &ServerMessage, String) + Send + 'static,
+{
     let rx = handles.subscribe();
     // Subscribe before asking for a snapshot. The client runtime also requests
     // one on WebSocket connect, but that early broadcast can precede QML feed
-    // creation. Each state feed therefore requests a resync; the last QML feed
-    // to subscribe also covers every feed created before it. (The result
-    // feeds, `crate::result_feed`, request none.)
-    handles.runtime().spawn(run_feed(
+    // creation. Each state feed therefore asks for a resync; feeds that ask
+    // close together share one request, sent after they all subscribed
+    // (`BridgeHandles::want_snapshot`). (The result feeds,
+    // `crate::result_feed`, ask for none.)
+    handles.runtime().spawn(run_feed_until(
+        gone,
         rx,
         {
             let handles = handles.clone();
-            move || handles.try_send(ClientMessage::RequestSnapshot)
+            move || handles.want_snapshot()
         },
         label,
         interest,

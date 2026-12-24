@@ -202,7 +202,9 @@ impl qobject::ThreatFeedsController {
                 let qt = self.qt_thread();
                 let incoming = handles.clone();
                 let rx = REPLIES.subscribe();
-                handles.runtime().spawn(crate::bridge_dispatch::run_feed(
+                let (gone, runtime) = (crate::result_feed::gone(&qt), handles.runtime());
+                runtime.spawn(crate::bridge_dispatch::run_feed_until(
+                    gone,
                     rx,
                     || Ok(()),
                     "ThreatFeedsController",

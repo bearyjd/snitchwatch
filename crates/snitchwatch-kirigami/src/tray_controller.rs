@@ -246,12 +246,13 @@ fn spawn_pause_feed(
 }
 
 /// The firewall check from every `DiagnosticsReport`, starting with the one
-/// in the snapshot `spawn_feed` requests. Never `RecheckDiagnostics`: it
+/// in the snapshot the feed asks for. Never `RecheckDiagnostics`: it
 /// clears the bridge's stored daemon alerts before reporting.
 fn spawn_diagnostics_feed(handles: &BridgeHandles, qt_thread: TrayThread) {
     let session_handles = handles.clone();
-    crate::bridge_dispatch::spawn_feed(
+    crate::bridge_dispatch::spawn_feed_until(
         handles,
+        crate::result_feed::gone(&qt_thread),
         "TrayController",
         crate::bridge_dispatch::interests_diagnostics,
         move |connection_id, msg, _json| {

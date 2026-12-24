@@ -26,7 +26,10 @@ pub fn spawn_policy_follow<T>(
     };
     let mut link_rx = crate::bridge_runtime::link_wake::subscribe();
     let runtime = handles.runtime().clone();
+    let mut messages = handles.subscribe();
+    let gone = crate::result_feed::gone(&qt_thread);
     runtime.spawn(async move {
+        use crate::result_feed::link_changed_while_alive as link_changed;
         loop {
             let handles = handles.clone();
             if qt_thread
@@ -35,7 +38,7 @@ pub fn spawn_policy_follow<T>(
             {
                 break;
             }
-            if link_rx.changed().await.is_err() {
+            if !link_changed(&mut link_rx, &mut messages, &gone).await {
                 break;
             }
         }

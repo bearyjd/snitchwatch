@@ -594,3 +594,31 @@ fn daemon_policy_and_a_new_session_route_to_the_daemon_policy_readers() {
     ));
     assert!(!interests_rules(&policy));
 }
+
+/// A closed page's feed ends at the next message, whether or not it is one of
+/// those the feed wants.
+#[tokio::test]
+async fn a_feed_whose_object_is_gone_ends_on_the_next_message_of_any_kind() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (btx, brx) = tokio::sync::broadcast::channel(4);
+    let gone = std::sync::Arc::new(AtomicBool::new(false));
+    let seen = gone.clone();
+    let feed = tokio::spawn(run_feed_until(
+        move || seen.load(Ordering::SeqCst),
+        brx,
+        || Ok(()),
+        "test-gone",
+        interests_rules,
+        |_, _, _| panic!("delivered to a destroyed object"),
+    ));
+    gone.store(true, Ordering::SeqCst);
+    btx.send(ReceivedServerMessage {
+        connection_id: 1,
+        message: ServerMessage::ClearConnectionRows,
+    })
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), feed)
+        .await
+        .expect("the feed outlived its object")
+        .unwrap();
+}

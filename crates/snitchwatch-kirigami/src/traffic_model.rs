@@ -218,8 +218,9 @@ impl qobject::TrafficModel {
         };
         let qt_thread = self.qt_thread();
         let session_handles = handles.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::bridge_dispatch::spawn_feed_until(
             &handles,
+            crate::result_feed::gone(&qt_thread),
             "TrafficModel",
             crate::bridge_dispatch::interests_traffic,
             move |connection_id, _msg, json| {

@@ -1,23 +1,23 @@
-//! The bridge feed of the rule-command sheets' controllers (the rule
-//! editor's and "Make a rule…"'s): `RuleCommandResult`s only, from the live
-//! bridge session only, on the controller's Qt thread.
+//! Feeds of replies alone (rule command results, rule import/export, exports,
+//! blocklist entry pages): no snapshot, as none carries a reply. Also what
+//! ends a feed or watcher once its `QObject` is destroyed.
 //!
-//! Kept beside [`crate::bridge_dispatch`], whose [`run_feed`] it uses, so
-//! that file stays small.
+//! Kept beside [`crate::bridge_dispatch`], whose [`run_feed_until`] it uses,
+//! so that file stays small.
 
 use std::pin::Pin;
 
 use snitchwatch_bridge::ws_messages::ServerMessage;
+use tokio::sync::{broadcast, watch};
 
-use crate::bridge_dispatch::run_feed;
-use crate::bridge_runtime::SendClientMessageError;
+use crate::bridge_dispatch::run_feed_until;
+use crate::bridge_runtime::{BridgeHandles, ReceivedServerMessage, SendClientMessageError};
 use crate::rule_commands::interests_rule_results;
 
 /// Feed the bridge's `RuleCommandResult`s to `on_message`, on the Qt thread
 /// of the object `qt_thread` belongs to, and only from the live bridge
-/// session. It never asks for a snapshot (PR #111 review, L8: there is no
-/// flag to ask for one): a feed of results alone keeps no state a snapshot
-/// could restore. Without a bridge runtime it logs and does nothing.
+/// session. Like every [`spawn_reply_feed`] it never asks for a snapshot
+/// (PR #111 review, L8). Without a bridge runtime it logs and does nothing.
 pub fn spawn_result_feed<T>(
     qt_thread: cxx_qt::CxxQtThread<T>,
     label: &'static str,
@@ -29,11 +29,10 @@ pub fn spawn_result_feed<T>(
         tracing::warn!(feed = label, "bridge not running; no rule command results");
         return;
     };
-    let rx = handles.subscribe();
     let session_handles = handles.clone();
-    handles.runtime().spawn(run_feed(
-        rx,
-        no_snapshot,
+    spawn_reply_feed(
+        &handles,
+        gone(&qt_thread),
         label,
         interests_rule_results,
         move |connection_id, message, _json| {
@@ -48,10 +47,60 @@ pub fn spawn_result_feed<T>(
                 );
             });
         },
+    );
+}
+
+/// A feed of replies alone, ending once `gone` says its object is destroyed.
+/// A reply lost to a lag stays lost: asking for a snapshot wouldn't resend it.
+pub fn spawn_reply_feed<G, F>(
+    handles: &BridgeHandles,
+    gone: G,
+    label: &'static str,
+    interest: fn(&ServerMessage) -> bool,
+    deliver: F,
+) where
+    G: Fn() -> bool + Send + 'static,
+    F: Fn(u64, &ServerMessage, String) + Send + 'static,
+{
+    handles.runtime().spawn(run_feed_until(
+        gone,
+        handles.subscribe(),
+        no_snapshot,
+        label,
+        interest,
+        deliver,
     ));
 }
 
-/// A result feed's snapshot request: none, reported as done so [`run_feed`]
+/// Says whether the `QObject` behind `thread` is destroyed.
+pub fn gone<T>(thread: &cxx_qt::CxxQtThread<T>) -> impl Fn() -> bool + Send + 'static
+where
+    T: cxx_qt::Threading + 'static,
+{
+    let thread = thread.clone();
+    move || thread.is_destroyed()
+}
+
+/// Waits for the next link change. `false` once the object is gone, noticed at
+/// the next bridge message: link changes alone are too rare.
+pub(crate) async fn link_changed_while_alive(
+    link: &mut watch::Receiver<u64>,
+    messages: &mut broadcast::Receiver<ReceivedServerMessage>,
+    gone: impl Fn() -> bool,
+) -> bool {
+    loop {
+        tokio::select! {
+            changed = link.changed() => return changed.is_ok() && !gone(),
+            received = messages.recv() => {
+                if gone() || matches!(received, Err(broadcast::error::RecvError::Closed)) {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// A reply feed's snapshot request: none, reported as done so [`run_feed_until`]
 /// stops trying (and asks for none after a lag either).
 fn no_snapshot() -> Result<(), SendClientMessageError> {
     Ok(())
@@ -74,6 +123,7 @@ fn from_current_session<M>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge_dispatch::run_feed;
 
     #[test]
     fn a_result_from_another_session_is_not_delivered() {

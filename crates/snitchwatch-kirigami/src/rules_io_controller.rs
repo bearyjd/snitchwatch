@@ -506,8 +506,11 @@ impl qobject::RulesIoController {
         let qt_thread = self.qt_thread();
         let link_thread = qt_thread.clone();
         let mut link_rx = crate::bridge_runtime::link_wake::subscribe();
+        let mut messages = handles.subscribe();
+        let link_gone = crate::result_feed::gone(&link_thread);
         handles.runtime().spawn(async move {
-            while link_rx.changed().await.is_ok() {
+            use crate::result_feed::link_changed_while_alive as link_changed;
+            while link_changed(&mut link_rx, &mut messages, &link_gone).await {
                 if link_thread
                     .queue(|qobject| qobject.clear_stale_executable_evidence())
                     .is_err()
@@ -517,8 +520,9 @@ impl qobject::RulesIoController {
             }
         });
         let session_handles = handles.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::result_feed::spawn_reply_feed(
             &handles,
+            crate::result_feed::gone(&qt_thread),
             "RulesIoController",
             io_view::interests_rules_io,
             move |connection_id, message, _json| {

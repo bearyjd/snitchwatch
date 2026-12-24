@@ -81,6 +81,8 @@ struct ConnectionState {
     /// This session's waiting prompts, for desktop notifications.
     pending_rows: pending_rows::PendingRows,
     support: support::State,
+    /// Where feeds ask for their shared snapshot (`snapshot_requests`).
+    snapshot_wanted: Option<watch::Sender<()>>,
 }
 
 /// Why a UI request was not handed to the currently connected service.
@@ -161,6 +163,12 @@ impl BridgeHandles {
 
     pub fn subscribe(&self) -> broadcast::Receiver<ReceivedServerMessage> {
         self.broadcast_tx.subscribe()
+    }
+
+    /// How many feeds and watchers hold the message stream, for tests.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn subscriber_count(&self) -> usize {
+        self.broadcast_tx.receiver_count()
     }
 
     /// True only while `connection_id` still identifies the live service
@@ -466,9 +474,9 @@ fn start_inner() -> anyhow::Result<ClientRuntime> {
 
 /// Connect once, authenticate, then relay both directions until the service
 /// disconnects. The runtime requests a snapshot immediately after every
-/// successful authentication, including reconnects; model feeds also request
-/// one after subscribing so their initial snapshot cannot be lost before QML
-/// is ready.
+/// successful authentication, including reconnects; model feeds also ask for
+/// one (shared, `snapshot_requests`) after subscribing so their initial
+/// snapshot cannot be lost before QML is ready.
 /// Token reads are read-only;
 /// a missing/replaced token is a normal reconnect condition during restarts.
 async fn client_loop(
@@ -911,6 +919,8 @@ pub use snitchwatch_bridge::tray_state::TrayState as BridgeTrayState;
 
 #[path = "bridge_runtime/request_log.rs"]
 mod request_log;
+#[path = "bridge_runtime/snapshot_requests.rs"]
+mod snapshot_requests;
 #[path = "bridge_runtime/support.rs"]
 mod support;
 
@@ -926,6 +936,10 @@ pub use pending_rows::PendingRow;
 #[cfg(test)]
 #[path = "bridge_runtime/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bridge_runtime/snapshot_requests_tests.rs"]
+mod snapshot_requests_tests;
 
 #[cfg(test)]
 #[path = "bridge_runtime/verdict_gate_tests.rs"]
