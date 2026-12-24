@@ -24,6 +24,7 @@ fn a_narrow_list_still_names_the_request() {
     let mut engine = QQmlApplicationEngine::new();
     let qml = include_str!("qml/connections_list_narrow.qml");
     let captured = common::capture_stderr(|| {
+        let _limit = common::hard_limit(std::time::Duration::from_secs(360));
         engine
             .pin_mut()
             .load_data(&QByteArray::from(qml), &QUrl::from(PROBE_URL));

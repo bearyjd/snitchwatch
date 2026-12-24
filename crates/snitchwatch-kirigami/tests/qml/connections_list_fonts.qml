@@ -161,7 +161,12 @@ Controls.ApplicationWindow {
                 idle = 0;
                 probe.widths++;
                 probe.want += SWEEP_STEP;
-                if (probe.want <= probe.last) return;
+                if (probe.want <= probe.last) {
+                    // For a hang: the width being laid out.
+                    console.warn("SWEEP_AT width " + probe.want + " font " + Qt.application.font.pixelSize + "px "
+                        + Qt.application.font.family);
+                    return;
+                }
                 running = false;
                 console.warn("SWEEP widths=" + probe.widths + " headers=" + probe.headers + " gridUnit=" + probe.gu);
                 for (const what in probe.failures) {

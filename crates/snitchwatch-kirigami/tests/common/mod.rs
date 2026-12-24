@@ -7,6 +7,8 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::io::AsRawFd;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 /// Redirect fd 2 (stderr) into a fresh tempfile for the duration of `f`,
 /// then restore it and return everything written while redirected.
@@ -81,6 +83,58 @@ pub fn init_headless_qt_env() {
     }
     if std::env::var_os("QT_FORCE_STDERR_LOGGING").is_none() {
         std::env::set_var("QT_FORCE_STDERR_LOGGING", "1");
+    }
+}
+
+/// Ends the test process if the QML does not load, or is still running after
+/// `limit`, and prints the probe's last lines. Neither is something the probe
+/// can see: a file that will not parse leaves `exec` with nothing to end it,
+/// and a layout loop never returns to a QML timer. Call it inside
+/// [`capture_stderr`]; dropping the result, once `exec` returns, stops it.
+#[allow(dead_code)] // only the long probes set one
+pub fn hard_limit(limit: Duration) -> HardLimit {
+    let (done, waiting) = mpsc::channel::<()>();
+    let watch = std::thread::spawn(move || {
+        let started = Instant::now();
+        while waiting.recv_timeout(Duration::from_millis(500)) == Err(RecvTimeoutError::Timeout) {
+            // fd 2 is the capture file: opening it again reads from its start.
+            let log = std::fs::read("/proc/self/fd/2").unwrap_or_default();
+            let log = String::from_utf8_lossy(&log);
+            let why = if log.contains("failed to load component") {
+                "the QML did not load"
+            } else if started.elapsed() > limit {
+                "it passed its time limit"
+            } else {
+                continue;
+            };
+            let mut last: Vec<&str> = log.lines().rev().take(20).collect();
+            last.reverse();
+            let report = format!(
+                "\nPROBE_STOPPED: {why}, after {}s. Its last lines:\n{}\n",
+                started.elapsed().as_secs(),
+                last.join("\n")
+            );
+            // SAFETY: a write of a live buffer, then an exit that runs no Qt
+            // destructors under the thread that is stuck. Straight to fd 1,
+            // as libtest holds back the test's own output.
+            unsafe {
+                libc::write(1, report.as_ptr().cast(), report.len());
+                libc::_exit(101);
+            }
+        }
+    });
+    HardLimit(Some((done, watch)))
+}
+
+#[allow(dead_code)]
+pub struct HardLimit(Option<(mpsc::Sender<()>, std::thread::JoinHandle<()>)>);
+
+impl Drop for HardLimit {
+    fn drop(&mut self) {
+        if let Some((done, watch)) = self.0.take() {
+            drop(done);
+            let _ = watch.join();
+        }
     }
 }
 

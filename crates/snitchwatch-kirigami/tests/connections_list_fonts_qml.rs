@@ -38,7 +38,10 @@ fn sweep(app: &mut cxx::UniquePtr<QGuiApplication>, px: i32) {
     let qml = include_str!("qml/connections_list_fonts.qml")
         .replace("SWEEP_STEP", &setting("SWEEP_STEP", "12"))
         .replace("SWEEP_LAST", &setting("SWEEP_LAST", "1240"));
+    // A finer sweep than the committed one takes longer: raise SWEEP_LIMIT.
+    let limit = setting("SWEEP_LIMIT", "360").parse().expect("SWEEP_LIMIT");
     let captured = common::capture_stderr(|| {
+        let _limit = common::hard_limit(std::time::Duration::from_secs(limit));
         engine
             .pin_mut()
             .load_data(&QByteArray::from(qml.as_str()), &QUrl::from(PROBE_URL));
