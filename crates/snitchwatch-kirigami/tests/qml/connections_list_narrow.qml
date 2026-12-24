@@ -103,8 +103,13 @@ Controls.ApplicationWindow {
             probe.fail(kind + ": a settled header takes a second line");
         // The count, then the chip, after the name; straight after it when the
         // buttons are on a line of their own.
-        const last = program && program.visible ? program : name;
-        if (roomy && !sameLine(total, name)) probe.fail(kind + ": the count is not on the name's line");
+        const last = program && program.visible ? program : name.parent;
+        // A name too long to leave the counts room keeps the line to itself.
+        const short = name.parent.implicitWidth + (program && program.visible ? program.implicitWidth : 0)
+            + 12 * probe.gu <= name.parent.parent.width;
+        if (roomy && short && !sameLine(total, name))
+            probe.fail(kind + ": the count is not on the name's line, name " + Math.round(name.parent.implicitWidth)
+                + " title " + Math.round(name.parent.parent.width));
         if (sameLine(total, name)) {
             if (box(total).x < box(last).r - 1) probe.fail(kind + ": the count is before the name");
             if (box(buttons[0]).y > box(name).b && box(total).x - box(last).r > 2 * probe.gu)
@@ -125,8 +130,42 @@ Controls.ApplicationWindow {
         if (probe.overlap(program, name, owner)) probe.fail(kind + ": the program's name over the header's");
         for (const b of buttons)
             if (/^(Allow|Deny)/.test(String(b.text))
-                    && String(b.Accessible.name).indexOf(" for " + program.text + " to " + owner.programLabel) < 0)
+                    && String(b.Accessible.name).indexOf(" (" + owner.ruleProgram + ") to " + owner.programLabel) < 0)
                 probe.fail(kind + ": " + String(b.text).split(" (")[0] + " does not say which program and where");
+    }
+
+    // Who is asking: the bare name only for a program in the system's own
+    // directories (here /usr/bin), else with the end of its path; the answer
+    // buttons' names carry the whole path.
+    function inspectIdentity(owner, kind, name, buttons) {
+        const sub = owner.isGroupHeader && owner.groupLevel > 0;
+        const path = String(sub ? owner.ruleProgram : owner.programPathFull);
+        for (const b of buttons) {
+            if (!/^(Allow|Deny|Decide later)/.test(String(b.text))) continue;
+            const said = String(b.Accessible.name), what = String(b.text).split(" (")[0];
+            if (said.indexOf("(" + path + ")") < 0) probe.fail(kind + ": " + what + " does not name the file");
+            if (owner.isGroupHeader) continue;
+            // Inline Allow and Deny cover this destination only; Decide later all of them.
+            const later = what === "Decide later";
+            if (later ? said.indexOf(" to ") >= 0 : said.indexOf(" to " + owner.host) < 0)
+                probe.fail(kind + ": " + what + (later ? " names a destination" : " does not say where"));
+        }
+        let labels = [name, name && name.parent.children[1]];
+        if (sub) probe.visit(owner, it => {
+            if (it.objectName === "groupProgramLabel") labels = it.children.length ? Array.from(it.children) : [it];
+        });
+        labels = labels.filter(l => l && l.visible && l.text !== undefined);
+        if (labels.length === 0) return;
+        const said = labels.map(l => String(l.text)).join(" ");
+        if (path.indexOf("/usr/bin/") === 0) {
+            if (said.indexOf("/") >= 0) probe.fail(kind + ": a system program shows its path");
+            return;
+        }
+        if (said.indexOf(path.split("/").slice(-2).join("/")) < 0)
+            return probe.fail(kind + ": the same name as a system program");
+        const tail = probe.painted(labels[labels.length - 1]);
+        if (tail.indexOf("/") < 0) probe.fail(kind + ": the path reads as a name");
+        if (tail.indexOf(path.slice(-4)) < 0) probe.fail(kind + ": the end of the program's path is cut");
     }
 
     function inspectRow(owner) {
@@ -140,6 +179,7 @@ Controls.ApplicationWindow {
         if (owner.isGroupHeader) probe.inspectHeader(owner, buttons);
         if (!buttons.some(b => /^(Allow|Deny|Decide later)/.test(String(b.text)))) return false;
         const kind = (probe.shape + " " + (owner.isGroupHeader ? "header level " + owner.groupLevel : "leaf"));
+        probe.inspectIdentity(owner, kind, name, buttons);
         for (const b of buttons) {
             if (!probe.inside(b, owner)) probe.fail(kind + ": " + String(b.text).split(" (")[0] + " outside its row");
             for (const other of buttons)
@@ -195,7 +235,9 @@ Controls.ApplicationWindow {
                           probe.row("p2", probe.program, probe.longHost),
                           probe.row("p3", probe.program, probe.longHost),
                           probe.row("u1", probe.unverified, "api." + probe.longHost),
-                          probe.row("s1", "/usr/bin/curl", "example.org"),
+                          probe.row("s1", "/usr/bin/curl", "api.example.org"),
+                          probe.row("t1", "/tmp/curl", "api.example.org"),
+                          probe.row("w1", "/tmp/network-synchronisation-daemon-helper", "api.example.org"),
                           probe.row("d1", "/usr/bin/wget", "mirror." + probe.longHost, "allow")];
             probe.apply("insertConnectionRows", { rows: rows });
         });

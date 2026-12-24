@@ -491,11 +491,16 @@ fn connection_row_shows_the_friendly_label_with_its_real_path() {
     ] {
         assert!(part.contains(needed), "ProgramLabel.qml lost: {needed}");
     }
+    // The tail and the real-path tooltip go with an unverified label, and,
+    // where the list asks, with a program outside the system's directories.
+    assert!(part.contains("property bool showTail: part.programUnverified"));
     assert_eq!(
-        part.matches("onlyWhen: part.programUnverified").count(),
+        part.matches("onlyWhen: part.showTail").count(),
         2,
-        "the name and the tail each need the unverified-only real-path HoverTip"
+        "the name and the tail each need the real-path HoverTip"
     );
+    assert!(row.contains("showTail: row.programPathTail !== \"\""));
+    assert!(title.contains("showTail: title.src.programPathTail !== \"\""));
 }
 
 /// Learning mode phase L1: the fail-closed end reaches the silent-answer state

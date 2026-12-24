@@ -79,17 +79,30 @@ Item {
     function totalText(row) {
         return row.groupTotal + " connection" + (row.groupTotal === 1 ? "" : "s");
     }
+    // The program a domain or host header answers for, as its title says it.
+    function groupProgramText(row) {
+        return row.groupProgram + (row.groupProgramTail === "" ? "" : " " + row.groupProgramTail);
+    }
+    // An answer button's name: what it says, for which program file, and where,
+    // unless the answer covers every destination.
+    function answerName(row, text, anywhere) {
+        const sub = row.isGroupHeader && row.groupLevel > 0;
+        const program = sub ? row.groupProgram : row.programLabel + (row.programLabelUnverified ? " ?" : "");
+        const path = sub ? row.groupProgramPath : row.programPathFull;
+        return text + " for " + program + (path === "" ? "" : " (" + path + ")")
+            + (sub ? " to " + row.programLabel : row.isGroupHeader || anywhere ? "" : " to " + row.host);
+    }
     // Every text the row shows, in order and full length (the host line is
-    // elided on screen; an unverified label also gets its fuller path).
+    // elided on screen), and the program's whole path.
     function rowText(row) {
         const label = row.programLabel + (row.programLabelUnverified ? " ?" : "");
         // The fuller path first, then the tail exactly as shown (the full path
         // is capped, so it can lack the tail's trailing components).
-        const path = !row.programLabelUnverified ? []
-            : row.programPathFull === row.programPathTail ? [row.programPathTail]
-            : [row.programPathFull, row.programPathTail];
+        const path = [row.programPathFull].concat(
+            row.programPathTail === row.programPathFull ? [] : [row.programPathTail]);
         const lines = row.isGroupHeader
-            ? [label].concat(path, row.groupLevel > 0 && row.groupPending > 0 ? [row.groupProgram] : [],
+            ? [label].concat(path,
+                row.groupLevel > 0 && row.groupPending > 0 ? [actions.groupProgramText(row), row.groupProgramPath] : [],
                 [actions.totalText(row)],
                 row.groupPending > 0 ? [row.groupPending + " pending"] : [], [row.verdictCountsItem.summary])
             : [actions.page.verdictGlyph(row.verdict, row.pending) + " " + label].concat(path,

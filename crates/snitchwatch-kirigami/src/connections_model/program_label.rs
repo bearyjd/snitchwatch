@@ -63,27 +63,60 @@ pub fn path_full_display(path: &str) -> String {
     capped
 }
 
-/// The role's value for `name`; the tail is shown only while the label needs
-/// the unverified marker.
+/// Whether `path` is a program under the system's own directories, where its
+/// bare name says which program it is. A "." or ".." component is not trusted.
+fn is_system_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').filter(|c| !c.is_empty()).collect();
+    if parts.iter().any(|c| *c == "." || *c == "..") {
+        return false;
+    }
+    let parts = parts.strip_prefix(&["usr"]).unwrap_or(&parts);
+    // The directory, then at least the program.
+    parts.len() > 1
+        && matches!(
+            parts[0],
+            "bin" | "sbin" | "lib" | "lib32" | "lib64" | "libx32" | "libexec"
+        )
+}
+
+/// The end of the path, shown beside a name that does not say which program it
+/// is: one that needs the unverified marker, or one whose path is not under the
+/// system's directories. Escaped like the full path; empty otherwise.
+fn shown_tail(name: &ProgramName, path: &str) -> String {
+    if name.needs_marker() || (path.contains('/') && !is_system_path(path)) {
+        path_tail(&escape_hidden(path))
+    } else {
+        String::new()
+    }
+}
+
+/// The role's value for `name`.
 fn answer(name: &ProgramName, path: &str, role: i32) -> QVariant {
     match role {
         ROLE_PROGRAM_LABEL => QVariant::from(&QString::from(&name.label)),
         ROLE_PROGRAM_LABEL_UNVERIFIED => QVariant::from(&name.needs_marker()),
-        ROLE_PROGRAM_PATH_TAIL if name.needs_marker() => {
-            QVariant::from(&QString::from(&path_tail(path)))
-        }
-        ROLE_PROGRAM_PATH_TAIL => QVariant::from(&QString::from("")),
+        ROLE_PROGRAM_PATH_TAIL => QVariant::from(&QString::from(&shown_tail(name, path))),
         ROLE_PROGRAM_PATH_FULL => QVariant::from(&QString::from(&path_full_display(path))),
         _ => QVariant::default(),
     }
 }
 
-/// A domain or host header's program, from its program's group key and raw name.
-pub(super) fn group_program(key: &str, raw: &str) -> QString {
-    let key = key.trim_start();
-    let name = program_label_for(key.starts_with('/').then_some(key), raw);
-    let marker = if name.needs_marker() { " ?" } else { "" };
-    QString::from(&format!("{}{marker}", name.label))
+/// The program a domain or host header answers for, from its program's group
+/// key and raw name: its name (" ?" when unverified), the shown end of its
+/// path, or the whole path.
+pub(super) fn role_for_group_program(key: &str, raw: &str, role: i32) -> QVariant {
+    let (name, path) = header_program(key, raw);
+    let value = match role {
+        ROLE_GROUP_PROGRAM if name.needs_marker() => format!("{} ?", name.label),
+        ROLE_GROUP_PROGRAM => name.label,
+        ROLE_GROUP_PROGRAM_TAIL => shown_tail(&name, path),
+        ROLE_GROUP_PROGRAM_PATH => path_full_display(path),
+        _ => return QVariant::default(),
+    };
+    QVariant::from(&QString::from(&value))
 }
 
 /// Program label roles of a connection row.
@@ -95,9 +128,16 @@ pub(super) fn role_for_row(row: &ConnectionRow, role: i32) -> QVariant {
 /// Program label roles of a program header, from its group key (a path when it
 /// starts with `/`, else a bare process name) and its label (the raw name).
 pub(super) fn role_for_program_header(key: &str, label: &str, role: i32) -> QVariant {
-    let key = key.trim_start();
-    let path = key.starts_with('/').then_some(key);
-    answer(&program_label_for(path, label), path.unwrap_or(""), role)
+    let (name, path) = header_program(key, label);
+    answer(&name, path, role)
+}
+
+/// A program group's name, and the path its key is, leading whitespace
+/// dropped; "" for a bare process name.
+fn header_program<'a>(key: &'a str, label: &str) -> (ProgramName, &'a str) {
+    let trimmed = key.trim_start();
+    let name = program_label_for(trimmed.starts_with('/').then_some(trimmed), label);
+    (name, if trimmed.contains('/') { trimmed } else { "" })
 }
 
 #[cfg(test)]
@@ -116,15 +156,95 @@ mod tests {
     }
 
     #[test]
-    fn a_sub_header_names_its_program_as_the_program_header_does() {
-        let header = |key, raw| text(role_for_program_header(key, raw, ROLE_PROGRAM_LABEL));
+    fn only_the_systems_own_directories_let_a_bare_name_stand() {
+        for path in [
+            "/usr/bin/curl",
+            "/bin/curl",
+            "/usr/sbin/nft",
+            "/sbin/init",
+            "/usr/lib/systemd/systemd-resolved",
+            "/usr/lib64/firefox/firefox",
+            "/lib64/ld-linux.so.2",
+            "/usr/libexec/flatpak-helper",
+            "//usr//bin/curl",
+        ] {
+            assert!(is_system_path(path), "{path}");
+        }
+        for path in [
+            "/tmp/curl",
+            "//tmp/curl",
+            "/usr/bin/../../tmp/curl",
+            "/usr//bin/../../tmp/curl",
+            "/usr/bin/./curl",
+            "/usr/binx/curl",
+            "/usrx/bin/curl",
+            "/usr/bin\u{200b}/curl",
+            "/usr/local/bin/curl",
+            "/tmp/usr/bin/curl",
+            "/opt/google/chrome/chrome",
+            "/usr/bin",
+            "/usr/curl",
+            "usr/bin/curl",
+            "curl",
+            "",
+        ] {
+            assert!(!is_system_path(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn another_curl_shows_the_end_of_its_path() {
+        assert_eq!(text(answer_tail("/tmp/curl", "curl")), "/tmp/curl");
         assert_eq!(
-            group_program(VERSIONED, "2.1.308").to_string(),
+            text(answer_tail("/home/u/x/bin/curl", "curl")),
+            "…/bin/curl"
+        );
+        assert_eq!(text(answer_tail("/usr/bin/curl", "curl")), "");
+        assert_eq!(text(answer_tail("", "curl")), "");
+        // Not an absolute path, so not one of the system's. A header's key
+        // loses its leading space first (`header_key_with_leading_whitespace_
+        // is_still_a_path`), a row's path does not.
+        for (path, row, header) in [
+            ("tmp/curl", "tmp/curl", "tmp/curl"),
+            (" /tmp/curl", "…/tmp/curl", "/tmp/curl"),
+            (" /usr/bin/curl", "…/bin/curl", ""),
+        ] {
+            assert_eq!(text(answer_tail(path, "curl")), row, "{path:?}");
+            assert_eq!(
+                text(role_for_program_header(
+                    path,
+                    "curl",
+                    ROLE_PROGRAM_PATH_TAIL
+                )),
+                header,
+                "{path:?}"
+            );
+            let sub = role_for_group_program(path, "curl", ROLE_GROUP_PROGRAM_TAIL);
+            assert_eq!(text(sub), header, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_sub_header_names_its_program_as_the_program_header_does() {
+        let sub = |key, raw, role| text(role_for_group_program(key, raw, role));
+        assert_eq!(
+            sub(VERSIONED, "2.1.308", ROLE_GROUP_PROGRAM),
             "claude 2.1.308 ?"
         );
-        let system = group_program("/usr/bin/curl", "curl").to_string();
-        assert_eq!(system, header("/usr/bin/curl", "curl"));
-        assert_eq!(system, "curl");
+        for (path, tail) in [("/usr/bin/curl", ""), ("/tmp/curl", "/tmp/curl")] {
+            assert_eq!(sub(path, "curl", ROLE_GROUP_PROGRAM), "curl");
+            assert_eq!(sub(path, "curl", ROLE_GROUP_PROGRAM_TAIL), tail);
+            assert_eq!(sub(path, "curl", ROLE_GROUP_PROGRAM_PATH), path);
+            assert_eq!(
+                text(role_for_program_header(
+                    path,
+                    "curl",
+                    ROLE_PROGRAM_PATH_TAIL
+                )),
+                tail
+            );
+        }
+        assert_eq!(sub("curl", "curl", ROLE_GROUP_PROGRAM_PATH), "");
     }
 
     #[test]
@@ -191,7 +311,10 @@ mod tests {
             path,
             ROLE_PROGRAM_LABEL_UNVERIFIED
         )));
-        assert_eq!(text(answer_tail(path, "evil\u{202E}gpj")), "…/bin/evilgpj");
+        assert_eq!(
+            text(answer_tail(path, "evil\u{202E}gpj")),
+            "…/bin/evil\\u{202e}gpj"
+        );
     }
 
     #[test]

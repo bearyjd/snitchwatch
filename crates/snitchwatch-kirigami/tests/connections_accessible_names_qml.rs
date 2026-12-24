@@ -183,9 +183,11 @@ Window {
                     // The names identified as needed, exactly.
                     const expected = ["Scope: This host only", "Duration: Forever", "Actions for this group",
                         "Grouped", "Pending only", "Denied only", "From now", "Full list", "Show all",
-                        "Expand", "Dismiss", "Allow all (2)", "Allow all (2) for app to example.com",
-                        "Deny all (1) for app to www.example.com", "Allow all (1) for app to www.example.com",
-                        "Deny all (2)", "Copy host",
+                        "Expand", "Dismiss", "Allow all (2) for app (/usr/bin/app)",
+                        "Allow all (2) for app (/usr/bin/app) to example.com",
+                        "Deny all (1) for app (/usr/bin/app) to www.example.com",
+                        "Allow all (1) for app (/usr/bin/app) to www.example.com",
+                        "Deny all (2) for app (/usr/bin/app)", "Copy host",
                         "Expand / collapse group", "Group connections by app",
                         "Research unavailable: the connection session is no longer current."];
                     const absent = expected.filter(n => !probe.names[n]);

@@ -46,7 +46,8 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
         HEADER_TITLE,
         0,
         &[
-            "text: title.src.groupProgram",
+            "text: title.src.groupProgram\n",
+            "text: title.src.groupProgramTail",
             "text: title.src.actions.totalText(title.src)",
         ],
     ),
@@ -167,7 +168,7 @@ const COPY_TOKENS: &[&str] = &[
     "actions.hostLine(row)",
     "row.pending && row.retriedCount > 0 ? [actions.heldBackText(row)]",
     "actions.verdictText(row)",
-    "row.groupLevel > 0 && row.groupPending > 0 ? [row.groupProgram]",
+    "row.groupLevel > 0 && row.groupPending > 0 ? [actions.groupProgramText(row), row.groupProgramPath]",
     "actions.totalText(row)",
     "row.groupPending > 0 ? [row.groupPending + \" pending\"]",
     "row.verdictCountsItem.summary",
@@ -389,7 +390,7 @@ fn batch_8_row_copy_text_has_every_shown_text() {
     }
     let title = code_lines(HEADER_TITLE);
     for shown in [
-        "text: title.src.groupProgram",
+        "readonly property string text: title.src.actions.groupProgramText(title.src)",
         "text: title.src.actions.totalText(title.src)",
     ] {
         assert_eq!(

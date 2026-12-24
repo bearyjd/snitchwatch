@@ -234,6 +234,7 @@ Window {
             const h = probe.headerFor(0, "/usr/bin/python3");
             probe.expect(!h.expanded && h.groupPending === 2, "fixture: " + h.expanded + " " + h.groupPending);
             const text = probe.expectHoldsShown(h, "collapsed header", 5);
+            probe.expect(text.indexOf("/usr/bin/python3") >= 0, "header copy lacks the path: " + text);
             probe.inOrder(text, [h.programLabel, "2 connections", "2 pending", "Last hour", "Today"], "collapsed header");
             const quiet = probe.headerFor(0, "/usr/bin/curl");
             const quietText = probe.expectHoldsShown(quiet, "header, nothing pending", 4);
@@ -272,6 +273,7 @@ Window {
             probe.inOrder(text, [h.programLabel, "2 connections", "2 pending", "Last hour"], "expanded header");
             const domain = probe.headerFor(1, "example.com");
             const domainText = probe.expectHoldsShown(domain, "domain header", 5);
+            probe.expect(domainText.indexOf("/usr/bin/python3") >= 0, "domain copy lacks the path: " + domainText);
             probe.inOrder(domainText, [domain.programLabel, "2 connections", "2 pending"], "domain header");
         });
         probe.step("the rule button's menu does not offer it", null, function () {

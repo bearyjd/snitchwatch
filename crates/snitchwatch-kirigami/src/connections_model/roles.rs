@@ -104,3 +104,7 @@ pub(super) const ROLE_GROUP_TODAY: i32 = 43;
 /// The program a domain or host header answers for, as its program header
 /// names it (" ?" included when unverified); "" on every other entry.
 pub(super) const ROLE_GROUP_PROGRAM: i32 = 44;
+/// The shown end of that program's path, "" when its name says enough, and the
+/// whole escaped path; "" wherever `ROLE_GROUP_PROGRAM` is.
+pub(super) const ROLE_GROUP_PROGRAM_TAIL: i32 = 45;
+pub(super) const ROLE_GROUP_PROGRAM_PATH: i32 = 46;

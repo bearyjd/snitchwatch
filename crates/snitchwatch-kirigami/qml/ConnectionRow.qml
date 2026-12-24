@@ -37,7 +37,9 @@ Item {
     required property string groupLabel
     required property int groupTotal
     required property int groupPending
-    required property string groupProgram // domain and host headers only
+    required property string groupProgram // these three: domain and host headers
+    required property string groupProgramTail
+    required property string groupProgramPath
     required property int groupAllowed
     required property int groupDenied
     required property int groupBlocklisted
@@ -240,6 +242,8 @@ Item {
                 Layout.fillWidth: true
                 src: row
                 bold: row.pending
+                showTail: row.programPathTail !== ""
+                wraps: true
             }
             Controls.Label {
                 textFormat: Text.PlainText
@@ -288,7 +292,7 @@ Item {
                 answers: row
                 choice: "allow"
                 batch: true
-                Accessible.name: row.groupLevel > 0 ? text + " for " + row.groupProgram + " to " + row.programLabel : text
+                Accessible.name: row.actions.answerName(row, text)
                 Keys.onBacktabPressed: row.ListView.view.focusCurrent()
                 enabled: !row.submitted
                 text: "Allow all (" + row.groupPending + ")"
@@ -300,7 +304,7 @@ Item {
                 answers: row
                 choice: "deny"
                 batch: true
-                Accessible.name: row.groupLevel > 0 ? text + " for " + row.groupProgram + " to " + row.programLabel : text
+                Accessible.name: row.actions.answerName(row, text)
                 enabled: !row.submitted
                 text: "Deny all (" + row.groupPending + ")"
                 icon.name: "edit-delete-remove"
@@ -326,6 +330,7 @@ Item {
                 Keys.onBacktabPressed: row.ListView.view.focusCurrent()
                 enabled: !row.submitted
                 text: !row.isGroupHeader && row.pending ? (row.liveRevision, verdictHelper.allowLabel(row.rowId)) : "Allow"
+                Accessible.name: row.actions.answerName(row, text)
                 icon.name: "dialog-ok-apply"
                 onClicked: row.decideOnce("allow", false, rowAllowButton)
             }
@@ -335,6 +340,7 @@ Item {
                 choice: "deny"
                 enabled: !row.submitted
                 text: "Deny"
+                Accessible.name: row.actions.answerName(row, text)
                 icon.name: "edit-delete-remove"
                 explanation: row.denyText
                 onClicked: row.decideOnce("deny", false, rowDenyButton)
@@ -342,6 +348,7 @@ Item {
             DecideLaterButton {
                 id: decideLaterButton
                 objectName: "decideLaterButton"
+                Accessible.name: row.actions.answerName(row, text, true)
                 property string drawn: ""
                 focusPolicy: Qt.TabFocus; visible: row.decideLaterOffered; enabled: !row.submitted
                 onPressed: drawn = row.drawnAnswer("later", false)
