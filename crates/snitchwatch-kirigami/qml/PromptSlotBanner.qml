@@ -156,7 +156,9 @@ ColumnLayout {
             return;
         }
         // Counted from the answer, whichever prompt was shown since.
-        const left = Qt.styleHints.mouseDoubleClickInterval - (Date.now() - banner.answeredAt);
+        // No longer than the interval, should the clock step back.
+        const left = Math.min(Qt.styleHints.mouseDoubleClickInterval,
+                              Qt.styleHints.mouseDoubleClickInterval - (Date.now() - banner.answeredAt));
         if (left > 0)
             banner.coverOldArea(left);
         // Once the banner is out of the focus chain.
@@ -465,40 +467,49 @@ ColumnLayout {
         // Read so a font change lays out again.
         if (!program || !destination || !metrics.font || width <= 0 || max < 1)
             return nothing;
-        if (max === 1) {
-            // Side by side, with no line for the note: "…" alone marks a cut.
+        // Cut to one line between them, or null where what must show doesn't fit.
+        const beside = note => {
             const rest = width - Kirigami.Units.largeSpacing;
             const keep = id.shownProgramKeep;
             const shortest = (keep < program.length ? "…" : "") + program.slice(-keep).join("");
             const d = banner.fill(destination, "→ ", rest - banner.wide(shortest), 1);
             const p = banner.fill(program, "", rest - banner.wide(d.lines[0]), 1);
-            if (d.kept >= id.shownDestinationKeep && p.kept >= keep)
-                return { program: p.lines, destination: d.lines, note: "", side: true, ok: true,
-                         programCut: p.cut, destinationCut: d.cut };
+            return d.kept >= id.shownDestinationKeep && p.kept >= keep
+                ? { program: p.lines, destination: d.lines, note: note, side: true, ok: true } : null;
+        };
+        const noteLines = banner.wide(banner.shortenedNote) <= width ? 1 : 2;
+        if (max === 1) {
+            // No line for the note: "…" alone marks a cut.
+            const one = beside("");
+            if (one)
+                return one;
         } else {
             let p = banner.fill(program, "", width, max);
             let d = banner.fill(destination, "→ ", width, max);
             if (!p.cut && !d.cut && p.lines.length + d.lines.length <= max)
                 return { program: p.lines, destination: d.lines, note: "", side: false, ok: true };
-            const left = max - (banner.wide(banner.shortenedNote) <= width ? 1 : 2);
+            const left = max - noteLines;
             const least = banner.fewest(program, "", width, left, id.shownProgramKeep);
             if (least + banner.fewest(destination, "→ ", width, left, id.shownDestinationKeep) <= left) {
                 // The destination grows first, the program takes what is left.
                 d = banner.fill(destination, "→ ", width, left - least);
                 p = banner.fill(program, "", width, left - d.lines.length);
                 return { program: p.lines, destination: d.lines, note: banner.shortenedNote,
-                         side: false, ok: true, programCut: p.cut, destinationCut: d.cut };
+                         side: false, ok: true };
             }
+            const one = left >= 1 ? beside(banner.shortenedNote) : null;
+            if (one)
+                return one;
         }
         return { program: [], destination: [], note: banner.tooLongNote, side: false, ok: false };
     }
 
-    // External text: PlainText, in the lines laid out for it.
+    // External text: PlainText, in the lines laid out for it. No tooltip: it
+    // would cover the names under a resting pointer.
     component IdentityLabel: Controls.Label {
         id: part
         property var lines: []
         property string full: ""
-        property bool cut: false
         visible: part.lines.length > 0
         height: part.lines.length * banner.lineHeight
         text: part.lines.join("\n")
@@ -507,10 +518,6 @@ ColumnLayout {
         lineHeightMode: Text.FixedHeight
         lineHeight: banner.lineHeight
         Accessible.name: part.full
-        HoverTip {
-            text: part.full
-            onlyWhen: part.cut
-        }
     }
 
     Rectangle {
@@ -556,7 +563,6 @@ ColumnLayout {
             width: banner.names.side ? banner.wide(programLabel.text) : identityBlock.textWidth
             lines: banner.names.program
             full: banner.programText
-            cut: banner.names.programCut === true
         }
         IdentityLabel {
             id: destinationLabel
@@ -567,7 +573,6 @@ ColumnLayout {
             width: identityBlock.width - destinationLabel.x - Kirigami.Units.smallSpacing
             lines: banner.names.destination
             full: "to " + banner.destinationText
-            cut: banner.names.destinationCut === true
         }
         Controls.Label {
             id: noteLabel
@@ -634,7 +639,11 @@ ColumnLayout {
 
                 // PlainText, never the attached `ToolTip.text` (issue #51).
                 Controls.ToolTip {
-                    visible: denyButton.hovered
+                    // Below, and only where it fits there: moved up to fit, it
+                    // would cover the names.
+                    y: denyButton.height + Kirigami.Units.smallSpacing
+                    visible: denyButton.hovered && banner.windowTop + answerBlock.y + answers.y
+                        + denyButton.y + y + implicitHeight + Kirigami.Units.gridUnit <= banner.Window.height
                     delay: Kirigami.Units.toolTipDelay
                     contentItem: Controls.Label {
                         textFormat: Text.PlainText

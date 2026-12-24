@@ -330,6 +330,37 @@ Controls.ApplicationWindow {
             probe.check(probe.underClicks === 1, "past the answer's interval the page got " + probe.underClicks);
         });
 
+        // The clock stepping back after an answer doesn't stretch the cover.
+        probe.prompt();
+        probe.add(0, () => {
+            probe.frees = false;
+            probe.spot = probe.centre(probe.button("Deny"));
+            tc.mouseClick(probe.contentItem, probe.spot.x, probe.spot.y);
+            banner.answeredAt += 3600000;
+            statusStub.held = false;
+        });
+        probe.add(probe.gap + 200, () => {
+            tc.mouseClick(probe.contentItem, probe.spot.x, probe.spot.y);
+            probe.check(probe.underClicks === 1, "after the clock stepped back the page got " + probe.underClicks);
+        });
+        // Allow inside, Deny below the window: neither answer works.
+        probe.prompt();
+        probe.add(0, () => { probe.width = 260; });
+        probe.add(300, () => {
+            const allow = probe.button("Allow"), deny = probe.button("Deny");
+            probe.check(deny.mapToItem(probe.contentItem, 0, 0).y >= allow.mapToItem(probe.contentItem, 0, allow.height).y,
+                        "Deny is not on a row below Allow");
+            // The names' area goes as the window shrinks, and the answers move up.
+            const names = probe.find(banner, it => it.objectName === "holderProgram").parent;
+            probe.height = Math.ceil(allow.mapToItem(probe.contentItem, 0, allow.height).y - names.height) + 2;
+        });
+        probe.add(300, () => {
+            const allow = probe.button("Allow"), deny = probe.button("Deny");
+            probe.check(allow.mapToItem(probe.contentItem, 0, allow.height).y <= probe.height, "Allow is outside");
+            probe.check(deny.mapToItem(probe.contentItem, 0, deny.height).y > probe.height, "Deny is inside");
+            probe.check(!allow.enabled && !deny.enabled, "answers on with Deny cut off: " + allow.enabled + " " + deny.enabled);
+            probe.height = 700;
+        });
         // Allow wider than the window: neither answer works, though the names fit.
         probe.prompt();
         probe.add(0, () => { probe.width = 180; });

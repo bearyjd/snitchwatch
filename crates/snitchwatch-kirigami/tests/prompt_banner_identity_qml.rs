@@ -218,11 +218,11 @@ Controls.ApplicationWindow {
     // A holder; `c` gives the raw path and host, and what must be drawn of them.
     function holder(c, width, height, what) {
         const at = probe.pointSize + " pt " + width + "x" + height + ", " + what + ": ";
-        // Height 0: just enough for one line of names.
+        // Height 0 or 1: just enough for one or two lines of names.
         probe.steps.push({ run: () => { probe.width = width; } });
         probe.steps.push({ run: () => {
-            probe.height = height > 0 ? height : Math.ceil(banner.room - banner.identityRoom
-                                                             + Kirigami.Units.smallSpacing + banner.lineHeight * 1.5);
+            probe.height = height > 1 ? height : Math.ceil(banner.room - banner.identityRoom
+                                                             + Kirigami.Units.smallSpacing + banner.lineHeight * (height + 1.5));
             // Off the names: a hover tooltip would be grabbed over them.
             tc.mouseMove(probe.contentItem, width - 2, height - 2);
             const id = "1:" + (++probe.holders);
@@ -250,8 +250,8 @@ Controls.ApplicationWindow {
             probe.check(review.enabled, at + "Review is off");
             const enabled = allow.enabled;
             probe.check(deny.enabled === enabled, at + "Allow and Deny differ");
-            if (height === 0)
-                probe.check(banner.identityLines === 1, at + "lines " + banner.identityLines);
+            if (height <= 1)
+                probe.check(banner.identityLines === height + 1, at + "lines " + banner.identityLines);
             const size = width + "x" + height;
             const where = [allow, deny, review].map(b => {
                 const r = probe.rect(b);
@@ -343,7 +343,7 @@ Controls.ApplicationWindow {
     }
 
     Component.onCompleted: {
-        for (const height of [640, 400, 270, 0]) {
+        for (const height of [640, 400, 270, 1, 0]) {
             for (const width of [500, 484, 900]) {
                 for (const name in probe.pairs)
                     probe.pair(name, probe.pairs[name], width, height);
@@ -358,6 +358,40 @@ Controls.ApplicationWindow {
             const own = "example.com";
             probe.holder(probe.to("w".repeat(k) + "\u200b".repeat(30) + "." + own, own),
                          500, 400, "escapes in the host, " + k);
+        }
+        // What must show is short here, however long the rest: on, in one
+        // line of names or two.
+        for (const height of [1, 0]) {
+            probe.holder(probe.by("/opt/" + "d".repeat(200) + "/a", "a"), 500, height, "short ends, program");
+            probe.holder(probe.to("x".repeat(60) + ".b.io", "b.io"), 500, height, "short ends, host");
+            probe.steps.push({ run: () => {
+                probe.check(probe.last.enabled,
+                            probe.pointSize + " pt, " + (height + 1) + " lines: off though the ends fit");
+            } });
+        }
+        // A pointer resting where a name appears, or on Deny, covers none.
+        {
+            const long = probe.to(("x".repeat(60) + ".").repeat(3) + "example.com", "example.com");
+            long.path = "/opt/" + "d".repeat(400) + "/app";
+            probe.holder(long, 500, 640, "resting pointer");
+        }
+        for (const what of ["holderProgram", "holderDestination", "Deny"]) {
+            let before = null;
+            probe.steps.push({ run: () => {
+                tc.mouseMove(probe.contentItem, probe.width - 2, probe.height - 2);
+            } });
+            probe.steps.push({ ready: () => probe.ticks > 40, run: () => {
+                before = tc.grabImage(probe.named("holderProgram").parent);
+                const on = what === "Deny" ? probe.button(what) : probe.named(what);
+                // Off on this platform; a desktop's buttons have it.
+                if (what === "Deny") on.hoverEnabled = true;
+                tc.mouseMove(on, on.width / 2 - 4, on.height / 2);
+                tc.mouseMove(on, on.width / 2, on.height / 2);
+            } });
+            probe.steps.push({ ready: () => probe.ticks > 100, run: () => {
+                probe.check(before.equals(tc.grabImage(probe.named("holderProgram").parent)),
+                            probe.pointSize + " pt: resting on " + what + " covers the names");
+            } });
         }
         probe.steps.push({ run: () => {
             const t = probe.tally;
