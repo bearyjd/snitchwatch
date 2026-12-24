@@ -89,7 +89,8 @@ Item {
             : row.programPathFull === row.programPathTail ? [row.programPathTail]
             : [row.programPathFull, row.programPathTail];
         const lines = row.isGroupHeader
-            ? [label].concat(path, [actions.totalText(row)],
+            ? [label].concat(path, row.groupLevel > 0 && row.groupPending > 0 ? [row.groupProgram] : [],
+                [actions.totalText(row)],
                 row.groupPending > 0 ? [row.groupPending + " pending"] : [], [row.verdictCountsItem.summary])
             : [actions.page.verdictGlyph(row.verdict, row.pending) + " " + label].concat(path,
                 [actions.hostLine(row)], row.pending && row.retriedCount > 0 ? [actions.heldBackText(row)] : [],
