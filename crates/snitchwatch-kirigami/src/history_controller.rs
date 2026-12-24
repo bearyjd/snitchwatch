@@ -211,7 +211,9 @@ impl qobject::HistoryController {
                 let lagged = handles.clone();
                 let reset_qt = qt.clone();
                 let rx = HISTORY_REPLIES.subscribe();
-                handles.runtime().spawn(crate::bridge_dispatch::run_feed(
+                let (gone, runtime) = (crate::result_feed::gone(&qt), handles.runtime());
+                runtime.spawn(crate::bridge_dispatch::run_feed_until(
+                    gone,
                     rx,
                     move || {
                         if let Some(session) = lagged.history_session() {

@@ -63,8 +63,9 @@ fn registered_controls_use_capable_authenticated_session_and_save_exact_bytes_pr
     let requests = Arc::new(AtomicUsize::new(0));
     let cancels = Arc::new(AtomicUsize::new(0));
     let listener = runtime.block_on(async { tokio::net::UnixListener::bind(&socket).unwrap() });
+    let loaded = Arc::new(tokio::sync::Notify::new());
     let server = runtime.spawn({
-        let requests = requests.clone(); let cancels = cancels.clone();
+        let requests = requests.clone(); let cancels = cancels.clone(); let loaded = loaded.clone();
         async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -75,14 +76,13 @@ fn registered_controls_use_capable_authenticated_session_and_save_exact_bytes_pr
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
             let _ = ws.next().await;
             ws.send(Message::Text(r#"{"action":"authenticated","capabilities":["curatedBroadOptInV1","aiCacheSummaryExportV10"]}"#.into())).await.unwrap();
-            let mut snapshots = 0;
-            while let Some(Ok(Message::Text(text))) = ws.next().await {
-                let message = serde_json::from_str::<ClientMessage>(&text).unwrap();
-                if matches!(message, ClientMessage::RequestSnapshot) {
-                    snapshots += 1;
-                    if snapshots == 2 { break; }
-                } else { panic!("older bridge received an export action"); }
-            }
+            // The runtime's own request, then nothing: the export feed asks
+            // for no snapshot, and an older bridge gets no export action.
+            let Some(Ok(Message::Text(text))) = ws.next().await else { panic!("no snapshot request") };
+            assert!(matches!(serde_json::from_str::<ClientMessage>(&text).unwrap(), ClientMessage::RequestSnapshot));
+            loaded.notified().await;
+            let more = tokio::time::timeout(Duration::from_millis(300), ws.next()).await;
+            assert!(more.is_err(), "older bridge received an export action");
             ws.close(None).await.unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -147,6 +147,7 @@ fn registered_controls_use_capable_authenticated_session_and_save_exact_bytes_pr
             &QByteArray::from(&qml),
             &QUrl::from("qrc:/analysis_export_probe.qml"),
         );
+        loaded.notify_one();
         if created.load(Ordering::SeqCst) {
             app.as_mut().unwrap().exec();
         }

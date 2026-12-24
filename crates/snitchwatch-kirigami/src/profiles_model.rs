@@ -343,8 +343,9 @@ impl qobject::ProfilesModel {
         self.as_mut().refresh_audit_session();
         let qt_thread = self.qt_thread();
         let session_handles = handles.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::bridge_dispatch::spawn_feed_until(
             &handles,
+            crate::result_feed::gone(&qt_thread),
             "ProfilesModel",
             crate::bridge_dispatch::interests_profiles,
             move |connection_id, msg, json| {

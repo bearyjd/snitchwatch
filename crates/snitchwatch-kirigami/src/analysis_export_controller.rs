@@ -255,8 +255,9 @@ impl qobject::AnalysisExportController {
         let qt = self.qt_thread();
         let guard = handles.clone();
         let gate = self.delivery.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::result_feed::spawn_reply_feed(
             &handles,
+            crate::result_feed::gone(&qt),
             "AnalysisExportController",
             interests,
             move |session, message, _json| {

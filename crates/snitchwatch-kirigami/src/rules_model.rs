@@ -565,8 +565,9 @@ impl qobject::RulesModel {
             }
         });
         let session_handles = handles.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::bridge_dispatch::spawn_feed_until(
             &handles,
+            crate::result_feed::gone(&qt_thread),
             "RulesModel",
             interests_rules_and_results,
             move |connection_id, msg, json| {

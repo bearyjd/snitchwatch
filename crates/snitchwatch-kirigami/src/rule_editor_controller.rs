@@ -155,6 +155,8 @@ pub mod qobject {
 /// Rust-side state for [`qobject::RuleEditorController`].
 #[derive(Default)]
 pub struct RuleEditorControllerRust {
+    /// Ends the policy watcher with the object.
+    policy_watch: Option<crate::result_feed::AbortOnDrop>,
     busy: bool,
     status_text: QString,
     editing_name: QString,
@@ -411,11 +413,12 @@ impl qobject::RuleEditorController {
         }
     }
 
-    fn start_bridge_feed(self: Pin<&mut Self>) {
-        crate::rule_editor_policy_follow::spawn_policy_follow(
+    fn start_bridge_feed(mut self: Pin<&mut Self>) {
+        let watch = crate::rule_editor_policy_follow::spawn_policy_follow(
             self.qt_thread(),
             Self::follow_policy,
         );
+        self.as_mut().rust_mut().policy_watch = watch;
         crate::result_feed::spawn_result_feed(
             self.qt_thread(),
             "RuleEditorController",

@@ -154,6 +154,8 @@ struct PendingExport {
 /// Rust-side state for [`qobject::RulesIoController`].
 #[derive(Default)]
 pub struct RulesIoControllerRust {
+    /// Ends the link watcher with the object.
+    link_watch: Option<crate::result_feed::AbortOnDrop>,
     busy: bool,
     status_text: QString,
     preview_json: QString,
@@ -498,7 +500,7 @@ impl qobject::RulesIoController {
         self.export_ready();
     }
 
-    fn start_bridge_feed(self: Pin<&mut Self>) {
+    fn start_bridge_feed(mut self: Pin<&mut Self>) {
         let Some(handles) = crate::bridge_runtime::handles() else {
             tracing::warn!("RulesIoController: bridge not running; import/export disabled");
             return;
@@ -506,7 +508,7 @@ impl qobject::RulesIoController {
         let qt_thread = self.qt_thread();
         let link_thread = qt_thread.clone();
         let mut link_rx = crate::bridge_runtime::link_wake::subscribe();
-        handles.runtime().spawn(async move {
+        let link_watch = handles.runtime().spawn(async move {
             while link_rx.changed().await.is_ok() {
                 if link_thread
                     .queue(|qobject| qobject.clear_stale_executable_evidence())
@@ -516,9 +518,11 @@ impl qobject::RulesIoController {
                 }
             }
         });
+        self.as_mut().rust_mut().link_watch = Some(crate::result_feed::AbortOnDrop(link_watch));
         let session_handles = handles.clone();
-        crate::bridge_dispatch::spawn_feed(
+        crate::result_feed::spawn_reply_feed(
             &handles,
+            crate::result_feed::gone(&qt_thread),
             "RulesIoController",
             io_view::interests_rules_io,
             move |connection_id, message, _json| {
