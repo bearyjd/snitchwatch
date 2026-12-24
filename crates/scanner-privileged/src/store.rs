@@ -95,6 +95,9 @@ pub struct ScanStore {
 
 /// Ends the detail of an open finding whose check did not finish this time.
 pub const NOT_RECHECKED: &str = "(not rechecked by this scan)";
+/// How many of those a report lists; the rest are counted. The broker refuses
+/// a report over 4 MiB.
+const MAX_NOT_RECHECKED: usize = 500;
 
 impl ScanStore {
     pub fn open(path: &Path) -> Result<Self> {
@@ -220,6 +223,7 @@ impl ScanStore {
             }
         }
 
+        let mut not_rechecked = 0;
         // Prior open findings absent now: resolved if their check completed,
         // else still open, and reported so.
         for (path, (check_type, detail)) in &prior_open {
@@ -227,6 +231,10 @@ impl ScanStore {
                 continue;
             }
             if !check_type.is_some_and(|c| completed.contains(&c)) {
+                not_rechecked += 1;
+                if not_rechecked > MAX_NOT_RECHECKED {
+                    continue;
+                }
                 report.still_outstanding.push(ReconciledFinding {
                     path: path.clone(),
                     status: DiffStatus::StillOutstanding,
@@ -244,6 +252,17 @@ impl ScanStore {
                     detail: String::new(),
                 });
             }
+        }
+
+        if not_rechecked > MAX_NOT_RECHECKED {
+            report.still_outstanding.push(ReconciledFinding {
+                path: "(not listed)".to_string(),
+                status: DiffStatus::StillOutstanding,
+                detail: format!(
+                    "{} more open findings {NOT_RECHECKED}",
+                    not_rechecked - MAX_NOT_RECHECKED
+                ),
+            });
         }
 
         for (kind, value) in snapshots {
@@ -300,6 +319,32 @@ mod tests {
 
     fn anomaly(path: &str) -> Finding {
         Finding::anomalous(CheckType::ModuleAnomaly, path, "detail")
+    }
+
+    /// The broker refuses a report over 4 MiB, and rows of unfinished checks
+    /// add up from scan to scan.
+    #[test]
+    fn findings_not_rechecked_are_listed_up_to_a_limit_and_the_rest_counted() {
+        let store = ScanStore::open_in_memory().unwrap();
+        let scan = store.start_scan("dep1", TIER_PRIVILEGED).unwrap();
+        let many: Vec<_> = (0..MAX_NOT_RECHECKED + 3)
+            .map(|i| anomaly(&format!("module:{i:05}")))
+            .collect();
+        store.reconcile(scan, &many, &ALL).unwrap();
+        for _ in 0..2 {
+            let scan = store.start_scan("dep1", TIER_PRIVILEGED).unwrap();
+            let open = store.reconcile(scan, &[], &[]).unwrap().still_outstanding;
+            assert_eq!(open.len(), MAX_NOT_RECHECKED + 1);
+            assert_eq!(open[0].detail, format!("detail {NOT_RECHECKED}"));
+            assert!(open.last().unwrap().detail.starts_with("3 more"));
+        }
+        let scan = store.start_scan("dep1", TIER_PRIVILEGED).unwrap();
+        let resolved = store.reconcile(scan, &[], &ALL).unwrap().resolved;
+        assert_eq!(
+            resolved.len(),
+            many.len(),
+            "none was dropped from the store"
+        );
     }
 
     #[test]
