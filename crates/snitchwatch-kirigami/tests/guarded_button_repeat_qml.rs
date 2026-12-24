@@ -28,7 +28,7 @@ Window {
     id: probe
     visible: true
     width: 400
-    height: 200
+    height: 600
     property int clicks: 0
     property int passed: 0
     Item {
@@ -39,6 +39,19 @@ Window {
             GuardedButton { id: plain; text: "Plain"; onClicked: probe.clicks++ }
             GuardedButton { id: returning; text: "Return"; returnActivates: true; onClicked: probe.clicks++ }
             GuardedToolButton { id: tool; text: "Tool"; onClicked: probe.clicks++ }
+            // The inspector's "Make a rule" answers.
+            MakeRuleSheet {
+                id: sheet
+                width: parent.width
+                rowId: "a"
+                bindableProcessPath: true
+                controller: QtObject {
+                    property bool busy: false
+                    property string rowId: ""
+                    property string statusText: ""
+                    function begin(id) { probe.clicks++; return ""; }
+                }
+            }
         }
         Controls.Menu {
             id: menu
@@ -47,6 +60,14 @@ Window {
         }
     }
     TestCase { id: tc; name: "repeat"; when: false }
+    function find(item, text) {
+        if (item.text === text && item.clicked !== undefined) return item;
+        for (const child of item.children) {
+            const found = probe.find(child, text);
+            if (found) return found;
+        }
+        return null;
+    }
     Timer {
         interval: 10
         running: true
@@ -54,7 +75,9 @@ Window {
         onTriggered: {
             if (!probe.active) { probe.requestActivate(); return; }
             stop();
-            for (const button of [plain, returning, tool, entry]) {
+            sheet.form.visible = true;
+            const allow = probe.find(sheet.form, "Allow"), deny = probe.find(sheet.form, "Deny");
+            for (const button of [plain, returning, tool, entry, allow, deny]) {
                 for (const key of ["Space", "Return", "Enter", "Select"]) {
                     if (button === entry) menu.open();
                     button.forceActiveFocus();
@@ -87,6 +110,14 @@ Window {
                 tc.keyClick(Qt.Key_Space);
                 if (probe.clicks !== 1) console.warn("REPEAT_FAILURE " + button.text + ": Space clicks " + probe.clicks);
             }
+            // A press on a rule answer held while the inspector moves to
+            // another connection answers neither.
+            probe.clicks = 0;
+            tc.mousePress(allow);
+            if (!allow.down) console.warn("REPEAT_FAILURE the press did not reach Allow");
+            sheet.rowId = "b";
+            tc.mouseRelease(allow);
+            if (probe.clicks !== 0) console.warn("REPEAT_FAILURE a held press answered another connection");
             console.warn("REPEAT_DONE");
             Qt.quit();
         }
