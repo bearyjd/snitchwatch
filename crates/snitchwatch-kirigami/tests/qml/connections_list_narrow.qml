@@ -171,7 +171,7 @@ Controls.ApplicationWindow {
     function sweep(grouped) {
         probe.fill(grouped);
         // The list's own widths: its split minimum, the window's minimum and up.
-        for (const want of [18 * probe.gu, 500, 640, 45 * probe.gu, 56 * probe.gu]) {
+        for (const want of [18 * probe.gu, 500, 640, 720, 45 * probe.gu, 56 * probe.gu, 1080]) {
             // Beside it, the inspector column.
             probe.add(() => { probe.width = Math.ceil(want + 22 * probe.gu + 6); });
             probe.add(() => {
