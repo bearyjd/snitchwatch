@@ -98,13 +98,18 @@ impl qobject::ConnectionsModel {
     pub(super) fn repeat_role(&self, row: i32, role: i32) -> QVariant {
         let id = self.row_id_at(row).to_string();
         let found = self.store.row_for_view(&id);
+        // A row on its way out shows what it did before the removal.
+        let (count, seen) = self.store.departing_repeats(&id).unwrap_or_else(|| {
+            (
+                self.collapse.repeat_count(&id),
+                self.collapse.last_seen_ms(&id),
+            )
+        });
         if role == ROLE_REPEAT_COUNT {
-            let count = found.map_or(0, |_| self.collapse.repeat_count(&id));
+            let count = found.map_or(0, |_| count);
             return QVariant::from(&(count as i32));
         }
-        let last_seen = found.map_or(-1.0, |row| {
-            self.collapse.last_seen_ms(&id).unwrap_or(row.started_at_ms) as f64
-        });
+        let last_seen = found.map_or(-1.0, |row| seen.unwrap_or(row.started_at_ms) as f64);
         QVariant::from(&last_seen)
     }
 
@@ -337,7 +342,13 @@ impl qobject::ConnectionsModel {
     /// delegates. For changes the user asked for; see
     /// [`Self::apply_live_projection`] for the others.
     pub(super) fn apply_grouped_projection(self: Pin<&mut Self>, new: Vec<VisibleEntry>) {
-        self.apply_projection_diff(new, &Default::default());
+        // Too scattered for ranges, it resets: the list holds its place.
+        let diff = projection_diff::diff(&self.grouped_projection, &new);
+        if diff.signals() > projection_diff::MAX_STRUCTURAL_SIGNALS {
+            self.apply_live_projection(new, &Default::default());
+        } else {
+            self.apply_projection_diff(new, &Default::default());
+        }
     }
 
     /// Replace the active filter, bracketed by a model reset (the whole visible

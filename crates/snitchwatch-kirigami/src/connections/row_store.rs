@@ -139,6 +139,7 @@ pub struct RowStore {
     /// Rows a live update has removed but the list still shows, until its
     /// removal signals are done.
     departing: std::collections::HashMap<String, ConnectionRow>,
+    departing_repeats: std::collections::HashMap<String, (usize, Option<i64>)>,
 }
 
 impl RowStore {
@@ -193,7 +194,26 @@ impl RowStore {
         self.row_by_id(id).or_else(|| self.departing.get(id))
     }
 
+    /// Keep what `ids`' rows showed about repeats, read before the collapse
+    /// state forgets them.
+    pub fn keep_departing_repeats(
+        &mut self,
+        ids: &[String],
+        repeats: impl Fn(&str) -> (usize, Option<i64>),
+    ) {
+        for id in ids {
+            self.departing_repeats.insert(id.clone(), repeats(id));
+        }
+    }
+
+    /// Only for a row that is gone: a batch can remove an id and add it back.
+    pub fn departing_repeats(&self, id: &str) -> Option<(usize, Option<i64>)> {
+        let kept = self.departing_repeats.get(id).copied();
+        kept.filter(|_| self.row_by_id(id).is_none())
+    }
+
     pub fn forget_departing(&mut self) {
+        self.departing_repeats.clear();
         self.departing.clear();
     }
 

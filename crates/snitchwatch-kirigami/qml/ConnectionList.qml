@@ -195,9 +195,13 @@ Item {
             if (held.currentId && at < 0) list.syncCurrent();
             // After a reset, selecting the row again scrolls to it.
             if (held.atTop) list.positionViewAtBeginning();
+            // A selected header's map highlight follows its rows.
+            if (at >= 0 && list.currentItem && list.currentItem.isGroupHeader)
+                pane.page.followSelection(list.currentItem);
             // A button keeps the keyboard while its row stays.
             const row = held.button ? list.rowOf(held.button) : null;
-            if (row && row.rowId === held.buttonRow && list.activeFocus) {
+            if (row && row.enabled && row.rowId === held.buttonRow && held.button.visible
+                    && held.button.enabled && list.activeFocus) {
                 held.button.forceActiveFocus(held.button.focusReason);
             }
             for (const entry of held.entries) {

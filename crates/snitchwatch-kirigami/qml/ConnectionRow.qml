@@ -78,8 +78,15 @@ Item {
     // delegate shows another row (reuseItems: `rowId` changes) or the row's
     // pending state changes.
     property bool submitted: false
-    onRowIdChanged: row.submitted = false
-    onPendingChanged: row.submitted = false
+    // A button keeps `focus` while disabled or hidden and takes it back when
+    // shown again: never on another row, or once this one is answered.
+    function dropFocus(every) {
+        for (const button of [batchAllowButton, batchDenyButton, rowAllowButton, rowDenyButton, decideLaterButton])
+            button.focus = false;
+        if (every) headerRuleButton.button.focus = actionsButton.focus = false;
+    }
+    onRowIdChanged: { row.dropFocus(true); row.submitted = false; }
+    onPendingChanged: { row.dropFocus(false); row.submitted = false; }
     onGroupPendingChanged: row.submitted = false
     // Delegates outlive live updates: read again what ids and counts can't show.
     readonly property int liveRevision: row.ListView.view ? row.ListView.view.liveRevision : 0
@@ -107,6 +114,7 @@ Item {
         // A press held while the row leaves must never answer it, or the
         // row this delegate shows next: disabling cancels the press.
         function onPooled() {
+            row.dropFocus(true);
             row.submitted = false;
             row.enabled = false;
         }
@@ -131,23 +139,26 @@ Item {
     readonly property bool decideLaterOffered: !row.isGroupHeader && row.pending
         && verdictHelper.rowDecideLater(row.rowId)
 
-    function decideOnce(choice, batch, target) {
-        if (row.submitted) {
-            return;
-        }
-        const n = target || { rowId: row.rowId, program: row.ruleProgram,
-            level: row.groupLevel, key: row.ruleKey, domain: row.groupParentKey,
-            session: row.sourceSession };
-        row.submitted = true;
-        if (batch) {
-            if (!page.submitGroupVerdict(n.program, n.level, n.key, n.domain,
-                                         choice, n.session, true)) row.submitted = false;
-        } else if (choice === "later") {
+    // What `choice` here would send as drawn now, without flushing.
+    function drawnAnswer(choice, batch) {
+        return batch ? verdictHelper.drawnGroup(row.ruleProgram, row.groupLevel, row.ruleKey,
+                row.groupParentKey, choice, row.sourceSession)
+            : verdictHelper.drawnRow(row.rowId, choice);
+    }
+    function decideOnce(choice, batch, button) {
+        if (row.submitted) return;
+        const drawn = button ? button.drawn : "";
+        if (button) button.drawn = "";
+        if (drawn && !verdictHelper.stillDrawn(drawn, row.drawnAnswer(choice, batch))) return;
+        const id = row.rowId;
+        // Latched only once sent: sending may flush, which unlatches.
+        const sent = batch ? page.submitGroupVerdict(row.ruleProgram, row.groupLevel, row.ruleKey,
+                row.groupParentKey, choice, row.sourceSession, true)
             // Part C "Decide later": not a verdict QML builds.
-            verdictHelper.decideLater(n.rowId);
-        } else {
-            if (!page.submitInlineVerdict(n.rowId, choice, true)) row.submitted = false;
-        }
+            : choice === "later" ? verdictHelper.decideLater(row.rowId)
+            : page.submitInlineVerdict(row.rowId, choice, true);
+        // The flush may also have given this delegate another row.
+        if (sent && row.rowId === id) row.submitted = true;
     }
 
     // Deliberately behind `content`: leaf/header row clicks work in
@@ -274,36 +285,27 @@ Item {
             visible: row.isGroupHeader && row.groupPending > 0
             spacing: Kirigami.Units.smallSpacing
 
-            RoundedButton {
+            VerdictButton {
                 id: batchAllowButton
+                answers: row
+                choice: "allow"
+                batch: true
                 Keys.onBacktabPressed: row.ListView.view.focusCurrent()
-                flat: true
                 enabled: !row.submitted
                 text: "Allow all (" + row.groupPending + ")"
                 icon.name: "dialog-ok-apply"
-                onClicked: row.decideOnce("allow", true)
+                onClicked: row.decideOnce("allow", true, batchAllowButton)
             }
-            RoundedButton {
+            VerdictButton {
                 id: batchDenyButton
-                flat: true
+                answers: row
+                choice: "deny"
+                batch: true
                 enabled: !row.submitted
                 text: "Deny all (" + row.groupPending + ")"
                 icon.name: "edit-delete-remove"
-                onClicked: row.decideOnce("deny", true)
-                Accessible.description: row.denyAllText
-
-                // How long these Denies last (see the row Deny's
-                // tooltip below).
-                Controls.ToolTip {
-                    visible: batchDenyButton.hovered
-                    delay: Kirigami.Units.toolTipDelay
-                    contentItem: Controls.Label {
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: palette.toolTipText
-                        text: row.denyAllText
-                    }
-                }
+                explanation: row.denyAllText
+                onClicked: row.decideOnce("deny", true, batchDenyButton)
             }
         }
 
@@ -317,45 +319,36 @@ Item {
             visible: !row.isGroupHeader && row.pending
             spacing: Kirigami.Units.smallSpacing
 
-            RoundedButton {
+            VerdictButton {
                 id: rowAllowButton
+                answers: row
+                choice: "allow"
                 Keys.onBacktabPressed: row.ListView.view.focusCurrent()
-                flat: true
                 enabled: !row.submitted
                 text: !row.isGroupHeader && row.pending ? (row.liveRevision, verdictHelper.allowLabel(row.rowId)) : "Allow"
                 icon.name: "dialog-ok-apply"
-                onClicked: row.decideOnce("allow", false)
+                onClicked: row.decideOnce("allow", false, rowAllowButton)
             }
-            RoundedButton {
+            VerdictButton {
                 id: rowDenyButton
-                flat: true
+                answers: row
+                choice: "deny"
                 enabled: !row.submitted
                 text: "Deny"
                 icon.name: "edit-delete-remove"
-                onClicked: row.decideOnce("deny", false)
-                Accessible.description: row.denyText
-
-                // How long this Deny lasts. An explicit PlainText
-                // contentItem, never the attached `ToolTip.text`
-                // (issue #51).
-                Controls.ToolTip {
-                    visible: rowDenyButton.hovered
-                    delay: Kirigami.Units.toolTipDelay
-                    contentItem: Controls.Label {
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        // The style's own tooltip text uses the
-                        // tooltip palette, not the window one.
-                        color: palette.toolTipText
-                        text: row.denyText
-                    }
-                }
+                explanation: row.denyText
+                onClicked: row.decideOnce("deny", false, rowDenyButton)
             }
             DecideLaterButton {
+                id: decideLaterButton
                 objectName: "decideLaterButton"
+                property string drawn: ""
                 visible: row.decideLaterOffered
                 enabled: !row.submitted
-                onClicked: row.decideOnce("later", false)
+                onPressed: drawn = row.drawnAnswer("later", false)
+                onCanceled: drawn = ""
+                onEnabledChanged: if (!enabled) focus = false
+                onClicked: row.decideOnce("later", false, decideLaterButton)
             }
         }
 
@@ -384,6 +377,7 @@ Item {
                 level, program, key, label)
         }
         GuardedToolButton {
+            id: actionsButton
             objectName: row.isGroupHeader ? "groupActionsButton" : "connectionActionsButton"
             text: "Actions"
             icon.name: "application-menu"

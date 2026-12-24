@@ -94,8 +94,18 @@ Item {
         return lines.filter(line => line !== "").join("\n");
     }
 
+    // What a press on a header's pending item would answer; a leaf is held to
+    // the snapshot the menu opened with.
+    property string drawn: ""
+    function drawnNow(choice) {
+        const n = actions.target;
+        return n && n.header ? actions.page.inlineVerdicts.drawnGroup(n.program, n.level, n.key,
+            n.domain, choice, n.session) : "";
+    }
+
     function show(target, anchor, x, y, rulesOnly) {
         menu.close();
+        actions.drawn = "";
         actions.target = target;
         actions.rulesOnly = rulesOnly;
         actions.submitted = false;
@@ -167,6 +177,8 @@ Item {
 
     function decide(choice) {
         const n = actions.target;
+        const drawn = actions.drawn;
+        actions.drawn = "";
         if (!actions.valid() || actions.submitted) return;
         if (!n.header) {
             // Flush grouped updates only on dispatch, never from model callbacks.
@@ -178,6 +190,7 @@ Item {
             actions.page.showPassiveNotice("The decision details changed. Open the menu again to review them.");
             return;
         }
+        if (n.header && !actions.page.inlineVerdicts.stillDrawn(drawn, actions.drawnNow(choice))) return;
         actions.submitted = true;
         if (n.header) {
             actions.page.inlineVerdicts.submitGroupBatch(n.program, n.level, n.key,
@@ -282,6 +295,8 @@ Item {
             enabled: actions.connected && !actions.submitted
             text: actions.pendingLabel("allow")
             contentItem: Controls.Label { objectName: "allowPendingPreview"; text: parent.text; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+            onPressed: actions.drawn = actions.drawnNow("allow")
+            onCanceled: actions.drawn = ""
             onTriggered: actions.decide("allow")
         }
         Controls.MenuItem {
@@ -291,6 +306,8 @@ Item {
             enabled: actions.connected && !actions.submitted
             text: actions.pendingLabel("deny")
             contentItem: Controls.Label { objectName: "denyPendingPreview"; text: parent.text; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+            onPressed: actions.drawn = actions.drawnNow("deny")
+            onCanceled: actions.drawn = ""
             onTriggered: actions.decide("deny")
         }
         Controls.MenuSeparator {

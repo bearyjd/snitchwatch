@@ -28,6 +28,16 @@ and each flush re-created every visible delegate (audit finding eff-gui 1).
   held press), and the header submit latch clears after each live update, as a
   re-created delegate did.
 
+## Answers (review of the first version)
+- A click, key or held press answers only what was drawn when it began:
+  `VerdictButton` notes each connection and what it would send at press without
+  flushing; a different set at click time, before or after the flush, sends
+  nothing and says so.
+- A verdict button gives up the focus when disabled, and every row button when
+  its delegate shows another row or its row stops being pending.
+- `GuardedButton` drops repeats of Space, Return, Enter and Select.
+- A filter change that needs a reset holds the place too.
+
 ## Tests
-Seeded random model test replaying the signals on a shadow list; QML probe for
+Real-model QML probes for held keys and presses; seeded random model test replaying the signals on a shadow list; QML probe for
 scroll position, repaint, selection and verdict buttons; before/after timing.

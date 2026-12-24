@@ -32,6 +32,8 @@ const CONNECTIONS_PAGE: &str = concat!(
     "\n",
     include_str!("../qml/ConnectionRow.qml"),
     "\n",
+    include_str!("../qml/VerdictButton.qml"),
+    "\n",
     include_str!("../qml/ConnectionActions.qml"),
     "\n",
     include_str!("../qml/ConnectionsHeader.qml"),
@@ -152,7 +154,7 @@ fn verdict_buttons_all_dispatch_through_the_single_guard() {
     // Delegate lifetime no longer owns context menus. The real-click probe
     // verifies both entry points share InlineVerdicts' per-pending-id guard
     // through model resets and delegate replacement.
-    assert!(code.contains("page.submitInlineVerdict(n.rowId, choice, true)"));
+    assert!(code.contains("page.submitInlineVerdict(row.rowId, choice, true)"));
     assert!(code.contains("actions.page.inlineVerdicts.submit(n.rowId, choice, true)"));
 }
 

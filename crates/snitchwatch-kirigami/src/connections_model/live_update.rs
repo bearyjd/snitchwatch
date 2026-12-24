@@ -37,6 +37,17 @@ impl qobject::ConnectionsModel {
         let mut recompute = false;
         for msg in msgs {
             invalidated.extend(self.research_invalidations(&msg));
+            if let ServerMessage::RemoveConnectionRows { ids } = &msg {
+                if !reset {
+                    let mut rust = self.as_mut().rust_mut();
+                    let ConnectionsModelRust {
+                        store, collapse, ..
+                    } = &mut *rust;
+                    store.keep_departing_repeats(ids, |id| {
+                        (collapse.repeat_count(id), collapse.last_seen_ms(id))
+                    });
+                }
+            }
             let rewritten = self.as_mut().rust_mut().collapse.rewrite(msg);
             for msg in rewritten {
                 invalidated.extend(self.research_invalidations(&msg));

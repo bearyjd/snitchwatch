@@ -25,7 +25,19 @@ Window {
     }
     ConnectionsModel { id: model }
     ConnectionsPage { id: page; anchors.fill: parent; model: model; bridgeFeed: feedStub }
-    Connections { target: model; function onModelReset() { probe.resets++; } }
+    property var leaving: []
+    Connections {
+        target: model
+        function onModelReset() { probe.resets++; }
+        // Roles 35 and 36: repeatCount and lastSeenMs.
+        function onRowsAboutToBeRemoved(parent, first, last) {
+            for (let row = first; row <= last; ++row) {
+                const index = model.index(row, 0);
+                if (model.data(index, 0) === "event-1")
+                    probe.leaving = [model.data(index, 0) + " " + model.data(index, 35) + " " + model.data(index, 36)];
+            }
+        }
+    }
     TestCase { id: tc; name: "inPlace"; when: false }
 
     readonly property var list: page.connectionList
@@ -367,20 +379,108 @@ Window {
             const now = probe.item(id);
             probe.expect(now === header && now.levelRuleState + "/" + now.levelRuleReason !== before,
                          "the rule button did not follow the hosts: " + before);
+        },
+        function () {
+            // A selected header's map highlight follows its rows.
+            probe.list.positionViewAtBeginning();
+            model.applyServerMessageJson(JSON.stringify({ action: "insertConnectionRows",
+                rows: [probe.row("m1", "map", "m.example.com")] }));
+            model.flushResearchUpdates();
+            probe.list.forceLayout();
+            probe.list.currentIndex = probe.at_("process:/usr/bin/map");
+            probe.expect(page.mapBand.mapView.highlightedRows.length === 1,
+                         "one row highlighted: " + page.mapBand.mapView.highlightedRows);
+            probe.insert([Object.assign(probe.row("m2", "map", "m2.example.com"), { dstIp: "10.0.0.2" })]);
+            probe.flush();
+            probe.expect(page.mapBand.mapView.highlightedRows.length === 2,
+                         "the highlight kept the old rows: " + page.mapBand.mapView.highlightedRows);
+        },
+        function () {
+            // Header ids stay distinct whatever their keys contain.
+            const piped = probe.row("q1", "a", "b|example.com");
+            const other = probe.row("q2", "a|b", "x.example.com");
+            probe.insert([piped, other]);
+            probe.flush();
+            model.toggleProcessGroup("/usr/bin/a");
+            model.toggleProcessGroup("/usr/bin/a|b");
+            probe.list.forceLayout();
+            const count = model.rowCount(model.index(-1, 0));
+            for (let i = 0; i < count; ++i) {
+                const id = model.data(model.index(i, 0), 0);
+                probe.expect(model.entryIndex(id) === i, "entry " + i + " id " + id + " finds " + model.entryIndex(id));
+            }
+        },
+        function () {
+            // A removed representative keeps its repeat facts while it leaves.
+            const rows = [1, 2, 3].map(n => Object.assign(probe.row("event-" + n, "rep", "r.example.com"),
+                                                          { startedAtMs: 1000 + n }));
+            probe.insert(rows);
+            probe.flush();
+            probe.open("rep", ["r.example.com"]);
+            probe.list.forceLayout();
+            probe.expect(probe.at_("event-1") >= 0 && probe.at_("event-2") < 0, "the repeats were not collapsed");
+            probe.leaving = [];
+            probe.remove(["event-1"]);
+            probe.flush();
+            probe.expect(probe.leaving.join() === "event-1 3 1003", "while leaving: " + probe.leaving.join()
+                         + " at " + probe.at_("event-1") + " " + probe.at_("event-2"));
+        },
+        function () {
+            // A filter change too scattered for ranges keeps the place too.
+            const rows = [];
+            for (let i = 0; i < 1200; ++i)
+                rows.push(Object.assign(probe.row("f" + i, "flt", "f.example.com"),
+                                        { dstIp: i % 2 ? "10.9.9.9" : "10.8.8.8", dstPort: 1000 + i }));
+            model.applyServerMessageJson(JSON.stringify({ action: "insertConnectionRows", rows: rows }));
+            model.flushResearchUpdates();
+            probe.open("flt", ["f.example.com"]);
+        },
+        function () {
+            probe.scrollTo("f600");
+            const before = probe.place();
+            probe.resets = 0;
+            model.setFilterQuery("10.8.8.8");
+            probe.list.forceLayout();
+            probe.expect(probe.resets === 1, "the scattered filter did not reset: " + probe.resets);
+            probe.samePlace(before, "a scattered filter change");
+            model.setFilterQuery("");
+            probe.list.forceLayout();
+            probe.samePlace(before, "clearing it");
         }
     ]
 
+    // What the view draws now: a step waits until this holds still.
+    function drawn() {
+        const items = probe.list.contentItem.children;
+        let out = probe.list.count + " " + probe.list.contentY + " " + probe.list.contentHeight;
+        for (let i = 0; i < items.length; ++i)
+            if (items[i].visible) out += " " + items[i].rowId + "@" + items[i].y + "x" + items[i].height;
+        return out;
+    }
+    property string lastDrawn: "-"
+    property int ticks: 0
+
     Timer {
-        interval: 60
+        interval: 10
         running: true
         repeat: true
         onTriggered: {
+            const now = probe.drawn();
+            const still = probe.active && now === probe.lastDrawn;
+            probe.lastDrawn = now;
+            if (!still && ++probe.ticks < 6000) {
+                if (!probe.active) probe.requestActivate();
+                return;
+            }
+            if (!still) probe.failures.push("the view never settled before step " + probe.step);
+            probe.ticks = 0;
+            probe.lastDrawn = "-";
             try {
-                probe.steps[probe.step]();
+                if (still) probe.steps[probe.step]();
             } catch (e) {
                 probe.failures.push("step " + probe.step + " threw: " + e);
             }
-            if (++probe.step < probe.steps.length) return;
+            if (still && ++probe.step < probe.steps.length) return;
             stop();
             for (const what of probe.failures) console.warn("IN_PLACE_FAILURE " + what);
             console.warn("IN_PLACE_DONE");

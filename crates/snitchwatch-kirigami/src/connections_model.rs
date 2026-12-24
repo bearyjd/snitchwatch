@@ -638,6 +638,18 @@ pub mod qobject {
             parent_domain: &QString,
         ) -> QString;
 
+        /// The same ids as the list draws them now, without flushing: what a
+        /// press on a header's answer may send.
+        #[qinvokable]
+        #[cxx_name = "drawnPendingRowIdsForGroup"]
+        fn drawn_pending_row_ids_for_group(
+            self: &ConnectionsModel,
+            program: &QString,
+            level: i32,
+            key: &QString,
+            parent_domain: &QString,
+        ) -> QString;
+
         /// Recompute `oldestPendingAgeSecs` (and the `retriedCount` role)
         /// against the current clock. Call this from a QML `Timer` tick
         /// (elapsed time changes with no new bridge message to trigger a
