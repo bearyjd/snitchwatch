@@ -31,6 +31,9 @@ TextEdit {
     // Set where the text holds left-to-right marks of ours, to copy without.
     property bool unmarked: false
     property QtObject writer: null
+    function plain(drawn) {
+        return root.unmarked ? drawn.replace(/\u200e/g, "") : drawn;
+    }
     function copySelected() {
         if (!root.unmarked) {
             root.copy();
@@ -38,7 +41,7 @@ TextEdit {
         }
         if (!root.writer)
             root.writer = writerComponent.createObject(root);
-        root.writer.copy(root.selectedText.replace(/\u200e/g, ""));
+        root.writer.copy(root.plain(root.selectedText));
     }
     Component {
         id: writerComponent
@@ -57,7 +60,7 @@ TextEdit {
     selectedTextColor: Kirigami.Theme.highlightedTextColor
     selectionColor: Kirigami.Theme.highlightColor
     Accessible.role: root.level > 0 ? Accessible.Heading : Accessible.StaticText
-    Accessible.name: root.text
+    Accessible.name: root.plain(root.text)
 
     Binding {
         when: root.level > 0
@@ -124,7 +127,7 @@ TextEdit {
                 icon.name: "edit-copy"
                 Accessible.name: "Copy"
                 enabled: root.selectedText.length > 0
-                onTriggered: menu.clipboard.copy(root.unmarked ? root.selectedText.replace(/\u200e/g, "") : root.selectedText)
+                onTriggered: menu.clipboard.copy(root.plain(root.selectedText))
             }
             GuardedMenuItem {
                 objectName: "selectableSelectAll"

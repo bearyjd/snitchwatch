@@ -154,16 +154,15 @@ ColumnLayout {
     // Label rather than in the message above (issue #51).
     // Set to draw the request left to right; read out and copied unmarked.
     property bool leftToRight: false
+    function drawn(line) { return sheet.leftToRight ? Theme.leftToRight(line) : line; }
     SelectableText {
         id: requestText
-        readonly property string sentence: sheet.process + " wants to connect to " + sheet.host
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         font.bold: true
         textFormat: Text.PlainText
         unmarked: sheet.leftToRight
-        text: sheet.leftToRight ? Theme.leftToRight(sentence) : sentence
-        Accessible.name: sentence
+        text: sheet.drawn(sheet.process + " wants to connect to " + sheet.host)
     }
 
     RowLayout {
