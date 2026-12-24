@@ -98,6 +98,9 @@ Controls.ApplicationWindow {
 
     PromptSlotBanner {
         id: banner
+        // As wide as the window, as main.qml anchors it: nothing answers a
+        // prompt whose program and destination aren't shown.
+        width: probeWindow.width
         status: statusStub
         model: connModel
         bridgeFeed: feedStub
