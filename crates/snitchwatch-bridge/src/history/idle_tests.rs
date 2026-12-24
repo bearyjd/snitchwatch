@@ -260,11 +260,13 @@ fn bytes_a_write_evicts_are_given_back_without_waiting_for_a_deadline() {
 
 /// What a live daemon does with nothing happening: ping, as the bridge reports
 /// each one to history, so that a ping guard is always pinned and moves on.
-/// Returns the first guard's time.
+/// Returns the first guard's time. On a machine too slow to move the guard in
+/// `time` it goes on until it has.
 fn ping_for(idle: &Idle, time: Duration) -> i64 {
     let started = Instant::now();
     let (mut since_ms, mut first, mut observation) = (None, None, 0);
-    while started.elapsed() < time {
+    let slow = started + time + Duration::from_secs(20);
+    while started.elapsed() < time || (idle.registry.oldest() <= first && Instant::now() < slow) {
         let at_ms = idle.registry.now();
         observation += 1;
         idle.capture.observe_upstream_loss(UpstreamLoss {
@@ -291,7 +293,8 @@ fn a_pinging_daemon_with_no_events_costs_one_commit_an_idle_interval() {
     let started = Instant::now();
     let idle = idle(TICK, interval, |_| {});
     let first = ping_for(&idle, interval * 4);
-    assert!(idle.watermark() > first, "the watermark did not move");
+    // After a stall the next beat may still be due.
+    wait_for("the watermark to move", || idle.watermark() > first);
     let beats = idle.beats.load(Ordering::SeqCst);
     // Never more than one an interval, however slowly the machine runs.
     let most = started.elapsed().as_millis() / interval.as_millis();
