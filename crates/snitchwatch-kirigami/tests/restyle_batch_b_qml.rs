@@ -629,7 +629,7 @@ fn sites(code: &str, needle: &str) -> usize {
 
 /// (file, plain controls left: (Controls.Button, Controls.Switch, RadioButton,
 /// ToolButton, CheckBox, ComboBox), restyled in place (of the plain Buttons),
-/// swapped: (RoundedButton, RoundedComboBox)).
+/// swapped: (RoundedButton or its `GuardedButton`, RoundedComboBox)).
 /// Documented exceptions: every plain Button left is restyled in place (the
 /// segments and the alert's Allow/Deny keep the type name the keyboard probes
 /// read); `SizedOverlaySheet` holds no control at all (its header and tooltip
@@ -658,9 +658,9 @@ fn the_batch_files_keep_only_restyled_controls() {
             assert_eq!(sites(&code, kind), *want, "{name}: plain `{kind}` sites");
         }
         assert_eq!(
-            sites(&code, "RoundedButton {"),
+            sites(&code, "RoundedButton {") + sites(&code, "GuardedButton {"),
             swapped[0],
-            "{name}: RoundedButton sites"
+            "{name}: RoundedButton or GuardedButton sites"
         );
         assert_eq!(
             sites(&code, "RoundedComboBox {"),
