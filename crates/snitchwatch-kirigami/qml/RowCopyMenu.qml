@@ -43,6 +43,8 @@ TapHandler {
             GuardedMenuItem {
                 objectName: "rowExtraItem"
                 visible: handler.extraText.length > 0
+                // Qt's menu keys reach a hidden item unless it is disabled.
+                enabled: visible
                 height: visible ? implicitHeight : 0
                 text: handler.extraText
                 icon.name: handler.extraIcon
