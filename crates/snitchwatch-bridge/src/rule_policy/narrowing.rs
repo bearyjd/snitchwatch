@@ -170,11 +170,15 @@ fn covers_an_ending(leaf: &Operator, pattern: &regex::Regex) -> bool {
         })
 }
 
-/// Whether anyone can register a name under `word`, by the Public Suffix List.
+/// Whether anyone can register a name under `word`, by the Public Suffix List
+/// (which has some endings only as `*.np`). `home.arpa` is for home networks.
 fn is_ending(word: &str) -> bool {
     let word = word.to_ascii_lowercase();
-    addr::parse_dns_name(&word)
-        .is_ok_and(|name| name.has_known_suffix() && name.suffix() == Some(word.as_str()))
+    let listed = |name: &str| {
+        addr::parse_dns_name(name)
+            .is_ok_and(|parsed| parsed.has_known_suffix() && parsed.suffix() == Some(name))
+    };
+    !word.is_empty() && word != "home.arpa" && (listed(&word) || listed(&format!("zz.{word}")))
 }
 
 /// Whether a destination leaf names particular destinations. Stricter than
@@ -247,6 +251,7 @@ mod tests {
             r"\.(local|lan)$",
             r"\.internal$",
             r"\.localdomain$",
+            r"\.home\.arpa$",
         ] {
             let leaf = leaf("regexp", "dest.host", pattern);
             assert!(names_destinations(&leaf), "{pattern}");
@@ -261,6 +266,8 @@ mod tests {
             r"\.(co\.jp|org\.uk)$",
             r"\.com[.]au$",
             r"\.me\.uk$",
+            // On the list only as `*.np`.
+            r"\.np$",
             r"\.github\.io$",
             "^[^.]+$",
             "^[a-z0-9.]+$",
