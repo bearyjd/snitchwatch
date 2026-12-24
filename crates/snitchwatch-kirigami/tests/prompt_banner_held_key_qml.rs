@@ -1,8 +1,9 @@
 //! A key, click or touch on `PromptSlotBanner.qml` answers only the prompt
 //! drawn when it began, though the next holder takes over while it is down.
 //!
-//! Qt's buttons click on Space and Select (and on Return under some platform
-//! themes, which Select stands in for here: `GuardedButton` filters neither).
+//! Qt's buttons click on Space and Select, and on Return and Enter under some
+//! platform themes. Under Basic those two never click, so for them the probe
+//! also asks that an auto-repeat stays on the button.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -47,6 +48,15 @@ Controls.ApplicationWindow {
     property int stalls: 0
     property bool stepping: false
     property bool slotReleased: false
+    property var bubbled: []
+    readonly property var verdicts: ({ "Allow (Forever)": "allow", "Deny": "deny", "Decide later": "later" })
+
+    // What a holder's answer on `name` sends.
+    function answerTo(name) { return JSON.stringify([statusStub.rowId + ":" + probe.verdicts[name]]); }
+    // The key events no answer took.
+    function record(what, event) {
+        probe.bubbled = probe.bubbled.concat([what + (event.isAutoRepeat ? " repeat" : "")]);
+    }
 
     // The next holder takes over as soon as one is answered.
     function answered(what) {
@@ -85,6 +95,8 @@ Controls.ApplicationWindow {
 
     Column {
         width: parent.width
+        Keys.onPressed: event => probe.record("press", event)
+        Keys.onReleased: event => probe.record("release", event)
         Controls.Button { id: start; text: "Start here" }
         PromptSlotBanner {
             id: banner
@@ -145,8 +157,11 @@ Controls.ApplicationWindow {
         } });
         for (let i = 0; i < 3; ++i) probe.steps.push({ name: name, run: () => probe.repeat(key) });
         probe.steps.push({ name: name, run: () => {
+            probe.check(probe.sent.length === 0, what + " answered before its release: " + JSON.stringify(probe.sent));
+            const expected = probe.answerTo(name);
             tc.keyRelease(key);
-            probe.check(probe.sent.length === 1, what + " answered " + JSON.stringify(probe.sent));
+            probe.check(JSON.stringify(probe.sent) === expected, what + " answered " + JSON.stringify(probe.sent)
+                        + ", not " + expected);
             probe.sent = [];
         } });
         probe.steps.push({ name: name, run: () => {
@@ -155,8 +170,33 @@ Controls.ApplicationWindow {
             probe.check(probe.sent.length === 0, what + ": a later press answered " + JSON.stringify(probe.sent));
             // The keyboard still gets there, and a fresh press answers once.
             probe.check(probe.tabTo(name), what + ": Tab does not reach it");
+            const expected = probe.answerTo(name);
             tc.keyClick(key);
-            probe.check(probe.sent.length === 1, what + ": a fresh press sent " + JSON.stringify(probe.sent));
+            probe.check(JSON.stringify(probe.sent) === expected, what + ": a fresh press sent "
+                        + JSON.stringify(probe.sent) + ", not " + expected);
+        } });
+    }
+    // Return and Enter: no answer, and no repeat gets past the button.
+    function inert(name, key, keyName) {
+        probe.steps.push({ name: name, run: () => {
+            probe.sent = [];
+            probe.button(name).forceActiveFocus();
+            probe.bubbled = [];
+            probe.press(key);
+            probe.repeat(key);
+        } });
+        probe.steps.push({ name: name, run: () => {
+            probe.repeat(key);
+            probe.check(probe.button(name).activeFocus, keyName + " on " + name + ": the button lost the focus");
+            // The fresh press shows the recorder hears what the button leaves.
+            probe.check(JSON.stringify(probe.bubbled) === '["press"]',
+                        keyName + " held on " + name + " passed on " + JSON.stringify(probe.bubbled));
+            probe.nextHolder();
+        } });
+        probe.steps.push({ name: name, run: () => {
+            tc.keyRelease(key);
+            probe.check(probe.sent.length === 0, keyName + " held on " + name + " answered "
+                        + JSON.stringify(probe.sent));
         } });
     }
     // The holder changes under a key that has answered nothing yet.
@@ -208,9 +248,11 @@ Controls.ApplicationWindow {
         // Positive control: an undisturbed click answers once.
         probe.steps.push({ name: name, run: () => {
             probe.sent = [];
+            const expected = probe.answerTo(name);
             press();
             release();
-            probe.check(probe.sent.length === 1, kind + " on " + name + " sent " + JSON.stringify(probe.sent));
+            probe.check(JSON.stringify(probe.sent) === expected, kind + " on " + name + " sent "
+                        + JSON.stringify(probe.sent) + ", not " + expected);
         } });
         const changes = {
             "the next holder takes over": () => probe.nextHolder(),
@@ -232,12 +274,15 @@ Controls.ApplicationWindow {
 
     Component.onCompleted: {
         probe.nextHolder();
-        for (const name of ["Allow once", "Deny", "Decide later"]) {
+        for (const name of ["Allow (Forever)", "Deny", "Decide later"]) {
             for (const released of [false, true]) {
                 probe.held(name, Qt.Key_Space, "Space", released);
                 probe.held(name, Qt.Key_Select, "Select", released);
             }
-            for (const key of [[Qt.Key_Space, "Space"], [Qt.Key_Select, "Select"]]) {
+            probe.inert(name, Qt.Key_Return, "Return");
+            probe.inert(name, Qt.Key_Enter, "Enter");
+            for (const key of [[Qt.Key_Space, "Space"], [Qt.Key_Select, "Select"],
+                               [Qt.Key_Return, "Return"], [Qt.Key_Enter, "Enter"]]) {
                 probe.replaced(name, key[0], key[1]);
                 for (const repeats of [false, true]) probe.arrived(name, key[0], key[1], repeats);
             }

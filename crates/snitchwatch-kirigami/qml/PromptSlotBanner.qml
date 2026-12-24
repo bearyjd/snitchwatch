@@ -7,8 +7,10 @@
 // #51). The program, host, wait and count come from PromptSlotStatus.text, in
 // a PlainText label.
 //
-// "Allow once" and "Deny" answer the holder with the Connections page's
-// inline semantics (InlineVerdicts.qml). They are enabled only while the model
+// "Allow" and "Deny" answer the holder with the Connections page's inline
+// semantics (InlineVerdicts.qml). As on a list row, Allow names the duration it
+// sends, "Allow (Forever)" for one; plain "Allow" is once only. If that changes
+// under a press, nothing is sent. They are enabled only while the model
 // holds the row as pending (the bridge announces the row before the holder,
 // and grouped mode can buffer it), only once a holder has been on screen for
 // `armDelayMs` (so a double-click meant for one prompt can't answer the next
@@ -18,8 +20,12 @@
 // it, under the same arming.
 //
 // The three answers are AnswerButtons: a press or key answers only the holder
-// it began on.
+// it began on. They sit with Review in a wrapping row of the banner's own, never
+// in an overflow menu. The banner takes every pointer event over its own area,
+// so nothing beneath gets a second click on a just-disabled answer. An answer
+// that had the focus leaves it on that row, not on an answer.
 import QtQuick
+import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import com.snitchwatch.shell
@@ -59,7 +65,11 @@ ColumnLayout {
 
     visible: banner.shown
 
-    onRowIdChanged: banner.rearm()
+    // The next holder is read from its first line.
+    onRowIdChanged: {
+        holderScroll.contentY = 0;
+        banner.rearm();
+    }
     onShownChanged: banner.rearm()
     Component.onCompleted: banner.rearm()
 
@@ -69,6 +79,17 @@ ColumnLayout {
             armTimer.restart();
         } else {
             armTimer.stop();
+        }
+    }
+
+    // Declared first, so it lies under the answers and the text.
+    Item {
+        MouseArea {
+            width: banner.width
+            height: banner.height
+            acceptedButtons: Qt.AllButtons
+            hoverEnabled: true
+            onWheel: wheel => wheel.accepted = true
         }
     }
 
@@ -86,12 +107,18 @@ ColumnLayout {
         onExplained: text => banner.explained(text)
     }
 
-    // Disabled (answered, next holder, free slot) cancels a press and drops the
-    // focus. GuardedButton ignores a Space auto-repeat; Qt's other click keys
-    // (Return under some themes) must not repeat onto a later holder either.
+    // Disabled (answered, next holder, free slot) cancels a press and hands the
+    // focus to the row. GuardedButton ignores a Space auto-repeat; Qt's other
+    // click keys (Return under some themes) must not repeat onto a later holder
+    // either.
     component AnswerButton: GuardedButton {
         enabled: banner.actionable
-        onEnabledChanged: if (!enabled) focus = false
+        onEnabledChanged: {
+            if (!enabled && focus) {
+                focus = false;
+                answers.focus = true;
+            }
+        }
         function dropRepeat(event) {
             if (event.isAutoRepeat && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Select].includes(event.key))
                 event.accepted = true;
@@ -100,8 +127,32 @@ ColumnLayout {
         Keys.onReleased: event => dropRepeat(event)
     }
 
+    // What Allow would send, as a list row's button says it. `rowChanges` has it
+    // read again when the model's rows change.
+    property int rowChanges: 0
+    readonly property string allowText: {
+        banner.rowChanges;
+        return verdicts.allowLabel(banner.rowId);
+    }
+    // A new label cancels a press on the old one.
+    onAllowTextChanged: banner.rearm()
+
+    Connections {
+        target: banner.model
+        ignoreUnknownSignals: true
+        function onDataChanged() { banner.rowChanges += 1; }
+        function onModelReset() { banner.rowChanges += 1; }
+        function onRowsInserted() { banner.rowChanges += 1; }
+    }
+
     function answer(choice) {
         if (!banner.actionable) {
+            return;
+        }
+        // The bridge's capability changes with no signal: send only what the
+        // label says.
+        if (choice === "allow" && verdicts.allowLabel(banner.rowId) !== banner.allowText) {
+            banner.rowChanges += 1;
             return;
         }
         banner.answeredRowId = banner.rowId;
@@ -122,61 +173,78 @@ ColumnLayout {
         property bool textTraceable: true
         type: Kirigami.MessageType.Warning
         text: "A connection is waiting for your answer."
-        actions: [
-            Kirigami.Action {
-                text: "Allow once"
-                icon.name: "dialog-ok-apply"
-                enabled: banner.actionable
-                displayComponent: AnswerButton {
-                    text: "Allow once"
-                    icon.name: "dialog-ok-apply"
-                    onClicked: banner.answer("allow")
-                }
-                onTriggered: banner.answer("allow")
-            },
-            Kirigami.Action {
-                text: "Deny"
-                icon.name: "edit-delete-remove"
-                enabled: banner.actionable
-                displayComponent: AnswerButton {
-                    text: "Deny"
-                    icon.name: "edit-delete-remove"
-                    onClicked: banner.answer("deny")
-                }
-                onTriggered: banner.answer("deny")
-            },
-            Kirigami.Action {
-                text: "Decide later"
-                icon.name: "chronometer-pause"
-                visible: banner.decideLaterOffered
-                enabled: banner.actionable
-                displayComponent: AnswerButton {
-                    text: "Decide later"
-                    icon.name: "chronometer-pause"
-                    onClicked: banner.putOff()
-                }
-                onTriggered: banner.putOff()
-            },
-            Kirigami.Action {
-                text: "Review"
-                icon.name: "view-list-details"
-                onTriggered: banner.reviewRequested()
-            }
-        ]
     }
 
     Rectangle {
         Layout.fillWidth: true
-        implicitHeight: holderLabel.implicitHeight + Kirigami.Units.smallSpacing * 2
+        implicitHeight: answers.implicitHeight + Kirigami.Units.smallSpacing * 2
         color: Kirigami.Theme.backgroundColor
 
-        SelectableText {
-            id: holderLabel
+        Flow {
+            id: answers
             anchors.fill: parent
             anchors.margins: Kirigami.Units.smallSpacing
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            text: banner.status ? banner.status.text : ""
+            spacing: Kirigami.Units.smallSpacing
+            // A Tab stop only while it holds the focus: Qt moves Tab on from
+            // nothing else.
+            activeFocusOnTab: answers.activeFocus
+
+            AnswerButton {
+                text: banner.allowText
+                icon.name: "dialog-ok-apply"
+                onClicked: banner.answer("allow")
+            }
+            AnswerButton {
+                text: "Deny"
+                icon.name: "edit-delete-remove"
+                onClicked: banner.answer("deny")
+            }
+            AnswerButton {
+                text: "Decide later"
+                icon.name: "chronometer-pause"
+                visible: banner.decideLaterOffered
+                onClicked: banner.putOff()
+            }
+            GuardedButton {
+                text: "Review"
+                icon.name: "view-list-details"
+                onClicked: banner.reviewRequested()
+            }
+        }
+    }
+
+    // Text too tall for the window scrolls instead of running off it.
+    Rectangle {
+        id: holderBlock
+        Layout.fillWidth: true
+        readonly property real wanted: holderLabel.implicitHeight + Kirigami.Units.smallSpacing * 2
+        readonly property real twoLines: holderLabel.implicitHeight / Math.max(1, holderLabel.lineCount) * 2
+            + Kirigami.Units.smallSpacing * 2
+        readonly property real room: banner.Window.height - banner.y - holderBlock.y - Kirigami.Units.smallSpacing
+        implicitHeight: banner.Window.height > 0 ? Math.min(holderBlock.wanted, Math.max(holderBlock.room, holderBlock.twoLines))
+            : holderBlock.wanted
+        color: Kirigami.Theme.backgroundColor
+
+        Flickable {
+            id: holderScroll
+            anchors.fill: parent
+            anchors.margins: Kirigami.Units.smallSpacing
+            clip: true
+            contentWidth: width
+            contentHeight: holderLabel.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height + 0.5
+            Controls.ScrollBar.vertical: Controls.ScrollBar {
+                policy: holderScroll.interactive ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AlwaysOff
+            }
+
+            SelectableText {
+                id: holderLabel
+                width: holderScroll.width
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: banner.status ? banner.status.text : ""
+            }
         }
     }
 }
