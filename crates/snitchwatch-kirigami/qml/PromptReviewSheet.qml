@@ -209,10 +209,8 @@ SizedOverlaySheet {
             leftToRight: true
             stillWaiting: review.stillWaiting
             onSent: rowId => {
-                if (review.answers !== null) {
+                if (review.answers !== null)
                     review.answers.latch(rowId, true);
-                    review.answers.coverWindow();
-                }
             }
             rowId: review.rowId
             process: review.details.shownProgram || ""
@@ -223,7 +221,12 @@ SizedOverlaySheet {
             decideLater: review.rowId !== "" && verdicts.rowDecideLater(review.rowId)
             deadlineMs: review.details.answerDeadlineMs || -1
             bridgeFeed: review.bridgeFeed
-            onDecided: review.close()
+            // Sent or not, the sheet goes: cover where its answers were.
+            onDecided: {
+                if (review.answers !== null)
+                    review.answers.coverWindow();
+                review.close();
+            }
             onExplained: text => review.explained(text)
         }
 

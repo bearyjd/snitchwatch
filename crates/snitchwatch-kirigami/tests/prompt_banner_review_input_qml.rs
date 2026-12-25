@@ -346,6 +346,31 @@ Controls.ApplicationWindow {
             probe.check(!banner.armed, "the banner stays armed under the closed sheet");
             statusStub.held = false;
         }, () => !sheet.visible);
+        // A send that fails closes it too: no second click reaches the page.
+        for (const [id, text] of [["1:c3", "Allow"], ["1:c4", "Decide later"]]) {
+            probe.add(() => {
+                feedStub.accept = false;
+                probe.insert(id, null);
+                sheet.show(id);
+            }, () => probe.ticks > 40);
+            probe.add(() => {
+                const answer = probe.button(sheet.decision, text);
+                probe.at = answer.mapToItem(null, answer.width / 2, answer.height / 2);
+                probe.sent = [];
+                probe.answered = Date.now();
+                tc.mouseClick(probe.contentItem, probe.at.x, probe.at.y);
+                probe.check(probe.sent.length === 1, "failed " + text + ": sent " + probe.sent.join());
+            }, probe.armed);
+            probe.add(() => {
+                feedStub.accept = true;
+                probe.check(Date.now() - probe.answered < Qt.styleHints.mouseDoubleClickInterval,
+                            "failed " + text + ": too late to say anything");
+                probe.page = 0;
+                tc.mouseClick(probe.contentItem, probe.at.x, probe.at.y);
+                probe.check(probe.page === 0, "failed " + text + ": a second click reached the page");
+            }, () => !sheet.visible);
+        }
+        probe.add(() => {}, () => probe.ticks > 40);
     }
 
     // The sheet's answers wait again whenever they appear.
