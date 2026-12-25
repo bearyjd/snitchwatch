@@ -87,7 +87,7 @@ Controls.ApplicationWindow {
 
     readonly property string hidden: "/opt/" + "d".repeat(300) + "/hostile\u202eagent"
     readonly property string hiddenShown: "/opt/" + "d".repeat(300) + "/hostile\\u{202e}agent"
-    readonly property string host: "x".repeat(60) + "." + "y".repeat(60) + ".paypal-evil.example"
+    readonly property string host: "x".repeat(60) + "." + "y".repeat(60) + ".paypal-evil.com"
     readonly property string goneWords: "no longer waiting"
 
     QtObject {

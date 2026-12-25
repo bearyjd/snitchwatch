@@ -80,7 +80,9 @@ fn tail<'a>(raw: &str, shown: &'a str) -> &'a str {
         return shown;
     }
     let lower = raw.to_ascii_lowercase();
-    let Some(root) = addr::parse_dns_name(&lower).ok().and_then(|n| n.root()) else {
+    // Only a suffix the list knows says where the registrable domain starts.
+    let name = addr::parse_dns_name(&lower).ok();
+    let Some(root) = name.filter(|n| n.has_known_suffix()).and_then(|n| n.root()) else {
         return shown;
     };
     let labels = root.split('.').count().max(2);
@@ -126,6 +128,10 @@ mod tests {
             "203.0.113.9",
             "2001:db8::1",
             "[::1]",
+            // A suffix the list doesn't know: the label before it may be
+            // all that says which device it is.
+            "printer.office.lan",
+            "a.printer.office.lan",
         ] {
             assert_eq!(kept(host), format!("{}:443", escape_hidden(host)), "{host}");
         }

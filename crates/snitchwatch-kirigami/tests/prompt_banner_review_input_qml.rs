@@ -89,7 +89,7 @@ Controls.ApplicationWindow {
     property double answered: 0
 
     readonly property string longPath: "/opt/x/" + "segment/".repeat(250) + "agent"
-    readonly property string longHost: "x".repeat(60) + "." + "y".repeat(60) + ".paypal-evil.example"
+    readonly property string longHost: "x".repeat(60) + "." + "y".repeat(60) + ".paypal-evil.com"
 
     QtObject {
         id: feedStub
