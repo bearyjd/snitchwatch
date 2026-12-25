@@ -543,6 +543,54 @@ Controls.ApplicationWindow {
         probe.add(() => sheet.model = connModel);
     }
 
+    // Grouped, a waiting row can sit in the model's 150 ms buffer when its
+    // sheet opens: not said to be gone until it has had time to arrive.
+    function buffered() {
+        probe.add(() => {
+            statusStub.held = false;
+            connModel.setGroupedMode(true);
+            connModel.setFilterQuery("verdict:deny");
+            connModel.bufferServerMessageJsonForTests(JSON.stringify(
+                { action: "insertConnectionRows", rows: [probe.row("1:buf", null)] }));
+            sheet.show("1:buf");
+        });
+        probe.add(() => {
+            probe.check(probe.shown().indexOf("no longer waiting") < 0, "buffered, said to be gone");
+            probe.check(probe.shown().indexOf("Loading") >= 0, "buffered, nothing says it is coming");
+            // A filter change applies what is buffered.
+            connModel.setFilterQuery("verdict:allow");
+        }, () => sheet.opened);
+        probe.add(() => {
+            probe.check(sheet.decision.visible && probe.shown().indexOf("Loading") < 0,
+                        "the row arrived:\n" + probe.shown());
+            // Seen waiting, then gone: said at once.
+            probe.update([probe.row("1:buf", "allow")]);
+            connModel.setFilterQuery("verdict:deny");
+        }, () => probe.ticks > 3);
+        probe.add(() => probe.check(probe.shown().indexOf("no longer waiting") >= 0,
+                                    "seen, then decided: not said to be gone"), () => probe.ticks > 3);
+        probe.closeSheet();
+        // One that never arrives is said to be gone in the end.
+        probe.add(() => sheet.show("1:never"));
+        probe.add(() => probe.check(probe.shown().indexOf("no longer waiting") >= 0
+                                    && probe.shown().indexOf("Loading") < 0,
+                                    "a request that never came:\n" + probe.shown()), () => probe.ticks > 100);
+        probe.closeSheet();
+        // And at once when the service is lost.
+        probe.add(() => {
+            sheet.show("1:never2");
+            feedStub.ok = false;
+        });
+        probe.add(() => probe.check(probe.shown().indexOf("no longer waiting") >= 0,
+                                    "service lost: still loading"), () => probe.ticks > 3);
+        probe.closeSheet();
+        probe.add(() => {
+            feedStub.ok = true;
+            connModel.setGroupedMode(false);
+            connModel.setFilterQuery("");
+        });
+    }
+
     // A row can go with nothing but the pending count to say so.
     function alone() {
         const message = action => loneModel.applyServerMessageJson(JSON.stringify(action));
@@ -636,6 +684,7 @@ Controls.ApplicationWindow {
         probe.doubleClick();
         probe.cover();
         probe.arming();
+        probe.buffered();
         probe.latch();
         probe.swapped(false, "1:s1", "1:s2");
         probe.swapped(true, "1:s3", "1:s4");

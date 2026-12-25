@@ -25,12 +25,18 @@ SizedOverlaySheet {
     property string rowId: ""
     property var details: ({})
     property bool pending: false
+    // Not seen waiting yet, and still in time to arrive: grouped, the model
+    // holds a new row back for 150 ms.
+    readonly property bool arriving: !review.pending && arrival.running
+        && !(review.bridgeFeed && review.bridgeFeed.ok === false)
+    property Timer arrival: Timer { interval: 1000 }
     // Exposed for the headless probe (tests/prompt_banner_review_qml.rs).
     property alias decision: decisionSheet
     signal explained(string text)
 
     function show(id) {
         review.rowId = id;
+        arrival.restart();
         review.refresh();
         opening.restart();
         review.open();
@@ -51,6 +57,8 @@ SizedOverlaySheet {
         review.details = details;
         review.pending = !(review.bridgeFeed && review.bridgeFeed.ok === false)
             && review.model.isPendingRow(review.rowId);
+        if (review.pending)
+            arrival.stop();
     }
     // So the next opening waits again before it takes a press, and so does the
     // banner under it.
@@ -184,7 +192,14 @@ SizedOverlaySheet {
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: !review.pending
+            visible: review.arriving
+            type: Kirigami.MessageType.Information
+            text: "Loading the waiting connection…"
+        }
+
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: !review.pending && !review.arriving
             type: Kirigami.MessageType.Warning
             text: "This connection is no longer waiting for a decision. It may have "
                 + "timed out (opensnitchd then applies its default action), been decided "

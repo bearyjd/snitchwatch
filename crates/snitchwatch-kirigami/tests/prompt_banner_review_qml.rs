@@ -271,6 +271,8 @@ Controls.ApplicationWindow {
         // Gone before it opens.
         probe.add(() => { feedStub.ok = true; statusStub.rowId = "1:99"; });
         probe.add(() => tc.mouseClick(probe.review()), () => probe.ticks > 3);
+        // Said once it has had time to arrive.
+        probe.add(() => {}, () => probe.ticks > 60);
         probe.gone("never there");
         probe.add(() => probe.check(probe.shown().indexOf("wants to connect") < 0,
                                     "a request with no names"));
