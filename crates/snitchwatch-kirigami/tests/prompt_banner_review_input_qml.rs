@@ -728,6 +728,70 @@ Controls.ApplicationWindow {
                   () => probe.ticks > 5);
     }
 
+    // Allow says what it would send, whole, in a narrow window with a large
+    // font, where the Scope and Duration boxes can be out of sight.
+    function allowSays() {
+        const cases = [[0, 3, "Allow (Forever, this host)"], [1, 2, "Allow (Until firewall restarts, this domain)"],
+                       [2, 1, "Allow (5 minutes, any host)"], [2, 0, "Allow"]];
+        probe.add(() => {
+            statusStub.held = false;
+            probe.width = 400;
+            probe.height = 500;
+            probe.font.pointSize = 24;
+            probe.insert("1:s", null);
+            sheet.show("1:s");
+        });
+        for (const [scope, duration, says] of cases) {
+            probe.add(() => {
+                sheet.decision.scopeSelector.currentIndex = scope;
+                sheet.decision.durationSelector.currentIndex = duration;
+            }, probe.armed);
+            probe.add(() => {
+                const allow = probe.button(sheet.decision, "Allow");
+                probe.check(allow.text === says, "Allow says '" + allow.text + "', not '" + says + "'");
+                const words = probe.find(allow.contentItem, it => it.text === says && it.contentWidth !== undefined);
+                probe.check(words && words.truncated !== true && words.contentWidth <= words.width + 0.5
+                            && words.contentHeight <= words.height + 0.5 && words.height <= allow.height,
+                            says + " is cut: " + (words ? words.contentWidth + " in " + words.width : "no words"));
+                const x = allow.mapToItem(null, 0, 0).x;
+                probe.check(x >= 0 && x + allow.width <= probe.width + 0.5, says + " at " + x + "+" + allow.width);
+                probe.check(allow.height <= probe.flick().height, says + " is taller than the sheet's view");
+            }, () => probe.ticks > 5);
+        }
+        probe.add(() => sheet.decision.scopeSelector.currentIndex = 1);
+        probe.add(() => sheet.decision.durationSelector.currentIndex = 2);
+        probe.add(() => probe.at = ({}));
+        probe.tabTo("Allow");
+        probe.closeSheet();
+    }
+
+    // A Scope box scrolled out of sight gives up the keyboard: no key changes
+    // it unseen.
+    function unseenScope() {
+        const box = () => sheet.decision.scopeSelector;
+        probe.add(() => {
+            probe.width = 500;
+            probe.height = 400;
+            probe.font.pointSize = 10;
+            probe.insert("1:u", null, probe.longPath, probe.longHost);
+            sheet.show("1:u");
+        });
+        probe.add(() => tc.keyClick(Qt.Key_Tab), probe.armed);
+        probe.add(() => {
+            probe.check(probe.activeFocusItem === box() && probe.inView(box()),
+                        "positive control: Tab reached " + probe.activeFocusItem);
+            // As a wheel or a touchpad would.
+            sheet.scroll(-Infinity);
+        }, () => probe.ticks > 3);
+        probe.add(() => {
+            probe.check(!probe.inView(box()), "the box is still in sight at " + box().mapToItem(probe.flick(), 0, 0).y
+                        + " of " + probe.flick().height);
+            tc.keyClick(Qt.Key_End);
+            probe.check(box().currentIndex === 0, "a key changed the unseen Scope box to " + box().currentIndex);
+        }, () => probe.ticks > 3);
+        probe.closeSheet();
+    }
+
     Component.onCompleted: {
         sheet.decision.armDelayMs = 600;
         probe.keyboard();
@@ -743,6 +807,8 @@ Controls.ApplicationWindow {
         probe.alone();
         probe.marks();
         probe.cost();
+        probe.allowSays();
+        probe.unseenScope();
         probe.requestActivate();
         ticker.running = true;
     }

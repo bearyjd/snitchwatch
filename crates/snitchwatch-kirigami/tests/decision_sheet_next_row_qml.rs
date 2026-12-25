@@ -88,7 +88,8 @@ Controls.ApplicationWindow {
         }
         return null;
     }
-    function button(text) { return probe.find(sheet, it => it.text === text && it.clicked !== undefined); }
+    // Allow also names what it would send.
+    function button(text) { return probe.find(sheet, it => String(it.text).startsWith(text) && it.clicked !== undefined); }
     function box(name) { return probe.find(make, it => it.objectName === name); }
     function menus() {
         return [sheet.scopeSelector, sheet.durationSelector, probe.box("makeRuleScope"), probe.box("makeRuleDuration")];

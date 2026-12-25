@@ -291,14 +291,14 @@ Window {
                     const seen = probe.tabRound();
                     probe.order = seen;
                     const at = n => seen.indexOf(n);
-                    for (const n of ["decisionSheet/Allow", "decisionSheet/Deny", "makeRuleSheet/Make a rule…",
+                    for (const n of ["decisionSheet/Allow (Forever, this host)", "decisionSheet/Deny", "makeRuleSheet/Make a rule…",
                                      "promptSlotBanner/Allow (Forever)", "promptSlotBanner/Deny",
                                      "promptSlotBanner/Decide later", "promptSlotBanner/Review"])
                         probe.expect(at(n) >= 0, "Tab never reaches " + n + ": " + JSON.stringify(seen));
                     const scope = seen.findIndex(n => n.indexOf("decisionSheet/") === 0 && n.indexOf("scopeSelector") > 0);
                     const duration = seen.findIndex(n => n.indexOf("decisionSheet/") === 0 && n.indexOf("durationSelector") > 0);
-                    probe.expect(scope >= 0 && scope < duration && duration < at("decisionSheet/Allow")
-                                 && at("decisionSheet/Allow") < at("decisionSheet/Deny"),
+                    probe.expect(scope >= 0 && scope < duration && duration < at("decisionSheet/Allow (Forever, this host)")
+                                 && at("decisionSheet/Allow (Forever, this host)") < at("decisionSheet/Deny"),
                                  "the decision sheet's Tab order is not Scope, Duration, Allow, Deny: " + JSON.stringify(seen));
                     probe.sweepNamed("surfaces", ["Scope: This host only", "Make a rule…", "Allow (Forever)", "Review"]);
                 } else if (probe.phase === 2) {
@@ -308,7 +308,7 @@ Window {
                     probe.pressSends(none, probe.asked, "Return/Enter/Escape on Scope");
                     probe.expect(probe.tabTo("decisionSheet/durationSelector"), "cannot Tab to the sheet's Duration");
                     probe.pressSends(none, probe.asked, "Return/Enter/Escape on Duration");
-                    probe.expect(probe.tabTo("decisionSheet/Allow"), "cannot Tab to the sheet's Allow");
+                    probe.expect(probe.tabTo("decisionSheet/Allow (Forever, this host)"), "cannot Tab to the sheet's Allow");
                     probe.pressSends([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape], probe.asked, "Return/Enter/Escape on Allow");
                     probe.expect(probe.tabTo("decisionSheet/Deny"), "cannot Tab to the sheet's Deny");
                     probe.pressSends([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape], probe.asked, "Return/Enter/Escape on Deny");
@@ -316,7 +316,7 @@ Window {
                     probe.expectOnly(probe.asked, "1:asked:deny:" + decision.scopeSelector.currentValue + ":"
                                      + decision.durationSelector.currentValue + ":true", "Space on Deny");
                     feedStub.submitted = [];
-                    probe.expect(probe.tabTo("decisionSheet/Allow"), "cannot Tab back to the sheet's Allow");
+                    probe.expect(probe.tabTo("decisionSheet/Allow (Forever, this host)"), "cannot Tab back to the sheet's Allow");
                     tc.keyClick(Qt.Key_Space);
                     probe.expectOnly(probe.asked, "1:asked:allow:" + decision.scopeSelector.currentValue + ":"
                                      + decision.durationSelector.currentValue + ":true", "Space on Allow");

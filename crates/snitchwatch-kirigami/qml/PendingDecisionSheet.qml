@@ -22,6 +22,7 @@
 // a fabricated "0 B" / flat line. Restore it only once a real byte source
 // exists.
 import QtQuick
+import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import com.snitchwatch.shell
@@ -119,6 +120,13 @@ ColumnLayout {
     // submitted verdict's JSON is routed to the bridge's inbound pump. Null in
     // isolated component tests, in which case the verdict is a no-op sink.
     property var bridgeFeed: null
+
+    // Allow names what it would send: a choice made further up the sheet can
+    // be out of sight.
+    readonly property var scopeWords: ({ this_host: "this host", any_host_on_domain: "this domain",
+                                         any_host: "any host" })
+    readonly property string allowText: sheet.sendDuration === "this_time" ? "Allow"
+        : "Allow (" + Durations.labelFor(sheet.sendDuration) + ", " + sheet.scopeWords[scopeBox.currentValue] + ")"
 
     // Emitted after a verdict is submitted so the container can close/advance.
     signal decided()
@@ -361,14 +369,38 @@ ColumnLayout {
         }
     }
 
-    RowLayout {
+    // Narrow, they stack, and Allow's words wrap rather than being cut.
+    FitGrid {
         Layout.fillWidth: true
-        spacing: Kirigami.Units.smallSpacing
+        available: sheet.width
 
         GuardedButton {
             id: allowButton
             Layout.fillWidth: true
-            text: "Allow"
+            text: sheet.allowText
+            // The style's own label would cut the words off.
+            contentItem: Item {
+                implicitWidth: allowLine.implicitWidth
+                implicitHeight: allowLine.implicitHeight
+                RowLayout {
+                    id: allowLine
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width)
+                    spacing: allowButton.spacing
+                    Kirigami.Icon {
+                        source: allowButton.icon.name
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: Kirigami.Units.iconSizes.small
+                    }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: allowButton.palette.buttonText
+                        text: allowButton.text
+                    }
+                }
+            }
             enabled: sheet.armed
             icon.name: "dialog-ok-apply"
             property string drawn: ""

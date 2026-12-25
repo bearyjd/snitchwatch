@@ -138,7 +138,7 @@ Controls.ApplicationWindow {
     }
     function review() { return probe.find(banner, it => it.clicked !== undefined && it.text === "Review"); }
     function allow() {
-        return probe.find(sheet.decision, it => it.clicked !== undefined && it.text === "Allow");
+        return probe.find(sheet.decision, it => it.clicked !== undefined && String(it.text).startsWith("Allow"));
     }
     // Every text the open sheet shows.
     function shown() {
