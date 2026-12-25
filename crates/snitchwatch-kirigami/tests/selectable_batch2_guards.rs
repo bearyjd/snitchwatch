@@ -43,11 +43,18 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
         5,
         &[],
     ),
+    // Left: Deny's tooltip, which the pointer can't reach to select, and the
+    // program, destination and their note, whose lines the banner lays out and
+    // measures itself (the waiting text below them is selectable).
     (
         "PromptSlotBanner.qml",
         include_str!("../qml/PromptSlotBanner.qml"),
         1,
-        &[],
+        &[
+            "color: palette.toolTipText",
+            "lineHeightMode: Text.FixedHeight\n        lineHeight: banner.lineHeight\n        Accessible.name: part.full",
+            "objectName: \"holderNote\"",
+        ],
     ),
     (
         "BackgroundGroupBar.qml",

@@ -49,7 +49,7 @@
 //! `reviewRequested` signal, which `main.qml` connects to the same
 //! raise/`requestActivate()` call Task 7's pending-count handler uses.
 //!
-//! **"Allow once" and "Deny" (prompt-slot plan Part B).** A pending notice
+//! **"Allow" and "Deny" (prompt-slot plan Part B).** A pending notice
 //! also answers the prompt, as the inline buttons would
 //! (`crate::notification_actions`). It is shown only while its row still
 //! waits in the same session, checked after the grace period, and each

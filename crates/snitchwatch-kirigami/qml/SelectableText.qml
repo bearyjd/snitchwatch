@@ -28,6 +28,25 @@ TextEdit {
     // Kirigami.Heading's level: 1 (big) to 5 (small); 0 is body text and leaves
     // the font alone. The factors are Kirigami.Heading's own.
     property int level: 0
+    // Set where the text holds left-to-right marks of ours, to copy without.
+    property bool unmarked: false
+    property QtObject writer: null
+    function plain(drawn) {
+        return root.unmarked ? drawn.replace(/\u200e/g, "") : drawn;
+    }
+    function copySelected() {
+        if (!root.unmarked) {
+            root.copy();
+            return;
+        }
+        if (!root.writer)
+            root.writer = writerComponent.createObject(root);
+        root.writer.copy(root.plain(root.selectedText));
+    }
+    Component {
+        id: writerComponent
+        ClipboardCopy {}
+    }
 
     readOnly: true
     selectByMouse: true
@@ -41,7 +60,7 @@ TextEdit {
     selectedTextColor: Kirigami.Theme.highlightedTextColor
     selectionColor: Kirigami.Theme.highlightColor
     Accessible.role: root.level > 0 ? Accessible.Heading : Accessible.StaticText
-    Accessible.name: root.text
+    Accessible.name: root.plain(root.text)
 
     Binding {
         when: root.level > 0
@@ -84,7 +103,7 @@ TextEdit {
         sequences: [StandardKey.Copy]
         enabled: root.visible && SelectionRegistry.current === root
             && root.selectedText.length > 0 && !root.fieldHasFocus
-        onActivated: root.copy()
+        onActivated: root.copySelected()
     }
 
     TapHandler {
@@ -108,7 +127,7 @@ TextEdit {
                 icon.name: "edit-copy"
                 Accessible.name: "Copy"
                 enabled: root.selectedText.length > 0
-                onTriggered: menu.clipboard.copy(root.selectedText)
+                onTriggered: menu.clipboard.copy(root.plain(root.selectedText))
             }
             GuardedMenuItem {
                 objectName: "selectableSelectAll"

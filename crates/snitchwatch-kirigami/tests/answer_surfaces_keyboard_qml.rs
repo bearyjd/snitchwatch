@@ -252,6 +252,8 @@ Window {
         case 1: return decision.armed && banner.armed && probe.stable("deny", probe.find(banner, it => probe.text(it) === "Deny"))
             ? "" : "the armed sheet and banner";
         case 4: case 5: return probe.formReady();
+        // The form closing moves the banner's answers, which arm again.
+        case 6: return banner.armed ? "" : "the banner armed again";
         case 8: case 23: return probe.dialog().opened ? "" : "the confirm dialog open";
         case 9: case 22: return !probe.dialog().visible ? "" : "the confirm dialog closed";
         case 10: case 11: case 12: case 13: case 14: case 15: case 16: case 17: case 18: case 19: case 20: case 21:
@@ -290,7 +292,7 @@ Window {
                     probe.order = seen;
                     const at = n => seen.indexOf(n);
                     for (const n of ["decisionSheet/Allow", "decisionSheet/Deny", "makeRuleSheet/Make a rule…",
-                                     "promptSlotBanner/Allow once", "promptSlotBanner/Deny",
+                                     "promptSlotBanner/Allow (Forever)", "promptSlotBanner/Deny",
                                      "promptSlotBanner/Decide later", "promptSlotBanner/Review"])
                         probe.expect(at(n) >= 0, "Tab never reaches " + n + ": " + JSON.stringify(seen));
                     const scope = seen.findIndex(n => n.indexOf("decisionSheet/") === 0 && n.indexOf("scopeSelector") > 0);
@@ -298,7 +300,7 @@ Window {
                     probe.expect(scope >= 0 && scope < duration && duration < at("decisionSheet/Allow")
                                  && at("decisionSheet/Allow") < at("decisionSheet/Deny"),
                                  "the decision sheet's Tab order is not Scope, Duration, Allow, Deny: " + JSON.stringify(seen));
-                    probe.sweepNamed("surfaces", ["Scope: This host only", "Make a rule…", "Allow once", "Review"]);
+                    probe.sweepNamed("surfaces", ["Scope: This host only", "Make a rule…", "Allow (Forever)", "Review"]);
                 } else if (probe.phase === 2) {
                     const none = [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape];
                     probe.expect(feedStub.submitted.length === 0, "something was sent before any key: " + JSON.stringify(feedStub.submitted));
@@ -335,7 +337,7 @@ Window {
                     const walk = [];
                     for (let i = 0; i < 4; ++i) { tc.keyClick(Qt.Key_Tab); walk.push(probe.where(probe.focused())); }
                     probe.expect(JSON.stringify(walk) === JSON.stringify(["makeRuleSheet/makeRuleDuration",
-                                 "makeRuleSheet/Allow", "makeRuleSheet/Deny", "promptSlotBanner/Allow once"]),
+                                 "makeRuleSheet/Allow", "makeRuleSheet/Deny", "promptSlotBanner/Allow (Forever)"]),
                                  "the form's Tab order is not Scope, Duration, Allow, Deny, then out: " + JSON.stringify(walk));
                     const none = [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape];
                     for (const name of ["Scope", "Duration", "Allow", "Deny"]) {
@@ -363,7 +365,7 @@ Window {
                     probe.expect(!make.form.visible && probe.focused() === make.openButton,
                                  "focus did not come back to Make a rule…: " + probe.where(probe.focused()));
                 } else if (probe.phase === 6) {
-                    for (const name of ["Allow once", "Decide later", "Review"]) {
+                    for (const name of ["Allow (Forever)", "Decide later", "Review"]) {
                         probe.expect(probe.tabTo("promptSlotBanner/" + name), "cannot Tab to the banner's " + name);
                         probe.pressSends([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape], probe.asked,
                                          "Return/Enter/Escape on the banner's " + name);

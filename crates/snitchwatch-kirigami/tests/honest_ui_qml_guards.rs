@@ -27,6 +27,10 @@ fn inline_messages_carry_only_fixed_text() {
     let mut checked = 0;
     for (name, source) in [
         ("PendingDecisionSheet.qml", PENDING_SHEET),
+        (
+            "PromptReviewSheet.qml",
+            include_str!("../qml/PromptReviewSheet.qml"),
+        ),
         ("ConnectionsPage.qml", CONNECTIONS_PAGE),
         ("BlocklistsPage.qml", BLOCKLISTS_PAGE),
         ("ProfilesPage.qml", PROFILES_PAGE),

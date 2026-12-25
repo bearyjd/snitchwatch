@@ -72,6 +72,7 @@ Kirigami.ApplicationWindow {
     // Page replacement must not destroy an admitted local Save or its outcome.
     AnalysisExportController { id: analysisExportController; objectName: "analysisExportController"; Component.onCompleted: startBridgeFeed() }
     AnalysisExportSheet { id: analysisExportSheet; controller: analysisExportController; windowShown: shownTicker.shown }
+    PromptReviewSheet { id: promptReviewSheet; model: root.connectionsModelRef; bridgeFeed: root.bridgeFeedRef; answers: promptSlotBanner; onExplained: text => root.showPassiveNotification(text, "long") }
     readonly property alias analysisExport: analysisExportSheet
     MakeRuleOutcomes {
         controller: makeRuleController
@@ -485,9 +486,8 @@ Kirigami.ApplicationWindow {
             + " Snitchwatch bug."
     }
 
-    // Prompt-slot plan, part A, and issue #78: which prompt holds the slot,
-    // for how long, what it costs, and that a pause can't get past it. Only
-    // from a bridge that reports it; the estimate above covers older ones.
+    // Prompt-slot plan part A and #78: which prompt holds the slot, what it
+    // costs, and that a pause can't get past it (older bridges: the above).
     PromptSlotBanner {
         id: promptSlotBanner
         z: 999
@@ -502,7 +502,7 @@ Kirigami.ApplicationWindow {
         model: root.connectionsModelRef
         bridgeFeed: root.bridgeFeedRef
         onExplained: text => root.showPassiveNotification(text, "long")
-        onReviewRequested: nav.replaceMain(connectionsPageComponent)
+        onReviewRequested: rowId => promptReviewSheet.show(rowId)
     }
 
     // Learning mode (phase L2): on every page while a window runs, below the
