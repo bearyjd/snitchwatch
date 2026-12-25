@@ -4,6 +4,7 @@
 //!     them;
 //!   * after anything else moves them, a press does nothing for `armDelayMs`,
 //!     scrolling apart, and the keyboard stays where it was;
+//!   * Allow names the scope the bridge would really write.
 //!
 //! Run headless with `QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic`.
 #[allow(unused_imports)]
@@ -280,6 +281,21 @@ Kirigami.ApplicationWindow {
         probe.done(where, id);
     }
 
+    // The bridge writes an exact-host rule where it can't widen the host.
+    function scopeNamed(where, id, host, says) {
+        probe.opened(where, id, host);
+        probe.add(() => {
+            where.sheet().scopeSelector.currentIndex = 1;
+            where.sheet().durationSelector.currentIndex = 3;
+        }, () => probe.armed(where.sheet()));
+        probe.add(() => {
+            const text = probe.button(where.sheet(), "Allow").text;
+            probe.check(text === "Allow (Forever, " + says + ")",
+                        where.name + ", '" + host + "': Allow says '" + text + "'");
+        }, () => probe.ticks > 3);
+        probe.done(where, id);
+    }
+
     Component.onCompleted: {
         probe.add(() => {
             probe.page = probe.pageStack.get(0);
@@ -298,6 +314,12 @@ Kirigami.ApplicationWindow {
         probe.movedAnswersWait(probe.reviewed, "1:f");
         probe.scrollingKeepsThem(probe.pushed, "1:g");
         probe.scrollingKeepsThem(probe.reviewed, "1:h");
+        let n = 0;
+        for (const [host, says] of [["www.github.com", "this domain"], ["github.com", "this host"],
+                                    ["shop.co.uk", "this host"], ["localhost", "this host"],
+                                    ["", "this host"]])
+            probe.scopeNamed(probe.reviewed, "1:s" + n++, host, says);
+        probe.scopeNamed(probe.beside, "1:t", "github.com", "this host");
         probe.requestActivate();
         ticker.running = true;
     }

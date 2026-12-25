@@ -146,9 +146,13 @@ ColumnLayout {
     // be out of sight.
     readonly property var scopeWords: ({ this_host: "this host", any_host_on_domain: "this domain",
                                          any_host: "any host" })
+    // Where the bridge can't widen the host (`rowDetailsJson`), "this domain"
+    // writes a rule for this host alone.
+    property bool exactHostOnly: false
     readonly property string allowText: sheet.sendDuration === "this_time" ? "Allow"
         : "Allow (" + Durations.labelFor(sheet.sendDuration) + ", "
-          + sheet.scopeWords[scopeBox.currentValue] + ")"
+          + sheet.scopeWords[sheet.exactHostOnly && scopeBox.currentValue === "any_host_on_domain"
+                             ? "this_host" : scopeBox.currentValue] + ")"
 
     // Emitted after a verdict is submitted so the container can close/advance.
     signal decided()

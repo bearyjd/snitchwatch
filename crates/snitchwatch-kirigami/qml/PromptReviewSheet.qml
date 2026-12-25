@@ -235,6 +235,7 @@ SizedOverlaySheet {
             host: review.details.shownDestination || ""
             remoteIp: review.details.dstIp || ""
             bindableProcessPath: review.details.bindableProcessPath === true
+            exactHostOnly: review.details.exactHostOnly === true
             appBoundRules: review.rowId !== "" && verdicts.rowAppBoundRules(review.rowId)
             decideLater: review.rowId !== "" && verdicts.rowDecideLater(review.rowId)
             deadlineMs: review.details.answerDeadlineMs || -1

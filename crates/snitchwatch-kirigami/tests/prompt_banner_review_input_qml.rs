@@ -740,7 +740,8 @@ Controls.ApplicationWindow {
             probe.width = 400;
             probe.height = 500;
             probe.font.pointSize = 24;
-            probe.insert("1:s", null);
+            // A host "this domain" can widen.
+            probe.insert("1:s", null, "/usr/bin/agent", "www.example.com");
             sheet.show("1:s");
         });
         for (const [scope, duration, says] of cases) {
