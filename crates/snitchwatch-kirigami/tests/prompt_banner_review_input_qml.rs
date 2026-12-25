@@ -185,7 +185,9 @@ Controls.ApplicationWindow {
         connModel.applyServerMessageJson(JSON.stringify({ action: "updateConnectionRows", rows: rows }));
     }
     function add(run, ready) { probe.steps.push({ run: run, ready: ready }); }
-    function armed() { return sheet.opened && sheet.decision.armed && probe.ticks > 3; }
+    function armed() {
+        return sheet.opened && sheet.decision.armed && sheet.decision.settled && probe.ticks > 3;
+    }
     function closeSheet() {
         probe.add(() => sheet.close());
         probe.add(() => {}, () => !sheet.visible);

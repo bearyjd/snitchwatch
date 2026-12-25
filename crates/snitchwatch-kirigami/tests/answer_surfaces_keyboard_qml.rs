@@ -249,7 +249,7 @@ Window {
 
     function gate(phase) {
         switch (phase) {
-        case 1: return decision.armed && banner.armed && probe.stable("deny", probe.find(banner, it => probe.text(it) === "Deny"))
+        case 1: return decision.armed && decision.settled && banner.armed && probe.stable("deny", probe.find(banner, it => probe.text(it) === "Deny"))
             ? "" : "the armed sheet and banner";
         case 4: case 5: return probe.formReady();
         // The form closing moves the banner's answers, which arm again.

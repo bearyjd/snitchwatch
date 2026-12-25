@@ -67,6 +67,27 @@ ColumnLayout {
         durationBox.currentIndex = Qt.binding(() => sheet.defaultDurationIndex);
         sheet.rearm();
     }
+    // Where answers have just moved, a press does nothing for `armDelayMs`, so
+    // a click aimed at one never lands on another. They stay enabled: disabling
+    // the focused one would take the keyboard away.
+    property bool settled: true
+    readonly property string answersAt: [allowButton, denyButton, laterButton].map(sheet.placeOf).join()
+    onAnswersAtChanged: {
+        sheet.settled = false;
+        settleTimer.restart();
+    }
+    function placeOf(button) {
+        let x = 0, y = 0;
+        for (let it = button; it; it = it.parent) {
+            // Scrolling is the reader's own doing: a Flickable's content
+            // sits at minus its scroll position.
+            if (it.parent && it.parent.flickableDirection !== undefined && it.parent.contentItem === it)
+                continue;
+            x += it.x;
+            y += it.y;
+        }
+        return [x, y, button.width, button.height].map(Math.round);
+    }
     // Disarmed for `armDelayMs` again.
     function rearm() {
         // Or it returns to the same button once enabled, and one more Space
@@ -126,7 +147,8 @@ ColumnLayout {
     readonly property var scopeWords: ({ this_host: "this host", any_host_on_domain: "this domain",
                                          any_host: "any host" })
     readonly property string allowText: sheet.sendDuration === "this_time" ? "Allow"
-        : "Allow (" + Durations.labelFor(sheet.sendDuration) + ", " + sheet.scopeWords[scopeBox.currentValue] + ")"
+        : "Allow (" + Durations.labelFor(sheet.sendDuration) + ", "
+          + sheet.scopeWords[scopeBox.currentValue] + ")"
 
     // Emitted after a verdict is submitted so the container can close/advance.
     signal decided()
@@ -134,6 +156,9 @@ ColumnLayout {
     signal sent(string rowId)
     // Why an answer wasn't sent, for the container to show (fixed text).
     signal explained(string text)
+
+    // Exposed for the headless probe (tests/decision_answers_stay_put_qml.rs).
+    property alias insightLookup: insight
 
     // Reverse-DNS + RDAP lookup surface (Parity 2). Qt-free fetch/cache logic
     // lives in `insight::client`; this QObject only dispatches it async and
@@ -277,6 +302,12 @@ ColumnLayout {
     }
 
     Timer {
+        id: settleTimer
+        interval: sheet.armDelayMs
+        onTriggered: sheet.settled = true
+    }
+
+    Timer {
         interval: 1000
         repeat: true
         triggeredOnStart: true
@@ -307,9 +338,86 @@ ColumnLayout {
         text: "This background service can't put a prompt off. If nobody answers, the firewall applies its default action."
     }
 
+    // Narrow, they stack, and Allow's words wrap rather than being cut.
+    FitGrid {
+        Layout.fillWidth: true
+        available: sheet.width
+
+        GuardedButton {
+            id: allowButton
+            Layout.fillWidth: true
+            text: sheet.allowText
+            // The style's own label would cut the words off.
+            contentItem: Item {
+                implicitWidth: allowLine.implicitWidth
+                implicitHeight: allowLine.implicitHeight
+                RowLayout {
+                    id: allowLine
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width)
+                    spacing: allowButton.spacing
+                    Kirigami.Icon {
+                        source: allowButton.icon.name
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: Kirigami.Units.iconSizes.small
+                    }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: allowButton.palette.buttonText
+                        text: allowButton.text
+                    }
+                }
+            }
+            enabled: sheet.armed
+            icon.name: "dialog-ok-apply"
+            property string drawn: ""
+            onPressed: drawn = sheet.settled ? sheet.offer() : "moved"
+            onCanceled: drawn = ""
+            onClicked: {
+                const pressed = drawn;
+                drawn = "";
+                sheet.submit("allow", pressed);
+            }
+        }
+        GuardedButton {
+            id: denyButton
+            Layout.fillWidth: true
+            text: "Deny"
+            enabled: sheet.armed
+            icon.name: "edit-delete-remove"
+            property string drawn: ""
+            onPressed: drawn = sheet.settled ? sheet.offer() : "moved"
+            onCanceled: drawn = ""
+            onClicked: {
+                const pressed = drawn;
+                drawn = "";
+                sheet.submit("deny", pressed);
+            }
+        }
+        DecideLaterButton {
+            id: laterButton
+            Layout.fillWidth: true
+            flat: false
+            visible: sheet.decideLater
+            enabled: sheet.armed
+            property bool early: false
+            onPressed: early = !sheet.settled
+            onCanceled: early = false
+            onClicked: {
+                const moved = early;
+                early = false;
+                if (!moved)
+                    sheet.putOff();
+            }
+        }
+    }
+
     // Insight panel (Parity 2) — best-effort research on the remote host.
-    // Never gates the verdict buttons below: a hung/offline lookup shows
-    // "Looking up..."/"unavailable (offline?)" forever, nothing more.
+    // Never gates the verdict buttons: a hung/offline lookup shows
+    // "Looking up..."/"unavailable (offline?)" forever, nothing more. Below
+    // them: it arrives late, at a length the address's owner chooses.
     Kirigami.FormLayout {
         Layout.fillWidth: true
         visible: sheet.remoteIp.length > 0
@@ -366,74 +474,6 @@ ColumnLayout {
             opacity: 0.7
             textFormat: Text.PlainText
             text: "Online research disabled — enable in Settings"
-        }
-    }
-
-    // Narrow, they stack, and Allow's words wrap rather than being cut.
-    FitGrid {
-        Layout.fillWidth: true
-        available: sheet.width
-
-        GuardedButton {
-            id: allowButton
-            Layout.fillWidth: true
-            text: sheet.allowText
-            // The style's own label would cut the words off.
-            contentItem: Item {
-                implicitWidth: allowLine.implicitWidth
-                implicitHeight: allowLine.implicitHeight
-                RowLayout {
-                    id: allowLine
-                    anchors.centerIn: parent
-                    width: Math.min(implicitWidth, parent.width)
-                    spacing: allowButton.spacing
-                    Kirigami.Icon {
-                        source: allowButton.icon.name
-                        implicitWidth: Kirigami.Units.iconSizes.small
-                        implicitHeight: Kirigami.Units.iconSizes.small
-                    }
-                    Controls.Label {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        color: allowButton.palette.buttonText
-                        text: allowButton.text
-                    }
-                }
-            }
-            enabled: sheet.armed
-            icon.name: "dialog-ok-apply"
-            property string drawn: ""
-            onPressed: drawn = sheet.offer()
-            onCanceled: drawn = ""
-            onClicked: {
-                const pressed = drawn;
-                drawn = "";
-                sheet.submit("allow", pressed);
-            }
-        }
-        GuardedButton {
-            id: denyButton
-            Layout.fillWidth: true
-            text: "Deny"
-            enabled: sheet.armed
-            icon.name: "edit-delete-remove"
-            property string drawn: ""
-            onPressed: drawn = sheet.offer()
-            onCanceled: drawn = ""
-            onClicked: {
-                const pressed = drawn;
-                drawn = "";
-                sheet.submit("deny", pressed);
-            }
-        }
-        DecideLaterButton {
-            id: laterButton
-            Layout.fillWidth: true
-            flat: false
-            visible: sheet.decideLater
-            enabled: sheet.armed
-            onClicked: sheet.putOff()
         }
     }
 

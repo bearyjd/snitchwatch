@@ -105,7 +105,7 @@ Controls.ApplicationWindow {
             // Key presses run events, so a tick can arrive inside a step.
             if (probe.stepping) return;
             if (!probe.active) probe.requestActivate();
-            if (!probe.active || (probe.step > 0 && !sheet.armed)) {
+            if (!probe.active || (probe.step > 0 && !(sheet.armed && sheet.settled))) {
                 if (++probe.stalls < 600) return;
                 probe.failures.push("never ready for step " + probe.step);
             }

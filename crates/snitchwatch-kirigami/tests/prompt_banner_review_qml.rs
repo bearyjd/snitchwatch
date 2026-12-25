@@ -211,7 +211,7 @@ Controls.ApplicationWindow {
         probe.add(() => {
             probe.check(sheet.rowId === "1:1", "the sheet followed the banner to " + sheet.rowId);
             tc.mouseClick(probe.allow());
-        }, () => sheet.decision.armed && probe.ticks > 5);
+        }, () => sheet.decision.armed && sheet.decision.settled && probe.ticks > 5);
         probe.add(() => probe.check(probe.sent.join() === "1:1 allow", "sent " + probe.sent.join()),
                   () => !sheet.visible);
 

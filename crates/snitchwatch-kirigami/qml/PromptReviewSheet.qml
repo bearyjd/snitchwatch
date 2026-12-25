@@ -130,9 +130,12 @@ SizedOverlaySheet {
         request.forceActiveFocus(Qt.OtherFocusReason);
         review.handingBack = false;
     }
-    // Once the layout has moved what it will.
+    // Once the layout has moved what it will. The request alone keeps the
+    // keyboard off screen: scrolling back to it because something further down
+    // grew would move the answers being read.
     function settle() {
-        review.reveal();
+        if (review.focused() !== decisionSheet.request)
+            review.reveal();
         review.handBack();
     }
     Connections {
