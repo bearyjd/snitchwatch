@@ -371,7 +371,14 @@ ColumnLayout {
             text: "Allow"
             enabled: sheet.armed
             icon.name: "dialog-ok-apply"
-            onClicked: sheet.submit("allow")
+            property string drawn: ""
+            onPressed: drawn = sheet.offer()
+            onCanceled: drawn = ""
+            onClicked: {
+                const pressed = drawn;
+                drawn = "";
+                sheet.submit("allow", pressed);
+            }
         }
         GuardedButton {
             id: denyButton
@@ -379,7 +386,14 @@ ColumnLayout {
             text: "Deny"
             enabled: sheet.armed
             icon.name: "edit-delete-remove"
-            onClicked: sheet.submit("deny")
+            property string drawn: ""
+            onPressed: drawn = sheet.offer()
+            onCanceled: drawn = ""
+            onClicked: {
+                const pressed = drawn;
+                drawn = "";
+                sheet.submit("deny", pressed);
+            }
         }
         DecideLaterButton {
             id: laterButton
@@ -407,19 +421,31 @@ ColumnLayout {
         sheet.decided();
     }
 
-    function submit(action) {
+    // Issues #44 and #72: never ask to remember an answer the bridge can't
+    // bind to this program, whatever the selector holds. `remembers` reads the
+    // scope sent with it.
+    // (A box has no value until it is built.)
+    readonly property string sendDuration: (sheet.remembers && durationBox.currentValue) || "this_time"
+    // What an answer would send, and the request it names. An Allow or Deny
+    // button takes it at the press.
+    function offer() {
+        return JSON.stringify([sheet.rowId, sheet.sendDuration, scopeBox.currentValue,
+                               sheet.process, sheet.host]);
+    }
+
+    // `pressed` is the offer() at the press; "" or none for a click without one.
+    function submit(action, pressed) {
         if (sheet.stillWaiting !== null && !sheet.stillWaiting())
             return;
+        // After stillWaiting, which reads the row again.
+        if (pressed && pressed !== sheet.offer())
+            return;
         const id = sheet.rowId;
-        // Issues #44 and #72: never ask to remember an answer the bridge can't
-        // bind to this program, whatever the selector holds. `remembers`
-        // reads the scope sent below.
-        const duration = sheet.remembers ? durationBox.currentValue : "this_time";
         if (sheet.bridgeFeed !== null) {
             // `bindableProcessPath`, not `remembers`: Rust gates on this flag
             // again, and must not depend on this sheet's own gate.
             const queued = sheet.bridgeFeed.submitVerdict(id, action,
-                                                          scopeBox.currentValue, duration,
+                                                          scopeBox.currentValue, sheet.sendDuration,
                                                           sheet.bindableProcessPath);
             if (queued === false) {
                 sheet.explained("The connection to the background service was lost, so this answer wasn't sent.");

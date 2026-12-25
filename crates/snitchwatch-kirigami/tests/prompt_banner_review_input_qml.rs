@@ -591,6 +591,56 @@ Controls.ApplicationWindow {
         });
     }
 
+    // What a press would send, or the request it names, changes before its
+    // release: nothing is sent, and a fresh press sends.
+    function midPress() {
+        const host = () => probe.row("1:m", null, "/usr/bin/agent", "elsewhere.com");
+        const changes = [
+            ["the duration", () => Durations.defaultToken = "this_time", () => Durations.defaultToken = "forever"],
+            ["the scope", () => sheet.decision.scopeSelector.currentIndex = 2,
+             () => sheet.decision.scopeSelector.currentIndex = 0],
+            ["the program", () => probe.update([probe.row("1:m", null, "/usr/bin/other")]),
+             () => probe.update([probe.row("1:m", null)])],
+            ["the host", () => probe.update([host()]), () => probe.update([probe.row("1:m", null)])]
+        ];
+        probe.add(() => {
+            statusStub.held = false;
+            probe.insert("1:m", null);
+            sheet.show("1:m");
+        });
+        for (const [what, change, back] of changes) {
+            for (const [text, how] of [["Allow", "Space"], ["Deny", "mouse"]]) {
+                probe.add(() => {
+                    const answer = probe.button(sheet.decision, text);
+                    probe.sent = [];
+                    if (how === "Space") {
+                        answer.forceActiveFocus(Qt.TabFocusReason);
+                        tc.keyPress(Qt.Key_Space);
+                        change();
+                        tc.keyRelease(Qt.Key_Space);
+                    } else {
+                        tc.mousePress(answer);
+                        change();
+                        tc.mouseRelease(answer);
+                    }
+                    probe.check(probe.sent.length === 0, what + " changed under " + how + " on " + text
+                                + ": sent " + probe.sent.join());
+                    if (probe.sent.length === 0)
+                        back();
+                }, probe.armed);
+            }
+        }
+        // Positive control: an undisturbed press of each kind sends.
+        probe.add(() => {
+            probe.sent = [];
+            const answer = probe.button(sheet.decision, "Allow");
+            answer.forceActiveFocus(Qt.TabFocusReason);
+            tc.keyClick(Qt.Key_Space);
+            probe.check(probe.sent.join() === "1:m allow", "a fresh press sent '" + probe.sent.join() + "'");
+        }, probe.armed);
+        probe.add(() => {}, () => !sheet.visible);
+    }
+
     // A row can go with nothing but the pending count to say so.
     function alone() {
         const message = action => loneModel.applyServerMessageJson(JSON.stringify(action));
@@ -685,6 +735,7 @@ Controls.ApplicationWindow {
         probe.cover();
         probe.arming();
         probe.buffered();
+        probe.midPress();
         probe.latch();
         probe.swapped(false, "1:s1", "1:s2");
         probe.swapped(true, "1:s3", "1:s4");
