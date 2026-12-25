@@ -572,6 +572,18 @@ Controls.ApplicationWindow {
         probe.add(() => probe.check(probe.shown().indexOf("no longer waiting") >= 0,
                                     "seen, then decided: not said to be gone"), () => probe.ticks > 3);
         probe.closeSheet();
+        // Decided before it was applied: there, so never "Loading".
+        probe.add(() => {
+            connModel.bufferServerMessageJsonForTests(JSON.stringify(
+                { action: "insertConnectionRows", rows: [probe.row("1:dec", "allow")] }));
+            sheet.show("1:dec");
+        });
+        probe.add(() => connModel.setFilterQuery("verdict:allow"), () => sheet.opened);
+        probe.add(() => probe.check(probe.shown().indexOf("Loading") < 0
+                                    && probe.shown().indexOf("no longer waiting") >= 0,
+                                    "decided before it arrived:\n" + probe.shown()), () => probe.ticks > 3);
+        probe.closeSheet();
+        probe.add(() => connModel.setFilterQuery("verdict:deny"));
         // One that never arrives is said to be gone in the end.
         probe.add(() => sheet.show("1:never"));
         probe.add(() => probe.check(probe.shown().indexOf("no longer waiting") >= 0

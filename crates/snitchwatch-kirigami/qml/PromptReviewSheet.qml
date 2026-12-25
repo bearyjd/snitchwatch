@@ -57,7 +57,8 @@ SizedOverlaySheet {
         review.details = details;
         review.pending = !(review.bridgeFeed && review.bridgeFeed.ok === false)
             && review.model.isPendingRow(review.rowId);
-        if (review.pending)
+        // There, decided or not: nothing left to wait for.
+        if (details.dstIp !== undefined)
             arrival.stop();
     }
     // So the next opening waits again before it takes a press, and so does the
