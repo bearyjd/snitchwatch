@@ -199,7 +199,7 @@ Window {
         case 11: return probe.stable("h1", probe.headerAt(1)) ? "" : "second group header";
         case 16: return probe.list.count === 3 && probe.stable("f2", probe.rowAt(2)) ? "" : "three flat rows";
         case 18: return probe.menuOpen() ? "" : "menu open";
-        case 20: return !page.decisionSheet || page.decisionSheet.armed ? "" : "the decision sheet to take answers";
+        case 20: return !page.decisionSheet || (page.decisionSheet.armed && page.decisionSheet.settled) ? "" : "the decision sheet to take answers";
         case 23: return probe.settled() && probe.list.count === 2 ? "" : "row removed";
         case 25: return probe.list.count === 2 && probe.stable("c1", probe.rowAt(1)) ? "" : "collapsed snapshot";
         default: return probe.settled() ? "" : "popup transition";

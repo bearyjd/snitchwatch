@@ -88,7 +88,8 @@ Controls.ApplicationWindow {
         }
         return null;
     }
-    function button(text) { return probe.find(sheet, it => it.text === text && it.clicked !== undefined); }
+    // Allow also names what it would send.
+    function button(text) { return probe.find(sheet, it => String(it.text).startsWith(text) && it.clicked !== undefined); }
     function box(name) { return probe.find(make, it => it.objectName === name); }
     function menus() {
         return [sheet.scopeSelector, sheet.durationSelector, probe.box("makeRuleScope"), probe.box("makeRuleDuration")];
@@ -104,7 +105,7 @@ Controls.ApplicationWindow {
             // Key presses run events, so a tick can arrive inside a step.
             if (probe.stepping) return;
             if (!probe.active) probe.requestActivate();
-            if (!probe.active || (probe.step > 0 && !sheet.armed)) {
+            if (!probe.active || (probe.step > 0 && !(sheet.armed && sheet.settled))) {
                 if (++probe.stalls < 600) return;
                 probe.failures.push("never ready for step " + probe.step);
             }

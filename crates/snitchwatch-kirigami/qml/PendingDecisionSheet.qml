@@ -22,6 +22,7 @@
 // a fabricated "0 B" / flat line. Restore it only once a real byte source
 // exists.
 import QtQuick
+import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import com.snitchwatch.shell
@@ -65,6 +66,27 @@ ColumnLayout {
         // The binding again, which a choice by hand replaced.
         durationBox.currentIndex = Qt.binding(() => sheet.defaultDurationIndex);
         sheet.rearm();
+    }
+    // Where answers have just moved, a press does nothing for `armDelayMs`, so
+    // a click aimed at one never lands on another. They stay enabled: disabling
+    // the focused one would take the keyboard away.
+    property bool settled: true
+    readonly property string answersAt: [allowButton, denyButton, laterButton].map(sheet.placeOf).join()
+    onAnswersAtChanged: {
+        sheet.settled = false;
+        settleTimer.restart();
+    }
+    function placeOf(button) {
+        let x = 0, y = 0;
+        for (let it = button; it; it = it.parent) {
+            // Scrolling is the reader's own doing: a Flickable's content
+            // sits at minus its scroll position.
+            if (it.parent && it.parent.flickableDirection !== undefined && it.parent.contentItem === it)
+                continue;
+            x += it.x;
+            y += it.y;
+        }
+        return [x, y, button.width, button.height].map(Math.round);
     }
     // Disarmed for `armDelayMs` again.
     function rearm() {
@@ -120,12 +142,27 @@ ColumnLayout {
     // isolated component tests, in which case the verdict is a no-op sink.
     property var bridgeFeed: null
 
+    // Allow names what it would send: a choice made further up the sheet can
+    // be out of sight.
+    readonly property var scopeWords: ({ this_host: "this host", any_host_on_domain: "this domain",
+                                         any_host: "any host" })
+    // Where the bridge can't widen the host (`rowDetailsJson`), "this domain"
+    // writes a rule for this host alone.
+    property bool exactHostOnly: false
+    readonly property string allowText: sheet.sendDuration === "this_time" ? "Allow"
+        : "Allow (" + Durations.labelFor(sheet.sendDuration) + ", "
+          + sheet.scopeWords[sheet.exactHostOnly && scopeBox.currentValue === "any_host_on_domain"
+                             ? "this_host" : scopeBox.currentValue] + ")"
+
     // Emitted after a verdict is submitted so the container can close/advance.
     signal decided()
     // An answer for this row went to the bridge.
     signal sent(string rowId)
     // Why an answer wasn't sent, for the container to show (fixed text).
     signal explained(string text)
+
+    // Exposed for the headless probe (tests/decision_answers_stay_put_qml.rs).
+    property alias insightLookup: insight
 
     // Reverse-DNS + RDAP lookup surface (Parity 2). Qt-free fetch/cache logic
     // lives in `insight::client`; this QObject only dispatches it async and
@@ -269,6 +306,12 @@ ColumnLayout {
     }
 
     Timer {
+        id: settleTimer
+        interval: sheet.armDelayMs
+        onTriggered: sheet.settled = true
+    }
+
+    Timer {
         interval: 1000
         repeat: true
         triggeredOnStart: true
@@ -299,9 +342,86 @@ ColumnLayout {
         text: "This background service can't put a prompt off. If nobody answers, the firewall applies its default action."
     }
 
+    // Narrow, they stack, and Allow's words wrap rather than being cut.
+    FitGrid {
+        Layout.fillWidth: true
+        available: sheet.width
+
+        GuardedButton {
+            id: allowButton
+            Layout.fillWidth: true
+            text: sheet.allowText
+            // The style's own label would cut the words off.
+            contentItem: Item {
+                implicitWidth: allowLine.implicitWidth
+                implicitHeight: allowLine.implicitHeight
+                RowLayout {
+                    id: allowLine
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width)
+                    spacing: allowButton.spacing
+                    Kirigami.Icon {
+                        source: allowButton.icon.name
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: Kirigami.Units.iconSizes.small
+                    }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: allowButton.palette.buttonText
+                        text: allowButton.text
+                    }
+                }
+            }
+            enabled: sheet.armed
+            icon.name: "dialog-ok-apply"
+            property string drawn: ""
+            onPressed: drawn = sheet.settled ? sheet.offer() : "moved"
+            onCanceled: drawn = ""
+            onClicked: {
+                const pressed = drawn;
+                drawn = "";
+                sheet.submit("allow", pressed);
+            }
+        }
+        GuardedButton {
+            id: denyButton
+            Layout.fillWidth: true
+            text: "Deny"
+            enabled: sheet.armed
+            icon.name: "edit-delete-remove"
+            property string drawn: ""
+            onPressed: drawn = sheet.settled ? sheet.offer() : "moved"
+            onCanceled: drawn = ""
+            onClicked: {
+                const pressed = drawn;
+                drawn = "";
+                sheet.submit("deny", pressed);
+            }
+        }
+        DecideLaterButton {
+            id: laterButton
+            Layout.fillWidth: true
+            flat: false
+            visible: sheet.decideLater
+            enabled: sheet.armed
+            property bool early: false
+            onPressed: early = !sheet.settled
+            onCanceled: early = false
+            onClicked: {
+                const moved = early;
+                early = false;
+                if (!moved)
+                    sheet.putOff();
+            }
+        }
+    }
+
     // Insight panel (Parity 2) — best-effort research on the remote host.
-    // Never gates the verdict buttons below: a hung/offline lookup shows
-    // "Looking up..."/"unavailable (offline?)" forever, nothing more.
+    // Never gates the verdict buttons: a hung/offline lookup shows
+    // "Looking up..."/"unavailable (offline?)" forever, nothing more. Below
+    // them: it arrives late, at a length the address's owner chooses.
     Kirigami.FormLayout {
         Layout.fillWidth: true
         visible: sheet.remoteIp.length > 0
@@ -361,36 +481,6 @@ ColumnLayout {
         }
     }
 
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Kirigami.Units.smallSpacing
-
-        GuardedButton {
-            id: allowButton
-            Layout.fillWidth: true
-            text: "Allow"
-            enabled: sheet.armed
-            icon.name: "dialog-ok-apply"
-            onClicked: sheet.submit("allow")
-        }
-        GuardedButton {
-            id: denyButton
-            Layout.fillWidth: true
-            text: "Deny"
-            enabled: sheet.armed
-            icon.name: "edit-delete-remove"
-            onClicked: sheet.submit("deny")
-        }
-        DecideLaterButton {
-            id: laterButton
-            Layout.fillWidth: true
-            flat: false
-            visible: sheet.decideLater
-            enabled: sheet.armed
-            onClicked: sheet.putOff()
-        }
-    }
-
     function putOff() {
         if (sheet.stillWaiting !== null && !sheet.stillWaiting())
             return;
@@ -407,19 +497,31 @@ ColumnLayout {
         sheet.decided();
     }
 
-    function submit(action) {
+    // Issues #44 and #72: never ask to remember an answer the bridge can't
+    // bind to this program, whatever the selector holds. `remembers` reads the
+    // scope sent with it.
+    // (A box has no value until it is built.)
+    readonly property string sendDuration: (sheet.remembers && durationBox.currentValue) || "this_time"
+    // What an answer would send, and the request it names. An Allow or Deny
+    // button takes it at the press.
+    function offer() {
+        return JSON.stringify([sheet.rowId, sheet.sendDuration, scopeBox.currentValue,
+                               sheet.process, sheet.host]);
+    }
+
+    // `pressed` is the offer() at the press; "" or none for a click without one.
+    function submit(action, pressed) {
         if (sheet.stillWaiting !== null && !sheet.stillWaiting())
             return;
+        // After stillWaiting, which reads the row again.
+        if (pressed && pressed !== sheet.offer())
+            return;
         const id = sheet.rowId;
-        // Issues #44 and #72: never ask to remember an answer the bridge can't
-        // bind to this program, whatever the selector holds. `remembers`
-        // reads the scope sent below.
-        const duration = sheet.remembers ? durationBox.currentValue : "this_time";
         if (sheet.bridgeFeed !== null) {
             // `bindableProcessPath`, not `remembers`: Rust gates on this flag
             // again, and must not depend on this sheet's own gate.
             const queued = sheet.bridgeFeed.submitVerdict(id, action,
-                                                          scopeBox.currentValue, duration,
+                                                          scopeBox.currentValue, sheet.sendDuration,
                                                           sheet.bindableProcessPath);
             if (queued === false) {
                 sheet.explained("The connection to the background service was lost, so this answer wasn't sent.");

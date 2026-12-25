@@ -87,7 +87,7 @@ Controls.ApplicationWindow {
 
     readonly property string hidden: "/opt/" + "d".repeat(300) + "/hostile\u202eagent"
     readonly property string hiddenShown: "/opt/" + "d".repeat(300) + "/hostile\\u{202e}agent"
-    readonly property string host: "x".repeat(60) + "." + "y".repeat(60) + ".paypal-evil.example"
+    readonly property string host: "x".repeat(60) + "." + "y".repeat(60) + ".paypal-evil.com"
     readonly property string goneWords: "no longer waiting"
 
     QtObject {
@@ -138,7 +138,7 @@ Controls.ApplicationWindow {
     }
     function review() { return probe.find(banner, it => it.clicked !== undefined && it.text === "Review"); }
     function allow() {
-        return probe.find(sheet.decision, it => it.clicked !== undefined && it.text === "Allow");
+        return probe.find(sheet.decision, it => it.clicked !== undefined && String(it.text).startsWith("Allow"));
     }
     // Every text the open sheet shows.
     function shown() {
@@ -211,7 +211,7 @@ Controls.ApplicationWindow {
         probe.add(() => {
             probe.check(sheet.rowId === "1:1", "the sheet followed the banner to " + sheet.rowId);
             tc.mouseClick(probe.allow());
-        }, () => sheet.decision.armed && probe.ticks > 5);
+        }, () => sheet.decision.armed && sheet.decision.settled && probe.ticks > 5);
         probe.add(() => probe.check(probe.sent.join() === "1:1 allow", "sent " + probe.sent.join()),
                   () => !sheet.visible);
 
@@ -271,6 +271,8 @@ Controls.ApplicationWindow {
         // Gone before it opens.
         probe.add(() => { feedStub.ok = true; statusStub.rowId = "1:99"; });
         probe.add(() => tc.mouseClick(probe.review()), () => probe.ticks > 3);
+        // Said once it has had time to arrive.
+        probe.add(() => {}, () => probe.ticks > 60);
         probe.gone("never there");
         probe.add(() => probe.check(probe.shown().indexOf("wants to connect") < 0,
                                     "a request with no names"));

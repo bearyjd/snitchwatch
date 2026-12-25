@@ -1,6 +1,10 @@
 //! `ConnectionsModel`'s row queries and rule invokables.
 
 use super::*;
+use snitchwatch_bridge::cache::connections::Verdict;
+use snitchwatch_bridge::translator::verdict::scope_degradation;
+use snitchwatch_bridge::ws_messages::VerdictScope;
+use snitchwatch_proto::protocol::Connection;
 
 impl qobject::ConnectionsModel {
     /// Parity 2: destination IP (plus byte counters, currently always 0 from
@@ -36,6 +40,10 @@ impl qobject::ConnectionsModel {
             bytes_received: u64,
             #[serde(rename = "bindableProcessPath")]
             bindable_process_path: bool,
+            /// "Any host on this domain" can't widen this host: the bridge
+            /// writes a rule for it alone.
+            #[serde(rename = "exactHostOnly")]
+            exact_host_only: bool,
             #[serde(rename = "alsoListedByDefault")]
             also_listed_by_default: bool,
             /// Program and `host:port` for the prompt banner, with hidden
@@ -73,6 +81,17 @@ impl qobject::ConnectionsModel {
             host => host,
         };
         let destination = format!("{shown_host}:{}", row.dst_port);
+        // The bridge's own answer. It reports a narrowed scope for a Deny
+        // only, and builds Allow's the same way.
+        let exact_host_only = scope_degradation(
+            VerdictScope::AnyHostOnDomain,
+            Verdict::Deny,
+            &Connection {
+                dst_host: row.dst_host.clone(),
+                ..Default::default()
+            },
+        )
+        .is_some();
         let program = row.process_path.as_deref().filter(|p| !p.is_empty());
         let shown_program = shown(program.unwrap_or(&row.process));
 
@@ -89,6 +108,7 @@ impl qobject::ConnectionsModel {
             bindable_process_path: is_bindable_process_path(
                 row.process_path.as_deref().unwrap_or_default(),
             ),
+            exact_host_only,
             also_listed_by_default: crate::connections::outcome::may_be_listed_again(row),
             shown_program_atoms: atoms(&shown_program),
             shown_program_keep: program_keep(&shown_program, program.is_some()),

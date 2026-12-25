@@ -33,7 +33,10 @@ const FILES: &[(&str, &str, usize, &[&str])] = &[
         "PendingDecisionSheet.qml",
         include_str!("../qml/PendingDecisionSheet.qml"),
         14,
-        &[],
+        &[
+            // Allow's own label, a button's content item (wraps; class D).
+            "text: allowButton.text",
+        ],
     ),
     (
         "MakeRuleSheet.qml",

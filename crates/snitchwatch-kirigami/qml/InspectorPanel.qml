@@ -194,6 +194,7 @@ ColumnLayout {
             host: page.inspectHost
             remoteIp: page.inspectIp
             bindableProcessPath: page.inspectBindableProcessPath
+            exactHostOnly: page.inspectDetails.exactHostOnly === true
             appBoundRules: page.inspectAppBoundRules
             deadlineMs: page.inspectDeadlineMs
             decideLater: page.inspectDecideLater

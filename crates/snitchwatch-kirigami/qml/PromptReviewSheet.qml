@@ -25,12 +25,18 @@ SizedOverlaySheet {
     property string rowId: ""
     property var details: ({})
     property bool pending: false
+    // Not seen waiting yet, and still in time to arrive: grouped, the model
+    // holds a new row back for 150 ms.
+    readonly property bool arriving: !review.pending && arrival.running
+        && !(review.bridgeFeed && review.bridgeFeed.ok === false)
+    property Timer arrival: Timer { interval: 1000 }
     // Exposed for the headless probe (tests/prompt_banner_review_qml.rs).
     property alias decision: decisionSheet
     signal explained(string text)
 
     function show(id) {
         review.rowId = id;
+        arrival.restart();
         review.refresh();
         opening.restart();
         review.open();
@@ -51,6 +57,9 @@ SizedOverlaySheet {
         review.details = details;
         review.pending = !(review.bridgeFeed && review.bridgeFeed.ok === false)
             && review.model.isPendingRow(review.rowId);
+        // There, decided or not: nothing left to wait for.
+        if (details.dstIp !== undefined)
+            arrival.stop();
     }
     // So the next opening waits again before it takes a press, and so does the
     // banner under it.
@@ -122,9 +131,12 @@ SizedOverlaySheet {
         request.forceActiveFocus(Qt.OtherFocusReason);
         review.handingBack = false;
     }
-    // Once the layout has moved what it will.
+    // Once the layout has moved what it will. The request alone keeps the
+    // keyboard off screen: scrolling back to it because something further down
+    // grew would move the answers being read.
     function settle() {
-        review.reveal();
+        if (review.focused() !== decisionSheet.request)
+            review.reveal();
         review.handBack();
     }
     Connections {
@@ -184,7 +196,14 @@ SizedOverlaySheet {
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
-            visible: !review.pending
+            visible: review.arriving
+            type: Kirigami.MessageType.Information
+            text: "Loading the waiting connection…"
+        }
+
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: !review.pending && !review.arriving
             type: Kirigami.MessageType.Warning
             text: "This connection is no longer waiting for a decision. It may have "
                 + "timed out (opensnitchd then applies its default action), been decided "
@@ -209,21 +228,25 @@ SizedOverlaySheet {
             leftToRight: true
             stillWaiting: review.stillWaiting
             onSent: rowId => {
-                if (review.answers !== null) {
+                if (review.answers !== null)
                     review.answers.latch(rowId, true);
-                    review.answers.coverWindow();
-                }
             }
             rowId: review.rowId
             process: review.details.shownProgram || ""
             host: review.details.shownDestination || ""
             remoteIp: review.details.dstIp || ""
             bindableProcessPath: review.details.bindableProcessPath === true
+            exactHostOnly: review.details.exactHostOnly === true
             appBoundRules: review.rowId !== "" && verdicts.rowAppBoundRules(review.rowId)
             decideLater: review.rowId !== "" && verdicts.rowDecideLater(review.rowId)
             deadlineMs: review.details.answerDeadlineMs || -1
             bridgeFeed: review.bridgeFeed
-            onDecided: review.close()
+            // Sent or not, the sheet goes: cover where its answers were.
+            onDecided: {
+                if (review.answers !== null)
+                    review.answers.coverWindow();
+                review.close();
+            }
             onExplained: text => review.explained(text)
         }
 

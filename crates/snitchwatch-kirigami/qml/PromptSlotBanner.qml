@@ -799,7 +799,16 @@ ColumnLayout {
                 }
                 Keys.onPressed: event => banner.keyDown(event)
                 Keys.onReleased: event => banner.keyUp(event)
-                onClicked: banner.reviewRequested(banner.rowId)
+                // The holder at the press: released under another, nothing.
+                property string began: ""
+                onPressed: began = banner.rowId
+                onCanceled: began = ""
+                onClicked: {
+                    const same = began === "" || began === banner.rowId;
+                    began = "";
+                    if (same)
+                        banner.reviewRequested(banner.rowId);
+                }
             }
         }
 

@@ -261,6 +261,29 @@ Controls.ApplicationWindow {
             statusStub.held = true;
         } });
     }
+    // Review opens nothing for a holder that replaced the one pressed on.
+    function reviewReplaced(kind) {
+        const button = () => probe.button("Review");
+        const press = () => { if (kind === "Space") probe.press(Qt.Key_Space); else tc.mousePress(button()); };
+        const release = () => { if (kind === "Space") tc.keyRelease(Qt.Key_Space); else tc.mouseRelease(button()); };
+        probe.steps.push({ name: "Review", run: () => {
+            probe.reviews = 0;
+            button().forceActiveFocus();
+            press();
+            probe.nextHolder();
+        } });
+        probe.steps.push({ name: "Review", run: () => {
+            release();
+            probe.check(probe.reviews === 0, kind + " held on Review opened the next holder");
+            // A fresh press opens it, as does a click with no press.
+            button().forceActiveFocus();
+            press();
+            release();
+            probe.check(probe.reviews === 1, kind + ": a fresh press on Review opened " + probe.reviews);
+            button().clicked();
+            probe.check(probe.reviews === 2, kind + ": a click with no press opened nothing");
+        } });
+    }
     // The same by mouse and by touch.
     function pointer(name, kind) {
         const button = () => probe.button(name);
@@ -306,6 +329,8 @@ Controls.ApplicationWindow {
     Component.onCompleted: {
         probe.nextHolder();
         probe.withdrawn();
+        probe.reviewReplaced("Space");
+        probe.reviewReplaced("mouse");
         for (const name of ["Allow (Forever)", "Deny", "Decide later"]) {
             for (const released of [false, true]) {
                 probe.held(name, Qt.Key_Space, "Space", released);

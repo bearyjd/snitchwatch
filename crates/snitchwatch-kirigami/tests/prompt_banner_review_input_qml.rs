@@ -89,7 +89,7 @@ Controls.ApplicationWindow {
     property double answered: 0
 
     readonly property string longPath: "/opt/x/" + "segment/".repeat(250) + "agent"
-    readonly property string longHost: "x".repeat(60) + "." + "y".repeat(60) + ".paypal-evil.example"
+    readonly property string longHost: "x".repeat(60) + "." + "y".repeat(60) + ".paypal-evil.com"
 
     QtObject {
         id: feedStub
@@ -185,7 +185,9 @@ Controls.ApplicationWindow {
         connModel.applyServerMessageJson(JSON.stringify({ action: "updateConnectionRows", rows: rows }));
     }
     function add(run, ready) { probe.steps.push({ run: run, ready: ready }); }
-    function armed() { return sheet.opened && sheet.decision.armed && probe.ticks > 3; }
+    function armed() {
+        return sheet.opened && sheet.decision.armed && sheet.decision.settled && probe.ticks > 3;
+    }
     function closeSheet() {
         probe.add(() => sheet.close());
         probe.add(() => {}, () => !sheet.visible);
@@ -346,6 +348,31 @@ Controls.ApplicationWindow {
             probe.check(!banner.armed, "the banner stays armed under the closed sheet");
             statusStub.held = false;
         }, () => !sheet.visible);
+        // A send that fails closes it too: no second click reaches the page.
+        for (const [id, text] of [["1:c3", "Allow"], ["1:c4", "Decide later"]]) {
+            probe.add(() => {
+                feedStub.accept = false;
+                probe.insert(id, null);
+                sheet.show(id);
+            }, () => probe.ticks > 40);
+            probe.add(() => {
+                const answer = probe.button(sheet.decision, text);
+                probe.at = answer.mapToItem(null, answer.width / 2, answer.height / 2);
+                probe.sent = [];
+                probe.answered = Date.now();
+                tc.mouseClick(probe.contentItem, probe.at.x, probe.at.y);
+                probe.check(probe.sent.length === 1, "failed " + text + ": sent " + probe.sent.join());
+            }, probe.armed);
+            probe.add(() => {
+                feedStub.accept = true;
+                probe.check(Date.now() - probe.answered < Qt.styleHints.mouseDoubleClickInterval,
+                            "failed " + text + ": too late to say anything");
+                probe.page = 0;
+                tc.mouseClick(probe.contentItem, probe.at.x, probe.at.y);
+                probe.check(probe.page === 0, "failed " + text + ": a second click reached the page");
+            }, () => !sheet.visible);
+        }
+        probe.add(() => {}, () => probe.ticks > 40);
     }
 
     // The sheet's answers wait again whenever they appear.
@@ -518,6 +545,116 @@ Controls.ApplicationWindow {
         probe.add(() => sheet.model = connModel);
     }
 
+    // Grouped, a waiting row can sit in the model's 150 ms buffer when its
+    // sheet opens: not said to be gone until it has had time to arrive.
+    function buffered() {
+        probe.add(() => {
+            statusStub.held = false;
+            connModel.setGroupedMode(true);
+            connModel.setFilterQuery("verdict:deny");
+            connModel.bufferServerMessageJsonForTests(JSON.stringify(
+                { action: "insertConnectionRows", rows: [probe.row("1:buf", null)] }));
+            sheet.show("1:buf");
+        });
+        probe.add(() => {
+            probe.check(probe.shown().indexOf("no longer waiting") < 0, "buffered, said to be gone");
+            probe.check(probe.shown().indexOf("Loading") >= 0, "buffered, nothing says it is coming");
+            // A filter change applies what is buffered.
+            connModel.setFilterQuery("verdict:allow");
+        }, () => sheet.opened);
+        probe.add(() => {
+            probe.check(sheet.decision.visible && probe.shown().indexOf("Loading") < 0,
+                        "the row arrived:\n" + probe.shown());
+            // Seen waiting, then gone: said at once.
+            probe.update([probe.row("1:buf", "allow")]);
+            connModel.setFilterQuery("verdict:deny");
+        }, () => probe.ticks > 3);
+        probe.add(() => probe.check(probe.shown().indexOf("no longer waiting") >= 0,
+                                    "seen, then decided: not said to be gone"), () => probe.ticks > 3);
+        probe.closeSheet();
+        // Decided before it was applied: there, so never "Loading".
+        probe.add(() => {
+            connModel.bufferServerMessageJsonForTests(JSON.stringify(
+                { action: "insertConnectionRows", rows: [probe.row("1:dec", "allow")] }));
+            sheet.show("1:dec");
+        });
+        probe.add(() => connModel.setFilterQuery("verdict:allow"), () => sheet.opened);
+        probe.add(() => probe.check(probe.shown().indexOf("Loading") < 0
+                                    && probe.shown().indexOf("no longer waiting") >= 0,
+                                    "decided before it arrived:\n" + probe.shown()), () => probe.ticks > 3);
+        probe.closeSheet();
+        probe.add(() => connModel.setFilterQuery("verdict:deny"));
+        // One that never arrives is said to be gone in the end.
+        probe.add(() => sheet.show("1:never"));
+        probe.add(() => probe.check(probe.shown().indexOf("no longer waiting") >= 0
+                                    && probe.shown().indexOf("Loading") < 0,
+                                    "a request that never came:\n" + probe.shown()), () => probe.ticks > 100);
+        probe.closeSheet();
+        // And at once when the service is lost.
+        probe.add(() => {
+            sheet.show("1:never2");
+            feedStub.ok = false;
+        });
+        probe.add(() => probe.check(probe.shown().indexOf("no longer waiting") >= 0,
+                                    "service lost: still loading"), () => probe.ticks > 3);
+        probe.closeSheet();
+        probe.add(() => {
+            feedStub.ok = true;
+            connModel.setGroupedMode(false);
+            connModel.setFilterQuery("");
+        });
+    }
+
+    // What a press would send, or the request it names, changes before its
+    // release: nothing is sent, and a fresh press sends.
+    function midPress() {
+        const host = () => probe.row("1:m", null, "/usr/bin/agent", "elsewhere.com");
+        const changes = [
+            ["the duration", () => Durations.defaultToken = "this_time", () => Durations.defaultToken = "forever"],
+            ["the scope", () => sheet.decision.scopeSelector.currentIndex = 2,
+             () => sheet.decision.scopeSelector.currentIndex = 0],
+            ["the program", () => probe.update([probe.row("1:m", null, "/usr/bin/other")]),
+             () => probe.update([probe.row("1:m", null)])],
+            ["the host", () => probe.update([host()]), () => probe.update([probe.row("1:m", null)])]
+        ];
+        probe.add(() => {
+            statusStub.held = false;
+            probe.insert("1:m", null);
+            sheet.show("1:m");
+        });
+        for (const [what, change, back] of changes) {
+            for (const [text, how] of [["Allow", "Space"], ["Deny", "mouse"]]) {
+                probe.add(() => {
+                    const answer = probe.button(sheet.decision, text);
+                    probe.sent = [];
+                    if (how === "Space") {
+                        answer.forceActiveFocus(Qt.TabFocusReason);
+                        tc.keyPress(Qt.Key_Space);
+                        change();
+                        tc.keyRelease(Qt.Key_Space);
+                    } else {
+                        tc.mousePress(answer);
+                        change();
+                        tc.mouseRelease(answer);
+                    }
+                    probe.check(probe.sent.length === 0, what + " changed under " + how + " on " + text
+                                + ": sent " + probe.sent.join());
+                    if (probe.sent.length === 0)
+                        back();
+                }, probe.armed);
+            }
+        }
+        // Positive control: an undisturbed press of each kind sends.
+        probe.add(() => {
+            probe.sent = [];
+            const answer = probe.button(sheet.decision, "Allow");
+            answer.forceActiveFocus(Qt.TabFocusReason);
+            tc.keyClick(Qt.Key_Space);
+            probe.check(probe.sent.join() === "1:m allow", "a fresh press sent '" + probe.sent.join() + "'");
+        }, probe.armed);
+        probe.add(() => {}, () => !sheet.visible);
+    }
+
     // A row can go with nothing but the pending count to say so.
     function alone() {
         const message = action => loneModel.applyServerMessageJson(JSON.stringify(action));
@@ -605,12 +742,79 @@ Controls.ApplicationWindow {
                   () => probe.ticks > 5);
     }
 
+    // Allow says what it would send, whole, in a narrow window with a large
+    // font, where the Scope and Duration boxes can be out of sight.
+    function allowSays() {
+        const cases = [[0, 3, "Allow (Forever, this host)"], [1, 2, "Allow (Until firewall restarts, this domain)"],
+                       [2, 1, "Allow (5 minutes, any host)"], [2, 0, "Allow"]];
+        probe.add(() => {
+            statusStub.held = false;
+            probe.width = 400;
+            probe.height = 500;
+            probe.font.pointSize = 24;
+            // A host "this domain" can widen.
+            probe.insert("1:s", null, "/usr/bin/agent", "www.example.com");
+            sheet.show("1:s");
+        });
+        for (const [scope, duration, says] of cases) {
+            probe.add(() => {
+                sheet.decision.scopeSelector.currentIndex = scope;
+                sheet.decision.durationSelector.currentIndex = duration;
+            }, probe.armed);
+            probe.add(() => {
+                const allow = probe.button(sheet.decision, "Allow");
+                probe.check(allow.text === says, "Allow says '" + allow.text + "', not '" + says + "'");
+                const words = probe.find(allow.contentItem, it => it.text === says && it.contentWidth !== undefined);
+                probe.check(words && words.truncated !== true && words.contentWidth <= words.width + 0.5
+                            && words.contentHeight <= words.height + 0.5 && words.height <= allow.height,
+                            says + " is cut: " + (words ? words.contentWidth + " in " + words.width : "no words"));
+                const x = allow.mapToItem(null, 0, 0).x;
+                probe.check(x >= 0 && x + allow.width <= probe.width + 0.5, says + " at " + x + "+" + allow.width);
+                probe.check(allow.height <= probe.flick().height, says + " is taller than the sheet's view");
+            }, () => probe.ticks > 5);
+        }
+        probe.add(() => sheet.decision.scopeSelector.currentIndex = 1);
+        probe.add(() => sheet.decision.durationSelector.currentIndex = 2);
+        probe.add(() => probe.at = ({}));
+        probe.tabTo("Allow");
+        probe.closeSheet();
+    }
+
+    // A Scope box scrolled out of sight gives up the keyboard: no key changes
+    // it unseen.
+    function unseenScope() {
+        const box = () => sheet.decision.scopeSelector;
+        probe.add(() => {
+            probe.width = 500;
+            probe.height = 400;
+            probe.font.pointSize = 10;
+            probe.insert("1:u", null, probe.longPath, probe.longHost);
+            sheet.show("1:u");
+        });
+        probe.add(() => tc.keyClick(Qt.Key_Tab), probe.armed);
+        probe.add(() => {
+            probe.check(probe.activeFocusItem === box() && probe.inView(box()),
+                        "positive control: Tab reached " + probe.activeFocusItem);
+            // As a wheel or a touchpad would.
+            sheet.scroll(-Infinity);
+        }, () => probe.ticks > 3);
+        probe.add(() => {
+            probe.check(!probe.inView(box()), "the box is still in sight at " + box().mapToItem(probe.flick(), 0, 0).y
+                        + " of " + probe.flick().height);
+            tc.keyClick(Qt.Key_End);
+            probe.check(box().currentIndex === 0, "a key changed the unseen Scope box to " + box().currentIndex);
+        }, () => probe.ticks > 3);
+        probe.closeSheet();
+    }
+
     Component.onCompleted: {
         sheet.decision.armDelayMs = 600;
         probe.keyboard();
         probe.doubleClick();
         probe.cover();
         probe.arming();
+        probe.buffered();
+        probe.midPress();
         probe.latch();
         probe.swapped(false, "1:s1", "1:s2");
         probe.swapped(true, "1:s3", "1:s4");
@@ -618,6 +822,8 @@ Controls.ApplicationWindow {
         probe.alone();
         probe.marks();
         probe.cost();
+        probe.allowSays();
+        probe.unseenScope();
         probe.requestActivate();
         ticker.running = true;
     }
